@@ -1,8 +1,11 @@
-# Read-only reference archives (not part of GCS-Engine source; excluded from git)
+# Read-only reference archives and reference directories (taken as functional reference only; excluded from git)
 mavlink-master.zip
 MissionPlanner-master.zip
 qgroundcontrol-master.zip
 *.zip
+mavlink-master/
+MissionPlanner-master/
+qgroundcontrol-master/
 
 # Build, dependencies, and runtime artifacts
 GCS-Engine/node_modules/
