@@ -1,0 +1,43 @@
+services:
+  gcs-engine:
+    build:
+      context: ./GCS-Engine
+      dockerfile: Dockerfile
+    image: aerovhyn-gcs-engine:latest
+    container_name: aerovhyn-gcs-engine
+    restart: unless-stopped
+    ports:
+      - "48080:48080"
+      - "14550:14550/udp"
+    environment:
+      GCS_HOST: "0.0.0.0"
+      GCS_PORT: "48080"
+      GCS_API_TOKEN: "${GCS_API_TOKEN:-dev-local-secret-token-change-me}"
+      GCS_CORS_ORIGIN: "${GCS_CORS_ORIGIN:-http://localhost:5173}"
+      GCS_ALLOW_FLIGHT_CONTROL: "${GCS_ALLOW_FLIGHT_CONTROL:-false}"
+      GCS_DB_PATH: "/app/data/gcs.sqlite"
+      GCS_RECORDINGS_DIR: "/app/recordings"
+      GCS_LOG_LEVEL: "${GCS_LOG_LEVEL:-info}"
+    volumes:
+      - gcs_data:/app/data
+      - gcs_recordings:/app/recordings
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_GCS_API_URL: ""
+        VITE_GCS_API_TOKEN: "${GCS_API_TOKEN:-dev-local-secret-token-change-me}"
+    image: aerovhyn-gcs-frontend:latest
+    container_name: aerovhyn-gcs-frontend
+    restart: unless-stopped
+    depends_on:
+      gcs-engine:
+        condition: service_healthy
+    ports:
+      - "5173:80"
+
+volumes:
+  gcs_data:
+  gcs_recordings:

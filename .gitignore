@@ -8,14 +8,19 @@ MissionPlanner-master/
 qgroundcontrol-master/
 
 # Build, dependencies, and runtime artifacts
+node_modules/
+dist/
 GCS-Engine/node_modules/
 GCS-Engine/dist/
 GCS-Engine/data/
 GCS-Engine/recordings/
+frontend/node_modules/
+frontend/dist/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
 *.tlog
 .env
 .env.*
+!.env.example
 *.log
