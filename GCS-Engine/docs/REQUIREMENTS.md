@@ -1,0 +1,25 @@
+# GCS-Engine Requirements Specification
+
+## 1. Scope
+Standalone, cross-platform (Linux & Windows x86-64, ARM64-portable), framework-independent Ground Control Station (GCS) backend engine for ArduPilot, PX4, and generic MAVLink vehicles. Strictly backend-only; no GUI, Electron, or frontend code.
+
+## 2. Functional Requirements
+- **FR-01 Transport Engine**: Multi-link Serial/USB, UDP (client/server/broadcast), and TCP (client/server) with device discovery, configurable baud rates, bounded buffering, reconnect backoff, link statistics (bytes, packets, throughput, latency), and deterministic cleanup.
+- **FR-02 MAVLink Protocol Engine**: MAVLink 1 and MAVLink 2 framing, encoding, decoding, X.25 CRC-16 + CRC_EXTRA validation, extension fields with zero-trimming, Common + ArduPilotMega + custom dialect registration, MAVLink 2 SHA-256 packet signing, sequence tracking, packet-loss estimation, malformed frame rejection, partial frame reconstruction, unknown message preservation, and raw packet tap.
+- **FR-03 Microservices Engine**: Bounded, cancellable, explicitly targeted transactions for Heartbeat, Command (`COMMAND_LONG`/`COMMAND_INT`/`COMMAND_ACK`/`COMMAND_CANCEL`), Parameter (`PARAM_*`) & Extended Parameter (`PARAM_EXT_*`), Mission (`MISSION_*`), Timesync (`TIMESYNC`), File Transfer (MAVFTP `FILE_TRANSFER_PROTOCOL`), and Log Download (`LOG_*`).
+- **FR-04 Vehicle Management**: Multi-vehicle isolated sessions keyed by `(linkId, systemId, componentId)` so duplicate system IDs across separate links never collide or receive misrouted commands. Active vehicle selection, heartbeat aging, autopilot/vehicle type detection, capability flags.
+- **FR-05 Firmware Adapters**: Pluggable `ArduPilotAdapter`, `PX4Adapter`, and `GenericMavlinkAdapter` encapsulating mode decoding/encoding, parameter metadata/encoding, calibration strategies, estimator/health interpretation, and version-aware feature reporting.
+- **FR-06 Telemetry Pipeline**: `raw packets -> decoded messages -> normalized measurements -> vehicle state -> events -> persistence`. Every measurement carries identity, instance, source message, timestamps, units, validity, freshness, and quality (`raw` / `filtered` / `estimated`). Missing is never zero; stale is never current.
+- **FR-07 Telemetry Subscription & Scheduling**: Centralized rate requests using `MAV_CMD_SET_MESSAGE_INTERVAL` (preferred) and `REQUEST_DATA_STREAM` (legacy ArduPilot fallback), bandwidth budgeting, priority for heartbeat/transactions, rate restoration after reconnect, slow-consumer isolation.
+- **FR-08 Calibration Engine**: Explicit 11-state machine (`Idle`, `PreconditionChecking`, `Starting`, `WaitingForFirmwareResponse`, `WaitingForOperatorConfirmation`, `InProgress`, `AwaitingVerification`, `Completed`, `Failed`, `Cancelled`, `Unsupported`) for ArduPilot and PX4 accelerometer, gyro, compass, level horizon, radio, barometer, and airspeed workflows. Never bypass arming checks or infer success from elapsed time.
+- **FR-09 Parameter Management**: Full list sync, missing-parameter index recovery, type-aware float/int encoding, metadata (min/max/default/enum/bitmask/units/read-only/reboot-required), local cache, backups, diff/comparison, history, verified restore, and authorization-gated writes.
+- **FR-10 Command Transactions**: Capability checks, validation, explicit targeting, ACK/IN_PROGRESS handling, safe non-duplicating retries (never blindly retry state-changing physical commands), cancellation, and audit logging.
+- **FR-11 Mission & Configuration Data**: Waypoint/geofence/rally item representation, JSON/WPL import/export, `MISSION_ITEM_INT` upload/download/verify/clear, separate from execution.
+- **FR-12 Diagnostics & Health**: Evidence-based findings (`Information`, `Warning`, `Error`, `Critical`, `Unknown`) distinguishing firmware-reported `STATUSTEXT`/pre-arm messages from GCS-derived observations (stale data, link loss, vibration, EKF, battery, sensor consistency).
+- **FR-13 Flight Log & Storage**: SQLite (`node:sqlite`) persistence with migrations, batched writes, raw `.tlog`/binary MAVLink recording, decoded telemetry & events, isolated offline playback (pause/seek/speed, CSV/JSON export, zero live transmission), and ArduPilot DataFlash / PX4 ULog header/metadata parsers + autopilot log download.
+- **FR-14 Public Backend API & CLI**: Typed async service interfaces (`EngineService`, `ConnectionService`, `VehicleService`, `TelemetryService`, `ParameterService`, `CalibrationService`, `CommandService`, `DiagnosticsService`, `RecordingService`, `PlaybackService`, `MissionDataService`) and a read-only-by-default developer CLI.
+
+## 3. Non-Functional & Security Requirements
+- Untrusted input validation via Zod and bounded packet buffers (max MAVLink 2 frame 280 bytes).
+- Never trust discovered vehicles implicitly; explicit authorization for state-changing commands, parameter writes, and calibrations.
+- Non-blocking async processing; deterministic cleanup on shutdown; zero global mutable vehicle state.

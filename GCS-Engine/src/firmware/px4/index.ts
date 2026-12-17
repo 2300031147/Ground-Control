@@ -1,0 +1,174 @@
+import type { CalibrationType } from '../../models/index.js';
+import {
+  decodeSemver,
+  type CalibrationStrategyInfo,
+  type DecodedFlightMode,
+  type EstimatorInterpretation,
+  type FirmwareAdapter,
+  type FirmwareVersionInfo,
+  type ParameterMetadata,
+} from '../interfaces/index.js';
+
+// PX4 main_mode (byte 2: bits 16..23) and sub_mode (byte 3: bits 24..31)
+const PX4_MAIN_MODES: Readonly<Record<number, string>> = {
+  1: 'MANUAL',
+  2: 'ALTCTL',
+  3: 'POSCTL',
+  4: 'AUTO',
+  5: 'ACRO',
+  6: 'OFFBOARD',
+  7: 'STABILIZED',
+  8: 'RATTITUDE',
+};
+
+const PX4_AUTO_SUB_MODES: Readonly<Record<number, string>> = {
+  1: 'AUTO.READY',
+  2: 'AUTO.TAKEOFF',
+  3: 'AUTO.LOITER',
+  4: 'AUTO.MISSION',
+  5: 'AUTO.RTL',
+  6: 'AUTO.LAND',
+  7: 'AUTO.RTGS',
+  8: 'AUTO.FOLLOW_TARGET',
+  9: 'AUTO.PRECLAND',
+};
+
+const PX4_PARAM_META: Readonly<Record<string, ParameterMetadata>> = {
+  MAV_SYS_ID: {
+    name: 'MAV_SYS_ID',
+    description: 'MAVLink system ID',
+    min: 1,
+    max: 250,
+    defaultValue: 1,
+    rebootRequired: true,
+    safetyCritical: true,
+  },
+  COM_ARM_CHK: {
+    name: 'COM_ARM_CHK',
+    description: 'Arming check mask',
+    defaultValue: 1,
+    safetyCritical: true,
+  },
+  BAT1_CAPACITY: {
+    name: 'BAT1_CAPACITY',
+    description: 'Battery 1 capacity',
+    units: 'mAh',
+    min: -1,
+    max: 100000,
+    defaultValue: -1,
+  },
+  CAL_ACC0_ID: {
+    name: 'CAL_ACC0_ID',
+    description: 'Accelerometer 0 ID',
+    readOnly: true,
+  },
+};
+
+export class PX4Adapter implements FirmwareAdapter {
+  public readonly family = 'px4' as const;
+  public readonly displayName = 'PX4 Autopilot';
+
+  decodeMode(_mavType: number, _baseMode: number, customMode: number): DecodedFlightMode {
+    const mainMode = (customMode >> 16) & 0xff;
+    const subMode = (customMode >> 24) & 0xff;
+    let name = PX4_MAIN_MODES[mainMode] ?? `MAIN_${mainMode}`;
+    if (mainMode === 4 && subMode !== 0) {
+      name = PX4_AUTO_SUB_MODES[subMode] ?? `AUTO.SUB_${subMode}`;
+    }
+    return {
+      code: customMode,
+      name,
+      canArm: true,
+      isAuto: mainMode === 4 || mainMode === 6,
+    };
+  }
+
+  encodeSetModeParams(_mavType: number, modeNameOrCode: string | number) {
+    if (typeof modeNameOrCode === 'number') {
+      return {
+        baseMode: 1,
+        customMode: (modeNameOrCode >> 16) & 0xff,
+        customSubmode: (modeNameOrCode >> 24) & 0xff,
+      };
+    }
+    const upper = modeNameOrCode.trim().toUpperCase();
+    for (const [subStr, name] of Object.entries(PX4_AUTO_SUB_MODES)) {
+      if (name === upper) {
+        return { baseMode: 1, customMode: 4, customSubmode: Number(subStr) };
+      }
+    }
+    for (const [mainStr, name] of Object.entries(PX4_MAIN_MODES)) {
+      if (name === upper) {
+        return { baseMode: 1, customMode: Number(mainStr), customSubmode: 0 };
+      }
+    }
+    return null;
+  }
+
+  // PX4 supports integer types via IEEE-754 float bits or numeric value depending on PARAM_UNION capability;
+  // in standard MAVLink JS/numeric representation we keep numeric value for REAL32 and int32 bit-preserving when INT32.
+  encodeParamWireValue(logicalValue: number, mavParamType: number): number {
+    if (mavParamType === 6 || mavParamType === 5) {
+      // Preserve integer value directly when using numeric float32 slot or int32
+      return Math.trunc(logicalValue);
+    }
+    return logicalValue;
+  }
+
+  decodeParamWireValue(wireValue: number, mavParamType: number): number {
+    if (mavParamType === 6 || mavParamType === 5) {
+      return Math.trunc(wireValue);
+    }
+    return wireValue;
+  }
+
+  getParameterMetadata(paramName: string): ParameterMetadata | undefined {
+    return PX4_PARAM_META[paramName];
+  }
+
+  getCalibrationStrategy(type: CalibrationType): CalibrationStrategyInfo {
+    switch (type) {
+      case 'accelerometer':
+      case 'compass':
+      case 'airspeed':
+        return { type, supported: true, requiresControlledHardwareValidation: true };
+      case 'gyroscope':
+      case 'level_horizon':
+      case 'barometer':
+      case 'radio':
+        return { type, supported: true, requiresControlledHardwareValidation: false };
+    }
+  }
+
+  supportsMessageIntervalCommand(): boolean {
+    return true;
+  }
+
+  supportsRequestDataStream(): boolean {
+    return false;
+  }
+
+  interpretEstimatorStatus(flags: number, ratios: Record<string, number | null>): EstimatorInterpretation {
+    const warnings: string[] = [];
+    // ESTIMATOR_STATUS_FLAGS: 1=attitude, 2=velocity_horiz, 4=velocity_vert, 8=pos_horiz_rel, 16=pos_horiz_abs
+    const attitudeOk = (flags & 1) !== 0;
+    const horizPosOk = (flags & (8 | 16)) !== 0;
+    if (!attitudeOk) warnings.push('PX4 estimator attitude invalid');
+    if (!horizPosOk) warnings.push('PX4 estimator horizontal position invalid');
+    for (const [k, v] of Object.entries(ratios)) {
+      if (v !== null && v > 1.0) {
+        warnings.push(`Estimator ${k} innovation test ratio > 1.0 (${v.toFixed(2)})`);
+      }
+    }
+    return {
+      healthy: attitudeOk && warnings.length === 0,
+      flags,
+      summary: warnings.length === 0 ? 'PX4 estimator healthy' : warnings.join('; '),
+      warnings,
+    };
+  }
+
+  decodeFirmwareVersion(flightSwVersion: number): FirmwareVersionInfo {
+    return decodeSemver(flightSwVersion);
+  }
+}

@@ -1,0 +1,189 @@
+import { z } from 'zod';
+import type { ManagedService, TypedEventBus } from '../../core/index.js';
+import type { CommandMicroservice } from '../../microservices/index.js';
+import {
+  GcsError,
+  type AuthorizationContext,
+  type ServiceHealth,
+  type VehicleKey,
+} from '../../models/index.js';
+import type { SecurityManager } from '../../security/index.js';
+import type { AuditLogRecord, StorageRepositories } from '../../storage/index.js';
+import type { VehicleRegistry } from '../../vehicle/index.js';
+
+export type CommandClassification = 'read_only' | 'state_changing' | 'flight_control';
+
+export interface CommandRequest {
+  command: number;
+  params?: [number?, number?, number?, number?, number?, number?, number?];
+  useInt?: boolean;
+  frame?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export interface CommandOutcome {
+  txId: string;
+  vehicleKey: VehicleKey;
+  command: number;
+  classification: CommandClassification;
+  accepted: boolean;
+  resultCode: number;
+  resultName: string;
+  message: string;
+}
+
+const READ_ONLY_COMMANDS = new Set<number>([
+  510, // MAV_CMD_GET_MESSAGE_INTERVAL
+  512, // MAV_CMD_REQUEST_MESSAGE
+  520, // MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES
+  521, // MAV_CMD_REQUEST_CAMERA_INFORMATION
+]);
+
+const ALLOWED_STATE_CHANGING_COMMANDS = new Set<number>([
+  176, // MAV_CMD_DO_SET_MODE
+  241, // MAV_CMD_PREFLIGHT_CALIBRATION
+  245, // MAV_CMD_PREFLIGHT_STORAGE
+  246, // MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN
+  511, // MAV_CMD_SET_MESSAGE_INTERVAL
+  42424, // MAV_CMD_DO_START_MAG_CAL
+  42425, // MAV_CMD_DO_ACCEPT_MAG_CAL
+  42426, // MAV_CMD_DO_CANCEL_MAG_CAL
+  42429, // MAV_CMD_ACCELCAL_VEHICLE_POS
+]);
+
+const FLIGHT_CONTROL_COMMANDS = new Set<number>([
+  400, // MAV_CMD_COMPONENT_ARM_DISARM
+  21, // MAV_CMD_NAV_LAND
+  22, // MAV_CMD_NAV_TAKEOFF
+  20, // MAV_CMD_NAV_RETURN_TO_LAUNCH
+  185, // MAV_CMD_DO_FLIGHTTERMINATION
+  192, // MAV_CMD_DO_REPOSITION
+  193, // MAV_CMD_DO_PAUSE_CONTINUE
+  300, // MAV_CMD_MISSION_START
+]);
+
+const CommandRequestSchema = z.object({
+  command: z.number().int().min(1).max(65535),
+  params: z.array(z.number().finite().optional()).max(7).optional(),
+  useInt: z.boolean().optional(),
+  frame: z.number().int().min(0).max(255).optional(),
+  timeoutMs: z.number().int().min(100).max(30000).optional(),
+});
+
+export class CommandService implements ManagedService {
+  public readonly name = 'svc-commands';
+
+  constructor(
+    private readonly vehicles: VehicleRegistry,
+    private readonly msCommands: CommandMicroservice,
+    private readonly security: SecurityManager,
+    private readonly repos: StorageRepositories,
+    private readonly eventBus: TypedEventBus,
+  ) {}
+
+  classifyCommand(command: number): CommandClassification {
+    if (READ_ONLY_COMMANDS.has(command)) return 'read_only';
+    if (FLIGHT_CONTROL_COMMANDS.has(command)) return 'flight_control';
+    if (ALLOWED_STATE_CHANGING_COMMANDS.has(command)) return 'state_changing';
+    throw new GcsError('UNSUPPORTED', `Command ${command} is not in the permitted command policy`);
+  }
+
+  async sendCommand(
+    vehicleKey: VehicleKey,
+    req: CommandRequest,
+    auth?: AuthorizationContext,
+  ): Promise<CommandOutcome> {
+    const parsed = CommandRequestSchema.safeParse(req);
+    if (!parsed.success) {
+      throw new GcsError('VALIDATION_ERROR', `Invalid command request: ${parsed.error.message}`);
+    }
+
+    const session = this.vehicles.getSession(vehicleKey);
+    const classification = this.classifyCommand(req.command);
+
+    if (classification !== 'read_only') {
+      this.security.assertAuthorized(auth, `command:${req.command}`, vehicleKey);
+    }
+
+    if (classification === 'flight_control' && !this.security.getPolicy().allowFlightControlCommands) {
+      this.security.recordEvent('unauthorized_action', vehicleKey, `Blocked flight control command ${req.command}`);
+      this.repos.appendAudit({
+        action: `command:${req.command}`,
+        vehicleKey,
+        actor: auth?.actor ?? 'unknown',
+        authorized: false,
+        outcome: 'blocked_by_safety_policy',
+        details: { command: req.command, classification },
+        createdAtMs: Date.now(),
+      });
+      throw new GcsError('UNAUTHORIZED', `Flight control command ${req.command} is disabled by safety policy`);
+    }
+
+    const res = await this.msCommands.execute({
+      vehicleKey,
+      linkId: session.identity.linkId,
+      targetSystem: session.identity.systemId,
+      targetComponent: session.identity.componentId,
+      command: req.command,
+      useInt: req.useInt,
+      frame: req.frame,
+      params: req.params,
+      timeoutMs: req.timeoutMs,
+      idempotent: classification === 'read_only',
+      signal: req.signal,
+    });
+
+    const outcome: CommandOutcome = {
+      txId: res.txId,
+      vehicleKey,
+      command: res.command,
+      classification,
+      accepted: res.accepted,
+      resultCode: res.resultCode,
+      resultName: res.resultName,
+      message: res.accepted ? `Command ${req.command} accepted` : `Command ${req.command} failed (${res.resultName})`,
+    };
+
+    this.repos.appendAudit({
+      action: `command:${req.command}`,
+      vehicleKey,
+      actor: auth?.actor ?? 'read_only',
+      authorized: true,
+      outcome: res.accepted ? 'accepted' : res.resultName,
+      details: { txId: res.txId, resultCode: res.resultCode, classification },
+      createdAtMs: Date.now(),
+    });
+
+    this.eventBus.emit('CommandResult', {
+      txId: res.txId,
+      vehicleKey,
+      command: res.command,
+      resultCode: res.resultCode,
+      success: res.accepted,
+      message: outcome.message,
+      timestampMs: Date.now(),
+    });
+
+    return outcome;
+  }
+
+  async cancelCommand(vehicleKey: VehicleKey, command: number, auth?: AuthorizationContext): Promise<void> {
+    this.security.assertAuthorized(auth, `command_cancel:${command}`, vehicleKey);
+    const session = this.vehicles.getSession(vehicleKey);
+    await this.msCommands.cancel(session.identity.linkId, session.identity.systemId, session.identity.componentId, command);
+  }
+
+  getCommandAuditLog(vehicleKey?: VehicleKey, limit = 100): AuditLogRecord[] {
+    return this.repos.getAuditLogs(vehicleKey, limit);
+  }
+
+  getHealth(): ServiceHealth {
+    return {
+      name: this.name,
+      healthy: true,
+      status: 'ready',
+      lastUpdatedAtMs: Date.now(),
+    };
+  }
+}

@@ -1,0 +1,18 @@
+# Read-only reference archives (not part of GCS-Engine source; excluded from git)
+mavlink-master.zip
+MissionPlanner-master.zip
+qgroundcontrol-master.zip
+*.zip
+
+# Build, dependencies, and runtime artifacts
+GCS-Engine/node_modules/
+GCS-Engine/dist/
+GCS-Engine/data/
+GCS-Engine/recordings/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.tlog
+.env
+.env.*
+*.log

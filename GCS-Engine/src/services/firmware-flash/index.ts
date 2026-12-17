@@ -1,0 +1,258 @@
+import zlib from 'node:zlib';
+import type { ManagedService } from '../../core/index.js';
+import { GcsError, type ServiceHealth } from '../../models/index.js';
+import { createDefaultSerialPort, type SerialPortFactory, type SerialPortLike } from '../../transport/index.js';
+
+export interface ParsedFirmwareImage {
+  format: 'apj' | 'px4';
+  boardId: number;
+  boardRevision?: number;
+  imageSize: number;
+  flashSize?: number;
+  description?: string;
+  imageBytes: Uint8Array;
+  crc32: number;
+}
+
+export interface FlashProgress {
+  phase: 'sync' | 'identify' | 'erase' | 'program' | 'verify' | 'boot' | 'done';
+  progressPct: number;
+  message: string;
+}
+
+// Open PX4/ArduPilot Serial Bootloader protocol constants
+const BL_NOP = 0x00;
+const BL_OK = 0x10;
+const BL_FAILED = 0x11;
+const BL_INSYNC = 0x12;
+const BL_EOC = 0x20;
+const BL_GET_SYNC = 0x21;
+const BL_GET_DEVICE = 0x22;
+const BL_CHIP_ERASE = 0x23;
+const BL_PROG_MULTI = 0x27;
+const BL_GET_CRC = 0x29;
+const BL_BOOT = 0x30;
+
+const INFO_BL_REV = 1;
+const INFO_BOARD_ID = 2;
+const INFO_BOARD_REV = 3;
+const INFO_FLASH_SIZE = 4;
+
+const PROG_MULTI_MAX = 252;
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let j = 0; j < 8; j++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+export function computeCrc32(bytes: Uint8Array, padToSize?: number, padByte = 0xff): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    crc = CRC32_TABLE[(crc ^ bytes[i]!) & 0xff]! ^ (crc >>> 8);
+  }
+  if (padToSize && padToSize > bytes.length) {
+    for (let i = bytes.length; i < padToSize; i++) {
+      crc = CRC32_TABLE[(crc ^ padByte) & 0xff]! ^ (crc >>> 8);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/**
+ * Parses ArduPilot (.apj) or PX4 (.px4) JSON+zlib+base64 firmware container images.
+ */
+export function parseFirmwareImage(rawJsonBytes: Uint8Array): ParsedFirmwareImage {
+  const text = new TextDecoder('utf-8').decode(rawJsonBytes);
+  const doc = JSON.parse(text) as Record<string, unknown>;
+  const boardId = Number(doc.board_id);
+  const b64Image = doc.image;
+  if (!Number.isFinite(boardId) || typeof b64Image !== 'string') {
+    throw new GcsError('VALIDATION_ERROR', 'Invalid .apj/.px4 firmware image (missing board_id or image)');
+  }
+  const compressed = Buffer.from(b64Image, 'base64');
+  const imageBytes = new Uint8Array(zlib.inflateSync(compressed));
+  const format: 'apj' | 'px4' = doc.mav_autopilot === 3 || doc.format === 'apj' ? 'apj' : 'px4';
+  const flashSize = typeof doc.image_maxsize === 'number' ? doc.image_maxsize : undefined;
+  return {
+    format,
+    boardId,
+    boardRevision: typeof doc.board_revision === 'number' ? doc.board_revision : undefined,
+    imageSize: imageBytes.length,
+    flashSize,
+    description: typeof doc.description === 'string' ? doc.description : undefined,
+    imageBytes,
+    crc32: computeCrc32(imageBytes, flashSize),
+  };
+}
+
+/**
+ * Serial Bootloader Flashing Service supporting .apj / .px4 firmware images.
+ * Requires explicit bench/operator authorization and board ID match.
+ */
+export class FirmwareFlashService implements ManagedService {
+  public readonly name = 'svc-firmware-flash';
+
+  constructor(private readonly portFactory: SerialPortFactory = createDefaultSerialPort) {}
+
+  async flashFirmware(opts: {
+    portPath: string;
+    baudRate?: number;
+    firmwareBytes: Uint8Array;
+    expectedBoardId?: number;
+    eraseTimeoutMs?: number;
+    onProgress?: (p: FlashProgress) => void;
+    signal?: AbortSignal;
+  }): Promise<{ boardId: number; boardRev: number; flashSize: number; crcVerified: boolean }> {
+    const fw = parseFirmwareImage(opts.firmwareBytes);
+    if (opts.expectedBoardId !== undefined && fw.boardId !== opts.expectedBoardId) {
+      throw new GcsError('VALIDATION_ERROR', `Firmware board_id ${fw.boardId} does not match expected ${opts.expectedBoardId}`);
+    }
+
+    const port = this.portFactory({
+      id: 'bootloader',
+      type: 'serial',
+      path: opts.portPath,
+      baudRate: opts.baudRate ?? 115200,
+    });
+
+    const rxBuffer: number[] = [];
+    let waiter: (() => void) | null = null;
+    port.on('data', (chunk: Buffer | Uint8Array) => {
+      for (const b of chunk) rxBuffer.push(b);
+      waiter?.();
+    });
+
+    const readBytes = async (count: number, timeoutMs: number): Promise<Uint8Array> => {
+      const deadline = Date.now() + timeoutMs;
+      while (rxBuffer.length < count) {
+        if (opts.signal?.aborted) throw new GcsError('CANCELLED', 'Firmware flash cancelled');
+        const rem = deadline - Date.now();
+        if (rem <= 0) throw new GcsError('TIMEOUT', `Bootloader response timed out waiting for ${count} bytes`);
+        await new Promise<void>((resolve) => {
+          const t = setTimeout(() => {
+            waiter = null;
+            resolve();
+          }, Math.min(rem, 50));
+          waiter = () => {
+            clearTimeout(t);
+            waiter = null;
+            resolve();
+          };
+        });
+      }
+      return Uint8Array.from(rxBuffer.splice(0, count));
+    };
+
+    const writeBytes = async (bytes: Uint8Array): Promise<void> => {
+      await new Promise<void>((resolve, reject) => {
+        port.write(bytes, (err) => (err ? reject(new GcsError('TRANSPORT_ERROR', err.message)) : resolve()));
+      });
+    };
+
+    const getSync = async (timeoutMs = 1500): Promise<void> => {
+      const resp = await readBytes(2, timeoutMs);
+      if (resp[0] !== BL_INSYNC || resp[1] !== BL_OK) {
+        if (resp[0] === BL_INSYNC && resp[1] === BL_FAILED) {
+          throw new GcsError('PROTOCOL_ERROR', 'Bootloader reported FAILED');
+        }
+        throw new GcsError('PROTOCOL_ERROR', `Unexpected bootloader sync bytes: 0x${resp[0]!.toString(16)} 0x${resp[1]!.toString(16)}`);
+      }
+    };
+
+    const getInfo = async (param: number): Promise<number> => {
+      await writeBytes(new Uint8Array([BL_GET_DEVICE, param, BL_EOC]));
+      const valBytes = await readBytes(4, 1500);
+      await getSync();
+      return new DataView(valBytes.buffer).getUint32(0, true);
+    };
+
+    await new Promise<void>((resolve, reject) => {
+      port.open((err) => (err ? reject(new GcsError('TRANSPORT_ERROR', err.message)) : resolve()));
+    });
+
+    try {
+      opts.onProgress?.({ phase: 'sync', progressPct: 5, message: 'Syncing with bootloader' });
+      await writeBytes(new Uint8Array([BL_NOP, BL_NOP, BL_GET_SYNC, BL_EOC]));
+      await getSync();
+
+      opts.onProgress?.({ phase: 'identify', progressPct: 10, message: 'Reading board identity' });
+      const blRev = await getInfo(INFO_BL_REV);
+      const boardId = await getInfo(INFO_BOARD_ID);
+      const boardRev = await getInfo(INFO_BOARD_REV);
+      const flashSize = await getInfo(INFO_FLASH_SIZE);
+
+      if (boardId !== fw.boardId) {
+        throw new GcsError('VALIDATION_ERROR', `Connected board ID ${boardId} != firmware board ID ${fw.boardId}`);
+      }
+      if (flashSize > 0 && fw.imageBytes.length > flashSize) {
+        throw new GcsError('VALIDATION_ERROR', `Firmware size ${fw.imageBytes.length} exceeds board flash ${flashSize}`);
+      }
+
+      opts.onProgress?.({ phase: 'erase', progressPct: 20, message: `Erasing flash (blRev=${blRev})` });
+      await writeBytes(new Uint8Array([BL_CHIP_ERASE, BL_EOC]));
+      await getSync(opts.eraseTimeoutMs ?? 15000);
+
+      // Program in aligned chunks <= 252 bytes
+      let offset = 0;
+      while (offset < fw.imageBytes.length) {
+        if (opts.signal?.aborted) throw new GcsError('CANCELLED', 'Firmware flash cancelled');
+        const chunkLen = Math.min(PROG_MULTI_MAX, fw.imageBytes.length - offset);
+        // Pad to 4-byte alignment
+        const paddedLen = (chunkLen + 3) & ~3;
+        const pkt = new Uint8Array(3 + paddedLen);
+        pkt[0] = BL_PROG_MULTI;
+        pkt[1] = paddedLen;
+        pkt.fill(0xff, 2, 2 + paddedLen);
+        pkt.set(fw.imageBytes.subarray(offset, offset + chunkLen), 2);
+        pkt[2 + paddedLen] = BL_EOC;
+        await writeBytes(pkt);
+        await getSync(2000);
+        offset += chunkLen;
+        const pct = 20 + Math.round((offset / fw.imageBytes.length) * 65);
+        opts.onProgress?.({ phase: 'program', progressPct: pct, message: `Programmed ${offset}/${fw.imageBytes.length} bytes` });
+      }
+
+      opts.onProgress?.({ phase: 'verify', progressPct: 90, message: 'Verifying flash CRC32' });
+      await writeBytes(new Uint8Array([BL_GET_CRC, BL_EOC]));
+      const crcBytes = await readBytes(4, 3000);
+      await getSync();
+      const deviceCrc = new DataView(crcBytes.buffer).getUint32(0, true);
+      const expectedCrc = computeCrc32(fw.imageBytes, flashSize > 0 ? flashSize : fw.flashSize);
+      if (deviceCrc !== expectedCrc) {
+        throw new GcsError('PROTOCOL_ERROR', `Flash CRC mismatch: device=0x${deviceCrc.toString(16)}, expected=0x${expectedCrc.toString(16)}`);
+      }
+
+      opts.onProgress?.({ phase: 'boot', progressPct: 98, message: 'Booting flight controller' });
+      await writeBytes(new Uint8Array([BL_BOOT, BL_EOC]));
+      await getSync(1500);
+      opts.onProgress?.({ phase: 'done', progressPct: 100, message: 'Firmware flash verified and booted' });
+
+      return { boardId, boardRev, flashSize, crcVerified: true };
+    } finally {
+      await closePort(port);
+    }
+  }
+
+  getHealth(): ServiceHealth {
+    return {
+      name: this.name,
+      healthy: true,
+      status: 'ready',
+      lastUpdatedAtMs: Date.now(),
+    };
+  }
+}
+
+async function closePort(port: SerialPortLike): Promise<void> {
+  if (!port.isOpen) return;
+  await new Promise<void>((resolve) => {
+    port.close(() => resolve());
+  });
+}

@@ -1,0 +1,272 @@
+import { z } from 'zod';
+import type { ManagedService, TypedEventBus } from '../../core/index.js';
+import type { CommandMicroservice } from '../../microservices/index.js';
+import {
+  GcsError,
+  type AuthorizationContext,
+  type ServiceHealth,
+  type VehicleKey,
+} from '../../models/index.js';
+import type { MavlinkRouter } from '../../protocol/index.js';
+import type { SecurityManager } from '../../security/index.js';
+import type { StorageRepositories } from '../../storage/index.js';
+import type { VehicleRegistry } from '../../vehicle/index.js';
+
+export interface FlightControlResult {
+  txId: string;
+  vehicleKey: VehicleKey;
+  action: string;
+  accepted: boolean;
+  resultCode: number;
+  resultName: string;
+  message: string;
+}
+
+const GotoSchema = z.object({
+  latDeg: z.number().min(-90).max(90),
+  lonDeg: z.number().min(-180).max(180),
+  altM: z.number().min(-500).max(20000),
+});
+
+/**
+ * Flight Control & Mission Execution Service.
+ * Intentionally separated from MissionDataService (data management) and strictly gated
+ * by both AuthorizationContext and SecurityPolicy.allowFlightControlCommands (false by default).
+ */
+export class FlightControlService implements ManagedService {
+  public readonly name = 'svc-flight-control';
+
+  constructor(
+    private readonly vehicles: VehicleRegistry,
+    private readonly router: MavlinkRouter,
+    private readonly msCommands: CommandMicroservice,
+    private readonly security: SecurityManager,
+    private readonly repos: StorageRepositories,
+    private readonly eventBus: TypedEventBus,
+  ) {}
+
+  private assertFlightControlAllowed(vehicleKey: VehicleKey, action: string, auth: AuthorizationContext): void {
+    this.security.assertAuthorized(auth, action, vehicleKey);
+    if (!this.security.getPolicy().allowFlightControlCommands) {
+      this.security.recordEvent('unauthorized_action', vehicleKey, `Flight control action '${action}' blocked by safety policy`);
+      this.repos.appendAudit({
+        action,
+        vehicleKey,
+        actor: auth.actor,
+        authorized: false,
+        outcome: 'blocked_by_safety_policy',
+        details: { allowFlightControlCommands: false },
+        createdAtMs: Date.now(),
+      });
+      throw new GcsError('UNAUTHORIZED', `Flight control action '${action}' is disabled by safety policy (allowFlightControlCommands=false)`);
+    }
+    const session = this.vehicles.getSession(vehicleKey);
+    if (session.connectionStatus !== 'connected') {
+      throw new GcsError('PRECONDITION_FAILED', `Vehicle '${vehicleKey}' is not connected (${session.connectionStatus})`);
+    }
+  }
+
+  private async runFlightCommand(
+    vehicleKey: VehicleKey,
+    action: string,
+    command: number,
+    params: [number?, number?, number?, number?, number?, number?, number?],
+    auth: AuthorizationContext,
+  ): Promise<FlightControlResult> {
+    this.assertFlightControlAllowed(vehicleKey, action, auth);
+    const session = this.vehicles.getSession(vehicleKey);
+    const res = await this.msCommands.execute({
+      vehicleKey,
+      linkId: session.identity.linkId,
+      targetSystem: session.identity.systemId,
+      targetComponent: session.identity.componentId,
+      command,
+      params,
+      idempotent: false,
+    });
+
+    const outcome: FlightControlResult = {
+      txId: res.txId,
+      vehicleKey,
+      action,
+      accepted: res.accepted,
+      resultCode: res.resultCode,
+      resultName: res.resultName,
+      message: res.accepted ? `${action} accepted` : `${action} rejected (${res.resultName})`,
+    };
+
+    this.repos.appendAudit({
+      action,
+      vehicleKey,
+      actor: auth.actor,
+      authorized: true,
+      outcome: res.accepted ? 'accepted' : res.resultName,
+      details: { command, resultCode: res.resultCode },
+      createdAtMs: Date.now(),
+    });
+
+    this.eventBus.emit('CommandResult', {
+      txId: res.txId,
+      vehicleKey,
+      command,
+      resultCode: res.resultCode,
+      success: res.accepted,
+      message: outcome.message,
+      timestampMs: Date.now(),
+    });
+
+    return outcome;
+  }
+
+  async armDisarm(
+    vehicleKey: VehicleKey,
+    arm: boolean,
+    auth: AuthorizationContext,
+    force = false,
+  ): Promise<FlightControlResult> {
+    return this.runFlightCommand(
+      vehicleKey,
+      arm ? 'flight:arm' : 'flight:disarm',
+      400, // MAV_CMD_COMPONENT_ARM_DISARM
+      [arm ? 1 : 0, force ? 21196 : 0],
+      auth,
+    );
+  }
+
+  async setFlightMode(
+    vehicleKey: VehicleKey,
+    modeNameOrCode: string | number,
+    auth: AuthorizationContext,
+  ): Promise<FlightControlResult> {
+    this.assertFlightControlAllowed(vehicleKey, 'flight:set_mode', auth);
+    const session = this.vehicles.getSession(vehicleKey);
+    const encoded = session.adapter.encodeSetModeParams(session.identity.mavType, modeNameOrCode);
+    if (!encoded) {
+      throw new GcsError('VALIDATION_ERROR', `Unsupported mode '${String(modeNameOrCode)}' for ${session.adapter.displayName}`);
+    }
+    return this.runFlightCommand(
+      vehicleKey,
+      'flight:set_mode',
+      176, // MAV_CMD_DO_SET_MODE
+      [encoded.baseMode, encoded.customMode, encoded.customSubmode],
+      auth,
+    );
+  }
+
+  async takeoff(
+    vehicleKey: VehicleKey,
+    altitudeM: number,
+    auth: AuthorizationContext,
+  ): Promise<FlightControlResult> {
+    if (!Number.isFinite(altitudeM) || altitudeM <= 0 || altitudeM > 5000) {
+      throw new GcsError('VALIDATION_ERROR', `Invalid takeoff altitude: ${altitudeM}`);
+    }
+    return this.runFlightCommand(
+      vehicleKey,
+      'flight:takeoff',
+      22, // MAV_CMD_NAV_TAKEOFF
+      [0, 0, 0, Number.NaN, Number.NaN, Number.NaN, altitudeM],
+      auth,
+    );
+  }
+
+  async land(vehicleKey: VehicleKey, auth: AuthorizationContext): Promise<FlightControlResult> {
+    return this.runFlightCommand(
+      vehicleKey,
+      'flight:land',
+      21, // MAV_CMD_NAV_LAND
+      [0, 0, 0, Number.NaN, Number.NaN, Number.NaN, 0],
+      auth,
+    );
+  }
+
+  async returnToLaunch(vehicleKey: VehicleKey, auth: AuthorizationContext): Promise<FlightControlResult> {
+    return this.runFlightCommand(
+      vehicleKey,
+      'flight:rtl',
+      20, // MAV_CMD_NAV_RETURN_TO_LAUNCH
+      [],
+      auth,
+    );
+  }
+
+  async setCurrentMissionItem(vehicleKey: VehicleKey, seq: number, auth: AuthorizationContext): Promise<void> {
+    if (!Number.isInteger(seq) || seq < 0) {
+      throw new GcsError('VALIDATION_ERROR', `Invalid mission sequence: ${seq}`);
+    }
+    this.assertFlightControlAllowed(vehicleKey, 'mission:set_current', auth);
+    const session = this.vehicles.getSession(vehicleKey);
+    await this.router.sendMessage(session.identity.linkId, 'MISSION_SET_CURRENT', {
+      target_system: session.identity.systemId,
+      target_component: session.identity.componentId,
+      seq,
+    });
+    this.repos.appendAudit({
+      action: 'mission:set_current',
+      vehicleKey,
+      actor: auth.actor,
+      authorized: true,
+      outcome: 'sent',
+      details: { seq },
+      createdAtMs: Date.now(),
+    });
+  }
+
+  async startMission(
+    vehicleKey: VehicleKey,
+    auth: AuthorizationContext,
+    firstSeq = 0,
+    lastSeq = 0,
+  ): Promise<FlightControlResult> {
+    return this.runFlightCommand(
+      vehicleKey,
+      'mission:start',
+      300, // MAV_CMD_MISSION_START
+      [firstSeq, lastSeq],
+      auth,
+    );
+  }
+
+  async pauseOrContinue(
+    vehicleKey: VehicleKey,
+    continueFlight: boolean,
+    auth: AuthorizationContext,
+  ): Promise<FlightControlResult> {
+    return this.runFlightCommand(
+      vehicleKey,
+      continueFlight ? 'flight:continue' : 'flight:pause',
+      193, // MAV_CMD_DO_PAUSE_CONTINUE
+      [continueFlight ? 1 : 0],
+      auth,
+    );
+  }
+
+  async gotoLocation(
+    vehicleKey: VehicleKey,
+    latDeg: number,
+    lonDeg: number,
+    altM: number,
+    auth: AuthorizationContext,
+  ): Promise<FlightControlResult> {
+    const parsed = GotoSchema.safeParse({ latDeg, lonDeg, altM });
+    if (!parsed.success) {
+      throw new GcsError('VALIDATION_ERROR', `Invalid goto coordinates: ${parsed.error.message}`);
+    }
+    return this.runFlightCommand(
+      vehicleKey,
+      'flight:goto',
+      192, // MAV_CMD_DO_REPOSITION
+      [-1, 1, 0, Number.NaN, latDeg, lonDeg, altM],
+      auth,
+    );
+  }
+
+  getHealth(): ServiceHealth {
+    return {
+      name: this.name,
+      healthy: true,
+      status: this.security.getPolicy().allowFlightControlCommands ? 'enabled (policy)' : 'gated (safe default)',
+      lastUpdatedAtMs: Date.now(),
+    };
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "name": "gcs-engine",
+  "version": "0.1.0",
+  "description": "Independent standalone Ground Control Station (GCS) backend engine supporting ArduPilot and PX4 via MAVLink",
+  "type": "module",
+  "license": "PROPRIETARY",
+  "private": true,
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "gcs-cli": "./dist/cli/index.js",
+    "gcs-server": "./dist/api/server-main.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "generate:mavlink": "tsx scripts/generate-mavlink.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "cli": "tsx src/cli/index.ts",
+    "start:server": "node dist/api/server-main.js",
+    "dev:server": "tsx src/api/server-main.ts",
+    "benchmark": "tsx benchmarks/run-benchmarks.ts",
+    "sitl:verify": "tsx simulations/sitl-runner.ts",
+    "bench:check": "tsx scripts/hardware-bench-check.ts",
+    "audit:licenses": "tsx scripts/audit-licenses.ts"
+  },
+  "dependencies": {
+    "fast-xml-parser": "5.12.1",
+    "pino": "10.4.0",
+    "serialport": "13.0.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "tsx": "4.23.16",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

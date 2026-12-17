@@ -1,0 +1,110 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { createGcsEngine } from '../../src/index.js';
+import { createArduPilotSimulator } from '../../simulations/ardupilot/index.js';
+import { createPx4Simulator } from '../../simulations/px4/index.js';
+
+describe('Flight Control & Mission Execution Service (Safety-Gated)', () => {
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()!();
+    }
+  });
+
+  it('blocks all flight control and mission execution calls under default safe policy', async () => {
+    const sim = createArduPilotSimulator({ sysId: 1 });
+    const port = await sim.startTcpServer(0);
+
+    const gcs = createGcsEngine({ dbPath: ':memory:', logLevel: 'silent' });
+    await gcs.engine.start();
+    cleanups.push(async () => {
+      await gcs.engine.stop();
+      await sim.stop();
+    });
+
+    await gcs.connections.addLink({ id: 'fc-def', type: 'tcp', mode: 'client', host: '127.0.0.1', port });
+    await gcs.connections.connect('fc-def');
+    sim.emitHeartbeat();
+    await new Promise((r) => setTimeout(r, 35));
+
+    const vKey = 'fc-def:1:1';
+    const auth = { authorized: true, actor: 'operator-1' };
+
+    await expect(gcs.flightControl.armDisarm(vKey, true, auth)).rejects.toThrow(/safety policy/i);
+    await expect(gcs.flightControl.takeoff(vKey, 10, auth)).rejects.toThrow(/safety policy/i);
+    await expect(gcs.flightControl.startMission(vKey, auth)).rejects.toThrow(/safety policy/i);
+    expect(sim.armed).toBe(false);
+    expect(gcs.commands.getCommandAuditLog(vKey).some((a) => a.outcome === 'blocked_by_safety_policy')).toBe(true);
+  });
+
+  it('executes arm/disarm, mode changes, takeoff, land, RTL, goto, and mission start when explicitly enabled in isolated simulation', async () => {
+    const simAp = createArduPilotSimulator({ sysId: 1 });
+    const apPort = await simAp.startTcpServer(0);
+
+    const simPx = createPx4Simulator({ sysId: 2 });
+    const pxPort = await simPx.startTcpServer(0);
+
+    const gcs = createGcsEngine({
+      dbPath: ':memory:',
+      logLevel: 'silent',
+      security: {
+        allowFlightControlCommands: true,
+        requireExplicitTrustForStateChanges: true,
+      },
+    });
+    await gcs.engine.start();
+    cleanups.push(async () => {
+      await gcs.engine.stop();
+      await simAp.stop();
+      await simPx.stop();
+    });
+
+    await gcs.connections.addLink({ id: 'ap-fc', type: 'tcp', mode: 'client', host: '127.0.0.1', port: apPort });
+    await gcs.connections.addLink({ id: 'px-fc', type: 'tcp', mode: 'client', host: '127.0.0.1', port: pxPort });
+    await gcs.connections.connect('ap-fc');
+    await gcs.connections.connect('px-fc');
+    simAp.emitHeartbeat();
+    simPx.emitHeartbeat();
+    await new Promise((r) => setTimeout(r, 35));
+
+    const apKey = 'ap-fc:1:1';
+    const pxKey = 'px-fc:2:1';
+    const auth = { authorized: true, actor: 'sim-pilot' };
+
+    // Untrusted vehicle still rejected even when allowFlightControlCommands=true
+    await expect(gcs.flightControl.armDisarm(apKey, true, auth)).rejects.toThrow(/trusted/i);
+
+    gcs.vehicles.trustVehicle(apKey, true);
+    gcs.vehicles.trustVehicle(pxKey, true);
+
+    // ArduPilot flight sequence
+    const modeRes = await gcs.flightControl.setFlightMode(apKey, 'GUIDED', auth);
+    expect(modeRes.accepted).toBe(true);
+    expect(simAp.customMode).toBe(4); // COPTER_MODE_GUIDED
+
+    const armRes = await gcs.flightControl.armDisarm(apKey, true, auth);
+    expect(armRes.accepted).toBe(true);
+    expect(simAp.armed).toBe(true);
+
+    expect((await gcs.flightControl.takeoff(apKey, 15, auth)).accepted).toBe(true);
+    expect((await gcs.flightControl.gotoLocation(apKey, 37.422, -122.084, 20, auth)).accepted).toBe(true);
+    await gcs.flightControl.setCurrentMissionItem(apKey, 1, auth);
+    for (let i = 0; i < 30 && simAp.currentMissionSeq !== 1; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(simAp.currentMissionSeq).toBe(1);
+    expect((await gcs.flightControl.startMission(apKey, auth, 0, 2)).accepted).toBe(true);
+    expect((await gcs.flightControl.pauseOrContinue(apKey, false, auth)).accepted).toBe(true);
+    expect((await gcs.flightControl.returnToLaunch(apKey, auth)).accepted).toBe(true);
+    expect((await gcs.flightControl.land(apKey, auth)).accepted).toBe(true);
+    expect((await gcs.flightControl.armDisarm(apKey, false, auth)).accepted).toBe(true);
+    expect(simAp.armed).toBe(false);
+
+    // PX4 mode & arm
+    const pxModeRes = await gcs.flightControl.setFlightMode(pxKey, 'AUTO.MISSION', auth);
+    expect(pxModeRes.accepted).toBe(true);
+    await new Promise((r) => setTimeout(r, 25));
+    expect(gcs.vehicles.getVehicle(pxKey).modeName).toBe('AUTO.MISSION');
+  });
+});

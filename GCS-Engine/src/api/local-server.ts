@@ -1,0 +1,608 @@
+import crypto from 'node:crypto';
+import http from 'node:http';
+import type stream from 'node:stream';
+import { z } from 'zod';
+import {
+  GcsError,
+  type AuthorizationContext,
+  type CalibrationType,
+  type LinkConfig,
+  type VehicleKey,
+} from '../models/index.js';
+import type { CommandRequest, MissionPlan, MissionPlanType } from '../services/index.js';
+import type { GcsBackendApi } from './index.js';
+
+export interface LocalApiServerOptions {
+  host?: string; // defaults strictly to 127.0.0.1
+  port?: number; // 0 for ephemeral
+  authToken: string; // mandatory Bearer token (min 16 chars)
+  maxBodyBytes?: number;
+  allowCorsOrigin?: string; // optional e.g. 'http://localhost:5173' for local React dev server
+}
+
+const AuthSchema = z.object({
+  authorized: z.literal(true),
+  actor: z.string().min(1).max(128),
+  reason: z.string().max(512).optional(),
+});
+
+const ParamSetBodySchema = z.object({
+  value: z.number().finite(),
+  actor: z.string().min(1).max(128),
+  authorized: z.literal(true),
+});
+
+const CommandBodySchema = z.object({
+  command: z.number().int().min(1).max(65535),
+  params: z.array(z.number().finite().optional()).max(7).optional(),
+  actor: z.string().min(1).max(128).optional(),
+  authorized: z.boolean().optional(),
+});
+
+function encodeWsTextFrame(text: string): Buffer {
+  const payload = Buffer.from(text, 'utf8');
+  const len = payload.length;
+  let header: Buffer;
+  if (len < 126) {
+    header = Buffer.allocUnsafe(2);
+    header[0] = 0x81;
+    header[1] = len;
+  } else if (len < 65536) {
+    header = Buffer.allocUnsafe(4);
+    header[0] = 0x81;
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.allocUnsafe(10);
+    header[0] = 0x81;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([header, payload]);
+}
+
+function constantTimeEquals(a: string, b: string): boolean {
+  const ba = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+/**
+ * Authenticated local HTTP + RFC 6455 WebSocket API bridge for out-of-process backend consumers
+ * (e.g., future React JSX or Electron renderer clients).
+ * Defaults to 127.0.0.1 loopback only; rejects unauthenticated requests.
+ */
+export class LocalApiServer {
+  private server: http.Server | null = null;
+  private readonly wsClients = new Set<stream.Duplex>();
+  private unsubBus: (() => void) | null = null;
+  private boundPort: number | null = null;
+  private readonly host: string;
+  private readonly port: number;
+  private readonly maxBodyBytes: number;
+
+  constructor(
+    private readonly gcs: GcsBackendApi,
+    private readonly options: LocalApiServerOptions,
+  ) {
+    if (!options.authToken || options.authToken.length < 16) {
+      throw new GcsError('VALIDATION_ERROR', 'LocalApiServer requires authToken with length >= 16');
+    }
+    this.host = options.host ?? '127.0.0.1';
+    this.port = options.port ?? 0;
+    this.maxBodyBytes = options.maxBodyBytes ?? 524288;
+  }
+
+  getBoundPort(): number | null {
+    return this.boundPort;
+  }
+
+  private checkBearer(req: http.IncomingMessage): boolean {
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      return constantTimeEquals(authHeader.slice(7).trim(), this.options.authToken);
+    }
+    return false;
+  }
+
+  async start(): Promise<{ host: string; port: number }> {
+    if (this.server) {
+      return { host: this.host, port: this.boundPort ?? this.port };
+    }
+
+    const server = http.createServer((req, res) => {
+      void this.handleHttp(req, res);
+    });
+
+    server.on('upgrade', (req, socket) => {
+      const url = new URL(req.url ?? '/', `http://${this.host}`);
+      const tokenParam = url.searchParams.get('token');
+      const authorized =
+        this.checkBearer(req) || (tokenParam !== null && constantTimeEquals(tokenParam, this.options.authToken));
+      if (!authorized || url.pathname !== '/ws') {
+        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+
+      const key = req.headers['sec-websocket-key'];
+      if (typeof key !== 'string') {
+        socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+
+      const accept = crypto
+        .createHash('sha1')
+        .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+        .digest('base64');
+
+      socket.write(
+        [
+          'HTTP/1.1 101 Switching Protocols',
+          'Upgrade: websocket',
+          'Connection: Upgrade',
+          `Sec-WebSocket-Accept: ${accept}`,
+          '',
+          '',
+        ].join('\r\n'),
+      );
+
+      this.wsClients.add(socket);
+      socket.on('close', () => this.wsClients.delete(socket));
+      socket.on('error', () => this.wsClients.delete(socket));
+    });
+
+    this.unsubBus = this.gcs.engine.subscribe(null, (env) => {
+      if (this.wsClients.size === 0) return;
+      const frame = encodeWsTextFrame(JSON.stringify(env));
+      for (const sock of this.wsClients) {
+        if (!sock.destroyed) sock.write(frame);
+      }
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(this.port, this.host, () => {
+        this.server = server;
+        const addr = server.address();
+        this.boundPort = typeof addr === 'object' && addr ? addr.port : this.port;
+        resolve();
+      });
+    });
+
+    return { host: this.host, port: this.boundPort! };
+  }
+
+  async stop(): Promise<void> {
+    this.unsubBus?.();
+    this.unsubBus = null;
+    for (const sock of this.wsClients) sock.destroy();
+    this.wsClients.clear();
+    if (this.server) {
+      const srv = this.server;
+      this.server = null;
+      this.boundPort = null;
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  }
+
+  private async readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for await (const chunk of req) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > this.maxBodyBytes) {
+        throw new GcsError('VALIDATION_ERROR', `Request body exceeds ${this.maxBodyBytes} bytes`);
+      }
+      chunks.push(buf);
+    }
+    if (chunks.length === 0) return {};
+    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new GcsError('VALIDATION_ERROR', 'Expected JSON object body');
+    }
+    return parsed as Record<string, unknown>;
+  }
+
+  private applyCorsHeaders(res: http.ServerResponse): void {
+    if (this.options.allowCorsOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', this.options.allowCorsOrigin);
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+    }
+  }
+
+  private sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+    this.applyCorsHeaders(res);
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(body));
+  }
+
+  private async handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (req.method === 'OPTIONS') {
+      this.applyCorsHeaders(res);
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    if (!this.checkBearer(req)) {
+      this.sendJson(res, 401, { error: 'UNAUTHORIZED', message: 'Valid Bearer token required' });
+      return;
+    }
+
+    try {
+      const method = req.method ?? 'GET';
+      const url = new URL(req.url ?? '/', `http://${this.host}`);
+      const p = url.pathname;
+
+      // Engine & Discovery
+      if (method === 'GET' && p === '/api/health') {
+        this.sendJson(res, 200, this.gcs.engine.getStatus());
+        return;
+      }
+      if (method === 'GET' && p === '/api/security/events') {
+        this.sendJson(res, 200, { events: this.gcs.engine.getSecurityEvents() });
+        return;
+      }
+      if (method === 'GET' && p === '/api/serial-devices') {
+        this.sendJson(res, 200, { devices: await this.gcs.connections.listSerialDevices() });
+        return;
+      }
+
+      // Links
+      if (method === 'GET' && p === '/api/links') {
+        this.sendJson(res, 200, { links: this.gcs.connections.listLinks() });
+        return;
+      }
+      if (method === 'POST' && p === '/api/links') {
+        const body = (await this.readJsonBody(req)) as unknown as LinkConfig & { autoConnect?: boolean };
+        const stats = await this.gcs.connections.addLink(body);
+        if (body.autoConnect) {
+          await this.gcs.connections.connect(body.id);
+        }
+        this.sendJson(res, 201, { link: this.gcs.connections.getLinkStats(stats.linkId) });
+        return;
+      }
+
+      const linkAction = /^\/api\/links\/([^/]+)\/(connect|disconnect|stats)$/.exec(p);
+      if (linkAction) {
+        const linkId = decodeURIComponent(linkAction[1]!);
+        const action = linkAction[2]!;
+        if (method === 'POST' && action === 'connect') {
+          await this.gcs.connections.connect(linkId);
+          this.sendJson(res, 200, { link: this.gcs.connections.getLinkStats(linkId) });
+          return;
+        }
+        if (method === 'POST' && action === 'disconnect') {
+          await this.gcs.connections.disconnect(linkId);
+          this.sendJson(res, 200, { link: this.gcs.connections.getLinkStats(linkId) });
+          return;
+        }
+        if (method === 'GET' && action === 'stats') {
+          this.sendJson(res, 200, { link: this.gcs.connections.getLinkStats(linkId) });
+          return;
+        }
+      }
+
+      const linkDel = /^\/api\/links\/([^/]+)$/.exec(p);
+      if (linkDel && method === 'DELETE') {
+        await this.gcs.connections.removeLink(decodeURIComponent(linkDel[1]!));
+        this.sendJson(res, 200, { removed: true });
+        return;
+      }
+
+      // Vehicles
+      if (method === 'GET' && p === '/api/vehicles') {
+        this.sendJson(res, 200, {
+          activeVehicleKey: this.gcs.vehicles.getActiveVehicle()?.identity.vehicleKey ?? null,
+          vehicles: this.gcs.vehicles.listVehicles(),
+        });
+        return;
+      }
+
+      const vSub = /^\/api\/vehicles\/([^/]+)\/(.+)$/.exec(p);
+      if (vSub) {
+        const vKey = decodeURIComponent(vSub[1]!) as VehicleKey;
+        const subPath = vSub[2]!;
+
+        if (method === 'POST' && subPath === 'select') {
+          this.sendJson(res, 200, { vehicle: this.gcs.vehicles.setActiveVehicle(vKey) });
+          return;
+        }
+        if (method === 'POST' && subPath === 'trust') {
+          const body = await this.readJsonBody(req);
+          const trusted = Boolean(body.trusted);
+          this.gcs.vehicles.trustVehicle(vKey, trusted);
+          this.sendJson(res, 200, { vehicle: this.gcs.vehicles.getVehicle(vKey) });
+          return;
+        }
+        if (method === 'POST' && subPath === 'sync-time') {
+          this.sendJson(res, 200, await this.gcs.vehicles.syncTime(vKey));
+          return;
+        }
+        if (method === 'GET' && subPath === 'logs') {
+          this.sendJson(res, 200, { logs: await this.gcs.vehicles.listAutopilotLogs(vKey) });
+          return;
+        }
+        if (method === 'GET' && subPath === 'telemetry') {
+          this.sendJson(res, 200, this.gcs.telemetry.getSnapshot(vKey));
+          return;
+        }
+        if (method === 'GET' && subPath === 'telemetry/rates') {
+          this.sendJson(res, 200, { rates: this.gcs.telemetry.getRateStatus(vKey) });
+          return;
+        }
+        if (method === 'POST' && subPath === 'telemetry/rate') {
+          const body = z
+            .object({
+              msgId: z.number().int().min(0),
+              hz: z.number().min(0).max(50),
+              priority: z.enum(['essential', 'normal']).optional(),
+            })
+            .parse(await this.readJsonBody(req));
+          this.sendJson(res, 200, await this.gcs.telemetry.requestRate(vKey, body.msgId, body.hz, body.priority));
+          return;
+        }
+
+        // Parameters
+        if (method === 'GET' && subPath === 'parameters') {
+          this.sendJson(res, 200, { parameters: this.gcs.parameters.listParameters(vKey) });
+          return;
+        }
+        if (method === 'POST' && subPath === 'parameters/sync') {
+          this.sendJson(res, 200, await this.gcs.parameters.syncParameters(vKey));
+          return;
+        }
+        if (method === 'GET' && subPath === 'parameters/backups') {
+          this.sendJson(res, 200, { backups: this.gcs.parameters.listBackups(vKey) });
+          return;
+        }
+        if (method === 'POST' && subPath === 'parameters/backup') {
+          const body = await this.readJsonBody(req);
+          const label = typeof body.label === 'string' ? body.label : 'snapshot';
+          this.sendJson(res, 201, this.gcs.parameters.createBackup(vKey, label));
+          return;
+        }
+        if (method === 'POST' && subPath === 'parameters/restore') {
+          const body = z.object({ backupId: z.string().min(1), auth: AuthSchema }).parse(await this.readJsonBody(req));
+          this.sendJson(res, 200, await this.gcs.parameters.restoreBackup(vKey, body.backupId, body.auth));
+          return;
+        }
+        if (method === 'GET' && subPath === 'parameters/history') {
+          this.sendJson(res, 200, { history: this.gcs.parameters.getHistory(vKey) });
+          return;
+        }
+        if (method === 'POST' && subPath.startsWith('parameters/')) {
+          const name = decodeURIComponent(subPath.slice('parameters/'.length));
+          const body = ParamSetBodySchema.parse(await this.readJsonBody(req));
+          const updated = await this.gcs.parameters.setParameter(vKey, name, body.value, {
+            authorized: true,
+            actor: body.actor,
+          });
+          this.sendJson(res, 200, updated);
+          return;
+        }
+
+        // Diagnostics
+        if (method === 'GET' && subPath === 'diagnostics') {
+          this.sendJson(res, 200, { diagnostics: this.gcs.diagnostics.evaluateNow(vKey) });
+          return;
+        }
+
+        // Commands
+        if (method === 'POST' && subPath === 'commands') {
+          const parsed = CommandBodySchema.parse(await this.readJsonBody(req));
+          const auth: AuthorizationContext | undefined = parsed.authorized
+            ? { authorized: true, actor: parsed.actor ?? 'local-api' }
+            : undefined;
+          const out = await this.gcs.commands.sendCommand(
+            vKey,
+            { command: parsed.command, params: parsed.params as CommandRequest['params'] },
+            auth,
+          );
+          this.sendJson(res, 200, out);
+          return;
+        }
+
+        // Calibration
+        if (method === 'GET' && subPath === 'calibration/supported') {
+          this.sendJson(res, 200, { supported: this.gcs.calibration.getSupportedCalibrations(vKey) });
+          return;
+        }
+        if (method === 'POST' && subPath === 'calibration/start') {
+          const body = z
+            .object({
+              type: z.enum(['accelerometer', 'gyroscope', 'compass', 'level_horizon', 'radio', 'barometer', 'airspeed']),
+              auth: AuthSchema,
+            })
+            .parse(await this.readJsonBody(req));
+          const session = await this.gcs.calibration.startCalibration(vKey, body.type as CalibrationType, body.auth);
+          this.sendJson(res, 200, session);
+          return;
+        }
+
+        // Missions
+        if (method === 'GET' && subPath === 'missions') {
+          const mType = (url.searchParams.get('type') ?? 'mission') as MissionPlanType;
+          this.sendJson(res, 200, { plan: this.gcs.missions.getCachedMission(vKey, mType) });
+          return;
+        }
+        if (method === 'POST' && subPath === 'missions/upload') {
+          const body = z
+            .object({ plan: z.unknown(), auth: AuthSchema })
+            .parse(await this.readJsonBody(req));
+          await this.gcs.missions.uploadMission(vKey, body.plan as MissionPlan, body.auth);
+          this.sendJson(res, 200, { uploaded: true });
+          return;
+        }
+        if (method === 'POST' && subPath === 'missions/download') {
+          const body = await this.readJsonBody(req);
+          const mType = (typeof body.type === 'string' ? body.type : 'mission') as MissionPlanType;
+          this.sendJson(res, 200, { plan: await this.gcs.missions.downloadMission(vKey, mType) });
+          return;
+        }
+        if (method === 'POST' && subPath === 'missions/clear') {
+          const body = z
+            .object({ type: z.enum(['mission', 'fence', 'rally']).default('mission'), auth: AuthSchema })
+            .parse(await this.readJsonBody(req));
+          await this.gcs.missions.clearMission(vKey, body.type, body.auth);
+          this.sendJson(res, 200, { cleared: true });
+          return;
+        }
+
+        // Camera & Gimbal
+        if (method === 'POST' && subPath === 'camera/capture') {
+          const body = z
+            .object({ intervalS: z.number().optional(), totalImages: z.number().optional(), auth: AuthSchema })
+            .parse(await this.readJsonBody(req));
+          this.sendJson(
+            res,
+            200,
+            await this.gcs.camera.startImageCapture(vKey, body.auth, {
+              intervalS: body.intervalS,
+              totalImages: body.totalImages,
+            }),
+          );
+          return;
+        }
+        if (method === 'POST' && subPath === 'gimbal/pitch-yaw') {
+          const body = z
+            .object({ pitchDeg: z.number(), yawDeg: z.number(), auth: AuthSchema })
+            .parse(await this.readJsonBody(req));
+          this.sendJson(res, 200, await this.gcs.camera.setGimbalPitchYaw(vKey, body.pitchDeg, body.yawDeg, body.auth));
+          return;
+        }
+
+        // Flight Control (still gated by allowFlightControlCommands)
+        if (method === 'POST' && subPath === 'flight/arm') {
+          const body = z.object({ arm: z.boolean(), force: z.boolean().optional(), auth: AuthSchema }).parse(await this.readJsonBody(req));
+          this.sendJson(res, 200, await this.gcs.flightControl.armDisarm(vKey, body.arm, body.auth, body.force));
+          return;
+        }
+        if (method === 'POST' && subPath === 'flight/mode') {
+          const body = z.object({ mode: z.union([z.string(), z.number()]), auth: AuthSchema }).parse(await this.readJsonBody(req));
+          this.sendJson(res, 200, await this.gcs.flightControl.setFlightMode(vKey, body.mode, body.auth));
+          return;
+        }
+        if (method === 'POST' && subPath === 'flight/takeoff') {
+          const body = z.object({ altitudeM: z.number(), auth: AuthSchema }).parse(await this.readJsonBody(req));
+          this.sendJson(res, 200, await this.gcs.flightControl.takeoff(vKey, body.altitudeM, body.auth));
+          return;
+        }
+        if (method === 'POST' && subPath === 'flight/land') {
+          const body = z.object({ auth: AuthSchema }).parse(await this.readJsonBody(req));
+          this.sendJson(res, 200, await this.gcs.flightControl.land(vKey, body.auth));
+          return;
+        }
+        if (method === 'POST' && subPath === 'flight/rtl') {
+          const body = z.object({ auth: AuthSchema }).parse(await this.readJsonBody(req));
+          this.sendJson(res, 200, await this.gcs.flightControl.returnToLaunch(vKey, body.auth));
+          return;
+        }
+      }
+
+      // Calibration session actions
+      const calMatch = /^\/api\/calibration\/([^/]+)(?:\/(confirm|cancel))?$/.exec(p);
+      if (calMatch) {
+        const sessionId = decodeURIComponent(calMatch[1]!);
+        const action = calMatch[2];
+        if (method === 'GET' && !action) {
+          this.sendJson(res, 200, this.gcs.calibration.getCalibrationSession(sessionId));
+          return;
+        }
+        if (method === 'POST' && action === 'confirm') {
+          const body = await this.readJsonBody(req);
+          this.sendJson(
+            res,
+            200,
+            await this.gcs.calibration.confirmOperatorAction(
+              sessionId,
+              typeof body.action === 'string' ? body.action : undefined,
+            ),
+          );
+          return;
+        }
+        if (method === 'POST' && action === 'cancel') {
+          this.sendJson(res, 200, await this.gcs.calibration.cancelCalibration(sessionId));
+          return;
+        }
+      }
+
+      // Recording & Playback
+      if (method === 'GET' && p === '/api/recordings') {
+        this.sendJson(res, 200, { recordings: this.gcs.recording.listRecordings() });
+        return;
+      }
+      if (method === 'POST' && p === '/api/recordings/start') {
+        const body = await this.readJsonBody(req);
+        this.sendJson(
+          res,
+          201,
+          this.gcs.recording.startRecording({
+            vehicleKey: typeof body.vehicleKey === 'string' ? (body.vehicleKey as VehicleKey) : undefined,
+            linkId: typeof body.linkId === 'string' ? body.linkId : undefined,
+            fileName: typeof body.fileName === 'string' ? body.fileName : undefined,
+            notes: typeof body.notes === 'string' ? body.notes : undefined,
+          }),
+        );
+        return;
+      }
+      if (method === 'POST' && p === '/api/recordings/stop') {
+        const body = await this.readJsonBody(req);
+        this.sendJson(
+          res,
+          200,
+          this.gcs.recording.stopRecording(typeof body.recordingId === 'string' ? body.recordingId : undefined),
+        );
+        return;
+      }
+      if (method === 'GET' && p === '/api/playback/status') {
+        this.sendJson(res, 200, this.gcs.playback.getStatus());
+        return;
+      }
+      if (method === 'POST' && p === '/api/playback/open') {
+        const body = z.object({ recordingId: z.string().min(1) }).parse(await this.readJsonBody(req));
+        this.sendJson(res, 200, this.gcs.playback.openRecording(body.recordingId));
+        return;
+      }
+      if (method === 'POST' && p === '/api/playback/play') {
+        this.sendJson(res, 200, this.gcs.playback.play());
+        return;
+      }
+      if (method === 'POST' && p === '/api/playback/pause') {
+        this.sendJson(res, 200, this.gcs.playback.pause());
+        return;
+      }
+      if (method === 'POST' && p === '/api/playback/seek') {
+        const body = z.object({ offsetMs: z.number().min(0) }).parse(await this.readJsonBody(req));
+        this.sendJson(res, 200, this.gcs.playback.seek(body.offsetMs));
+        return;
+      }
+      if (method === 'POST' && p === '/api/playback/speed') {
+        const body = z.object({ rate: z.number().positive() }).parse(await this.readJsonBody(req));
+        this.sendJson(res, 200, this.gcs.playback.setSpeed(body.rate));
+        return;
+      }
+
+      this.sendJson(res, 404, { error: 'NOT_FOUND', message: `No route for ${method} ${p}` });
+    } catch (err) {
+      if (err instanceof GcsError) {
+        const status =
+          err.code === 'UNAUTHORIZED'
+            ? 403
+            : err.code === 'VEHICLE_NOT_FOUND' || err.code === 'LINK_NOT_FOUND'
+              ? 404
+              : err.code === 'CONFLICT'
+                ? 409
+                : 400;
+        this.sendJson(res, status, { error: err.code, message: err.message });
+        return;
+      }
+      this.sendJson(res, 400, { error: 'BAD_REQUEST', message: err instanceof Error ? err.message : String(err) });
+    }
+  }
+}
