@@ -16,6 +16,7 @@ import MapControls from './components/MapControls.jsx';
 import ConnectionDrawer from './components/ConnectionDrawer.jsx';
 import SecondaryViews from './components/SecondaryViews.jsx';
 import CalibrationDashboard from './components/CalibrationDashboard.jsx';
+import LoginModal, { loadOperatorSession } from './components/LoginModal.jsx';
 import { connectGcsEvents, gcsApi } from './api/gcsClient.js';
 import {
   INITIAL_GRAPH_SERIES,
@@ -41,7 +42,9 @@ export default function App() {
       );
     }
   }, [activeTab, setupSection]);
-  const [activeSiteId, setActiveSiteId] = useState('surat');
+  const [activeSiteId] = useState('surat');
+  const [operatorSession, setOperatorSession] = useState(() => loadOperatorSession());
+  const [showLoginModal, setShowLoginModal] = useState(false);
   const [routes, setRoutes] = useState(INITIAL_ROUTES);
   const [activeRouteId, setActiveRouteId] = useState(INITIAL_ROUTES[0].id);
 
@@ -440,14 +443,10 @@ export default function App() {
               : 'Telemetry unavailable'
             : 'Demo · No flight controller'
         }
-        sites={SITES}
-        activeSiteId={activeSiteId}
-        onSelectSite={(id) => {
-          setActiveSiteId(id);
-          setPanOffset({ x: 0, y: 0 });
-        }}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        operatorSession={operatorSession}
+        onOpenLoginModal={() => setShowLoginModal(true)}
       />
 
       {activeTab === 'routes' ? (
@@ -702,6 +701,24 @@ export default function App() {
             } catch (err) {
               showToast(err.message);
             }
+          }}
+        />
+      )}
+
+      {showLoginModal && (
+        <LoginModal
+          session={operatorSession}
+          backendStatus={backendStatus}
+          onClose={() => setShowLoginModal(false)}
+          onOpenConnectionDrawer={() => setDrawerMode('connection')}
+          onLogin={(nextSession) => {
+            setOperatorSession(nextSession);
+            reconnect((n) => n + 1);
+            showToast(`Signed in as ${nextSession.name} (${nextSession.role})`);
+          }}
+          onLogout={() => {
+            setOperatorSession(null);
+            showToast('Logged out of operator session');
           }}
         />
       )}

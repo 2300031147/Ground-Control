@@ -2,6 +2,19 @@ const ENV_BASE_URL = import.meta.env.VITE_GCS_API_URL;
 const DEFAULT_BASE_URL = ENV_BASE_URL !== undefined ? ENV_BASE_URL : 'http://127.0.0.1:48080';
 const DEFAULT_TOKEN = import.meta.env.VITE_GCS_API_TOKEN || 'dev-local-secret-token-change-me';
 
+export function getActiveActor() {
+  try {
+    const raw = localStorage.getItem('aerovhyn_session');
+    if (raw) {
+      const s = JSON.parse(raw);
+      if (s?.callsign || s?.email) return `${s.callsign || s.name} (${s.email})`;
+    }
+  } catch {
+    // ignore
+  }
+  return 'operator';
+}
+
 export function getGcsConfig() {
   const storedUrl = localStorage.getItem('gcs_base_url');
   return {
@@ -95,7 +108,7 @@ export const gcsApi = {
   diagnostics: (key) => apiFetch(`/api/vehicles/${encodeURIComponent(key)}/diagnostics`),
   parameters: (key) => apiFetch(`/api/vehicles/${encodeURIComponent(key)}/parameters`),
   syncParameters: (key) => apiFetch(`/api/vehicles/${encodeURIComponent(key)}/parameters/sync`, { method: 'POST' }),
-  setParameter: (key, name, value, actor = 'operator') =>
+  setParameter: (key, name, value, actor = getActiveActor()) =>
     apiFetch(`/api/vehicles/${encodeURIComponent(key)}/parameters/${encodeURIComponent(name)}`, {
       method: 'POST',
       body: JSON.stringify({ value, authorized: true, actor }),
@@ -104,7 +117,7 @@ export const gcsApi = {
 
   getMission: (key, type = 'mission') =>
     apiFetch(`/api/vehicles/${encodeURIComponent(key)}/missions?type=${encodeURIComponent(type)}`),
-  uploadMission: (key, plan, actor = 'operator') =>
+  uploadMission: (key, plan, actor = getActiveActor()) =>
     apiFetch(`/api/vehicles/${encodeURIComponent(key)}/missions/upload`, {
       method: 'POST',
       body: JSON.stringify({ plan, auth: { authorized: true, actor } }),
@@ -115,27 +128,27 @@ export const gcsApi = {
       body: JSON.stringify({ type }),
     }),
 
-  arm: (key, arm, actor = 'operator') =>
+  arm: (key, arm, actor = getActiveActor()) =>
     apiFetch(`/api/vehicles/${encodeURIComponent(key)}/flight/arm`, {
       method: 'POST',
       body: JSON.stringify({ arm, auth: { authorized: true, actor } }),
     }),
-  setMode: (key, mode, actor = 'operator') =>
+  setMode: (key, mode, actor = getActiveActor()) =>
     apiFetch(`/api/vehicles/${encodeURIComponent(key)}/flight/mode`, {
       method: 'POST',
       body: JSON.stringify({ mode, auth: { authorized: true, actor } }),
     }),
-  takeoff: (key, altitudeM, actor = 'operator') =>
+  takeoff: (key, altitudeM, actor = getActiveActor()) =>
     apiFetch(`/api/vehicles/${encodeURIComponent(key)}/flight/takeoff`, {
       method: 'POST',
       body: JSON.stringify({ altitudeM, auth: { authorized: true, actor } }),
     }),
-  land: (key, actor = 'operator') =>
+  land: (key, actor = getActiveActor()) =>
     apiFetch(`/api/vehicles/${encodeURIComponent(key)}/flight/land`, {
       method: 'POST',
       body: JSON.stringify({ auth: { authorized: true, actor } }),
     }),
-  rtl: (key, actor = 'operator') =>
+  rtl: (key, actor = getActiveActor()) =>
     apiFetch(`/api/vehicles/${encodeURIComponent(key)}/flight/rtl`, {
       method: 'POST',
       body: JSON.stringify({ auth: { authorized: true, actor } }),
@@ -152,12 +165,12 @@ export const gcsApi = {
   playPlayback: () => apiFetch('/api/playback/play', { method: 'POST' }),
   pausePlayback: () => apiFetch('/api/playback/pause', { method: 'POST' }),
 
-  captureImage: (key, actor = 'operator') =>
+  captureImage: (key, actor = getActiveActor()) =>
     apiFetch(`/api/vehicles/${encodeURIComponent(key)}/camera/capture`, {
       method: 'POST',
       body: JSON.stringify({ totalImages: 1, auth: { authorized: true, actor } }),
     }),
-  setGimbalPitchYaw: (key, pitchDeg, yawDeg, actor = 'operator') =>
+  setGimbalPitchYaw: (key, pitchDeg, yawDeg, actor = getActiveActor()) =>
     apiFetch(`/api/vehicles/${encodeURIComponent(key)}/gimbal/pitch-yaw`, {
       method: 'POST',
       body: JSON.stringify({ pitchDeg, yawDeg, auth: { authorized: true, actor } }),
@@ -165,7 +178,7 @@ export const gcsApi = {
 
   supportedCalibrations: (key) =>
     apiFetch(`/api/vehicles/${encodeURIComponent(key)}/calibration/supported`),
-  startCalibration: (key, type, actor = 'operator') =>
+  startCalibration: (key, type, actor = getActiveActor()) =>
     apiFetch(`/api/vehicles/${encodeURIComponent(key)}/calibration/start`, {
       method: 'POST',
       body: JSON.stringify({ type, auth: { authorized: true, actor } }),
@@ -181,7 +194,7 @@ export const gcsApi = {
     apiFetch(`/api/calibration/${encodeURIComponent(sessionId)}/cancel`, {
       method: 'POST',
     }),
-  sendCommand: (key, command, params = [], actor = 'operator') =>
+  sendCommand: (key, command, params = [], actor = getActiveActor()) =>
     apiFetch(`/api/vehicles/${encodeURIComponent(key)}/commands`, {
       method: 'POST',
       body: JSON.stringify({ command, params, authorized: true, actor }),

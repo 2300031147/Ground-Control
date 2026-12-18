@@ -10,11 +10,11 @@ import {
   Wifi,
   WifiOff,
   Bell,
-  CloudSun,
-  ChevronDown,
   Sun,
   Moon,
+  LogIn,
 } from 'lucide-react';
+import { getInitials } from './LoginModal.jsx';
 
 const NAV_ITEMS = [
   { id: 'home', label: 'Fleet Overview', icon: Home },
@@ -27,19 +27,18 @@ const NAV_ITEMS = [
 ];
 
 export default function TopNavbar({
-  activeTab, liveLabel,
+  activeTab,
+  liveLabel,
   onSelectTab,
   backendStatus,
   onOpenConnectionDrawer,
   onOpenAlertsDrawer,
   alertCount,
-  sites,
-  activeSiteId,
-  onSelectSite,
   theme,
   onToggleTheme,
+  operatorSession,
+  onOpenLoginModal,
 }) {
-  const activeSite = sites.find((s) => s.id === activeSiteId) || sites[0];
   const isConnected = backendStatus === 'connected';
 
   return (
@@ -140,38 +139,30 @@ export default function TopNavbar({
           <span>{liveLabel}</span>
         </div>
 
-        <div className="site-select-wrap">
-          <select
-            className="site-select"
-            value={activeSiteId}
-            onChange={(e) => onSelectSite(e.target.value)}
-            aria-label="Active Flight Site"
+        {operatorSession ? (
+          <button
+            type="button"
+            className="operator-pill-btn"
+            onClick={onOpenLoginModal}
+            title={`Signed in as ${operatorSession.name} (${operatorSession.role})`}
           >
-            {sites.map((site) => (
-              <option key={site.id} value={site.id}>
-                {site.name}
-              </option>
-            ))}
-          </select>
-          <ChevronDown
-            size={13}
-            style={{
-              position: 'absolute',
-              right: 9,
-              pointerEvents: 'none',
-              color: '#9CA3AF',
-            }}
-          />
-        </div>
-
-        <button
-          type="button"
-          className="avatar-btn"
-          onClick={onOpenConnectionDrawer}
-          title="Operator Profile & Backend Token"
-        >
-          AG
-        </button>
+            <span className="operator-pill-avatar">{getInitials(operatorSession.name)}</span>
+            <span className="operator-pill-meta">
+              <span className="operator-pill-name">{operatorSession.callsign}</span>
+              <span className="operator-pill-role">{operatorSession.role}</span>
+            </span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="login-nav-btn"
+            onClick={onOpenLoginModal}
+            title="Log in to Aerovhyn Ground Control"
+          >
+            <LogIn size={14} />
+            <span>Log in</span>
+          </button>
+        )}
       </div>
     </header>
   );
