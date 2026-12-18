@@ -17,6 +17,7 @@ export const GcsConfigSchema = z.object({
     .object({
       requireExplicitTrustForStateChanges: z.boolean().optional(),
       allowFlightControlCommands: z.boolean().optional(),
+      allowBenchOutputs: z.boolean().optional(),
       maxInboundPacketBytes: z.number().int().min(64).max(512).optional(),
       maxParserBufferBytes: z.number().int().min(1024).max(1048576).optional(),
       maxInboundFramesPerSecPerLink: z.number().int().min(10).max(200000).optional(),

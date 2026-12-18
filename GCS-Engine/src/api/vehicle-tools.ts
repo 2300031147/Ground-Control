@@ -1,0 +1,158 @@
+import { devices } from '../services/flight-control/linux-stick.js';
+import { evidence } from './evidence.js';
+import { validateRtcm } from '../services/rtk/receiver.js';
+import { z } from 'zod';
+import { GcsError, type VehicleKey } from '../models/index.js';
+import { parseDataFlashSummary, parseULogSummary } from '../services/index.js';
+import type { GcsBackendApi } from './index.js';
+
+const auth = z.object({ authorized: z.literal(true), actor: z.string().trim().min(1).max(128) });
+const path = z.string().min(1).refine(s => s.startsWith('/') && !s.includes('\\') &&
+  !/[\x00-\x1f]/.test(s) && !s.split('/').includes('..') && Buffer.byteLength(s) < 239, 'Invalid vehicle path');
+const byte = z.number().int().min(0).max(255);
+const seq = z.number().int().min(0).max(65535);
+const camera = z.strictObject({ auth, streamId: byte.optional(), targetCompId: byte.min(1).optional() });
+const transferLocks = new WeakMap<GcsBackendApi, Set<VehicleKey>>();
+
+async function transfer<T>(gcs: GcsBackendApi, key: VehicleKey, fn: () => Promise<T>) {
+  const active = transferLocks.get(gcs) ?? new Set<VehicleKey>();
+  transferLocks.set(gcs, active);
+  if (active.has(key)) throw new GcsError('CONFLICT', 'Another transfer is active');
+  active.add(key);
+  try { return await fn(); } finally { active.delete(key); }
+}
+
+export async function vehicleTools(g: GcsBackendApi, k: VehicleKey, method: string, route: string,
+  query: URLSearchParams, readBody: () => Promise<unknown>): Promise<unknown> {
+  const v = g.vehicles;
+  switch (method + ' ' + route) {
+    case 'POST calibration/readback': return evidence(g,k,await readBody());
+    case 'GET joystick': return {devices:devices(),...g.inputs.stickStatus(k)};
+    case 'POST joystick/start': return g.inputs.startStick(k,await readBody());
+    case 'POST joystick/stop': return g.inputs.stopStick(k);
+    case 'POST joystick': return g.inputs.joystick(k,await readBody());
+    case 'POST remote-id/send': return g.inputs.remoteId(k,await readBody());
+    case 'POST ntrip/gga': return g.inputs.updateGga(k,await readBody());
+    case 'POST remote-id/update': return g.inputs.updateRemoteId(k,await readBody());
+    case 'POST ntrip/start': return g.inputs.startCaster(k,await readBody());
+    case 'POST ntrip/stop': return g.inputs.stopCaster(k);
+    case 'GET ntrip': return g.inputs.status(k);
+    case 'GET traffic': {
+      const snap = g.telemetry.getSnapshot(k);
+      return { capturedAtMs:snap.capturedAtMs, traffic:Object.values(snap.adsbTraffic) };
+    }
+    case 'GET remote-id': {
+      const { identity } = v.getVehicle(k);
+      const messages = g.inspector.snapshot(k,Date.now(),true).filter(m => m.name.startsWith('OPEN_DRONE_ID_'));
+      return { systemId:identity.systemId, componentId:identity.componentId, messages };
+    }
+    case 'POST rtcm': {
+      const b = z.strictObject({auth, base64:z.base64().max(960)}).parse(await readBody());
+      const vehicle = v.getVehicle(k);
+      if (!vehicle.identity.trusted || vehicle.connectionStatus !== 'connected') throw new GcsError('UNAUTHORIZED','Trust a connected receiver first');
+      const frame = Buffer.from(b.base64,'base64');
+      const messageType = validateRtcm(frame);
+      const frames = await g.rtkTerrain.injectRtcm(frame,{ vehicleKey:k });
+      return { messageType, frames, linkId:vehicle.identity.linkId };
+    }
+    case 'GET inspector':
+      v.getVehicle(k);
+      return { messages: g.inspector.snapshot(k) };
+    case 'DELETE inspector':
+      g.inspector.clear(k);
+      return { cleared: true };
+    case 'GET analytics': return g.analytics.summarizeVehicle(k);
+    case 'GET commands/history': return { history: g.commands.getCommandAuditLog(k, 200) };
+    case 'POST version':
+      await v.requestAutopilotVersion(k);
+      return { requested: true };
+    case 'GET logs/samples':
+    case 'GET logs/download':
+    case 'GET logs/summary': {
+      const id = z.string().regex(/^\d{1,5}$/).transform(Number).pipe(seq).parse(query.get('id'));
+      return transfer(g,k,async () => {
+        const entry = (await v.listAutopilotLogs(k)).find(l => l.id === id);
+        if (!entry) throw new GcsError('VALIDATION_ERROR', 'Unknown log ID');
+        const data = await v.downloadAutopilotLog(k,id,entry.sizeBytes);
+        if (route === 'logs/download') return { entry, base64: Buffer.from(data).toString('base64') };
+        const samples = route === 'logs/samples';
+        const limit = z.coerce.number().int().min(1).max(10000).parse(query.get('limit') ?? 1000);
+        const ulog = parseULogSummary(data,{includeSamples:samples,maxSamples:limit});
+        if (ulog) return { entry, format: 'ulog', summary: ulog };
+        const summary = parseDataFlashSummary(data,{includeRecords:samples,maxRecords:limit});
+        if (!summary.formatCount) throw new GcsError('UNSUPPORTED','Unrecognized binary log format');
+        return { entry, format: 'dataflash', summary };
+      });
+    }
+    case 'GET files':
+    case 'GET files/download':
+    case 'GET files/crc': {
+      const file = path.parse(query.get('path'));
+      return transfer(g,k,async () => {
+        if (route === 'files') return { entries: await v.listDirectory(k,file) };
+        if (route === 'files/crc') return { crc32: await v.calcFileCrc32(k,file) };
+        return { base64: Buffer.from(await v.downloadFile(k,file)).toString('base64') };
+      });
+    }
+    case 'POST files/upload':
+    case 'POST files/mkdir':
+    case 'POST files/remove':
+    case 'POST files/rmdir': {
+      const schema = z.strictObject({ auth, path: path.refine(p => p !== '/' && !p.split('/').slice(1).some(s => !s || s === '.')) });
+      const raw = await readBody();
+      const b = route === 'files/upload' ? schema.extend({ base64: z.base64().min(4) }).parse(raw) : schema.parse(raw);
+      const vehicle = v.getVehicle(k);
+      if (!vehicle.identity.trusted || vehicle.armed || vehicle.connectionStatus !== 'connected' || vehicle.heartbeatAgeMs > 3000) {
+        throw new GcsError('UNAUTHORIZED','Vehicle file changes require a trusted, connected and disarmed vehicle');
+      }
+      return transfer(g,k,async () => {
+        if ('base64' in b && typeof b.base64 === 'string') {
+          const data = Buffer.from(b.base64, 'base64');
+          await v.uploadFile(k,b.path,data);
+          if (!data.equals(await v.downloadFile(k,b.path))) throw new GcsError('PROTOCOL_ERROR','Upload readback mismatch');
+          return { verified: true, bytes: data.length };
+        }
+        if (route === 'files/mkdir') await v.createDirectory(k,b.path);
+        else if (route === 'files/remove') await v.removeFile(k,b.path);
+        else if (route === 'files/rmdir') await v.removeDirectory(k,b.path);
+        return { complete: true };
+      });
+    }
+    case 'POST camera/request': {
+      const b = z.strictObject({ info: z.enum(['camera','gimbal','storage','video']), index: byte.default(0),
+        targetCompId: byte.min(1).optional() }).parse(await readBody());
+      if (b.info === 'gimbal') return g.camera.requestGimbalInformation(k,b.targetCompId);
+      if (b.info === 'storage') return g.camera.requestStorageInformation(k,b.index,b.targetCompId);
+      if (b.info === 'video') return g.camera.requestVideoStreamInformation(k,b.index,b.targetCompId);
+      return g.camera.requestCameraInformation(k,b.targetCompId);
+    }
+    case 'POST camera/stop':
+    case 'POST camera/video/start':
+    case 'POST camera/video/stop': {
+      const b = camera.parse(await readBody());
+      if (route === 'camera/stop') return g.camera.stopImageCapture(k,b.auth,b.targetCompId);
+      if (route === 'camera/video/start') return g.camera.startVideoCapture(k,b.auth,b);
+      return g.camera.stopVideoCapture(k,b.auth,b.streamId,b.targetCompId);
+    }
+    case 'POST flight/goto': {
+      const b = z.strictObject({ auth, latDeg: z.number(), lonDeg: z.number(), altM: z.number() }).parse(await readBody());
+      return g.flightControl.gotoLocation(k,b.latDeg,b.lonDeg,b.altM,b.auth);
+    }
+    case 'POST flight/pause':
+    case 'POST flight/resume': {
+      const b = z.strictObject({ auth }).parse(await readBody());
+      return g.flightControl.pauseOrContinue(k,route === 'flight/resume',b.auth);
+    }
+    case 'POST flight/mission/current': {
+      const b = z.strictObject({ auth, seq }).parse(await readBody());
+      await g.flightControl.setCurrentMissionItem(k,b.seq,b.auth);
+      return { sent: true };
+    }
+    case 'POST flight/mission/start': {
+      const b = z.strictObject({ auth, first: seq.default(0), last: seq.default(0) }).parse(await readBody());
+      if (b.last && b.first > b.last) throw new GcsError('VALIDATION_ERROR','Invalid mission range');
+      return g.flightControl.startMission(k,b.auth,b.first,b.last);
+    }
+    default: return undefined;
+  }
+}

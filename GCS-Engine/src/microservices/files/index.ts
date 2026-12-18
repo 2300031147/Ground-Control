@@ -95,6 +95,7 @@ export class FileTransferMicroservice implements ManagedService {
         }
       }
       offset += parts.length;
+      if (offset > 32768) throw new GcsError('PROTOCOL_ERROR', 'Directory entry limit reached');
     }
     return entries;
   }
@@ -114,6 +115,8 @@ export class FileTransferMicroservice implements ManagedService {
     const chunks: Uint8Array[] = [];
     let offset = 0;
     try {
+      const limit = 32 * 1024 * 1024;
+      if (fileSize > limit) throw new GcsError('VALIDATION_ERROR', 'File exceeds 32 MiB');
       while (offset < fileSize || fileSize === 0) {
         const readResp = await this.sendFtpRequest(opts, OPCODE_READ_FILE, session, 239, offset, new Uint8Array(0));
         if (readResp.opcode === OPCODE_NAK) {
@@ -123,6 +126,7 @@ export class FileTransferMicroservice implements ManagedService {
         if (readResp.data.length === 0) break;
         chunks.push(readResp.data);
         offset += readResp.data.length;
+        if (offset > limit) throw new GcsError('PROTOCOL_ERROR', 'File transfer exceeded limit');
         if (fileSize === 0 && readResp.data.length < 239) break;
       }
     } finally {
@@ -130,6 +134,7 @@ export class FileTransferMicroservice implements ManagedService {
     }
 
     const totalLen = chunks.reduce((s, c) => s + c.length, 0);
+    if (fileSize && fileSize !== totalLen) throw new GcsError('PROTOCOL_ERROR', 'Incomplete MAVFTP download');
     const result = new Uint8Array(totalLen);
     let pos = 0;
     for (const c of chunks) {

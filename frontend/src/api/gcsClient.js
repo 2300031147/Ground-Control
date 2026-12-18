@@ -18,6 +18,7 @@ export function saveGcsConfig(baseUrl, token) {
 export async function apiFetch(path, options = {}) {
   const { baseUrl, token } = getGcsConfig();
   const res = await fetch(`${baseUrl}${path}`, {
+    signal: options.signal ?? (!options.method ? AbortSignal.timeout(4000) : undefined),
     ...options,
     headers: {
       'Content-Type': 'application/json',
@@ -33,7 +34,7 @@ export async function apiFetch(path, options = {}) {
     data = { message: text };
   }
   if (!res.ok) {
-    throw new Error(data.message || data.error || `HTTP ${res.status}`);
+    throw new Error(data.failed ? 'Stopped at '+data.failed+' after '+(data.applied?.length??0)+' changes. '+data.error : data.message || data.error || `HTTP ${res.status}`);
   }
   return data;
 }
@@ -55,11 +56,12 @@ export function connectGcsEvents(onEvent, onStatus) {
   }
 
   ws.onopen = () => onStatus?.('connected');
-  ws.onerror = () => onStatus?.('error', 'Backend connection refused');
+  ws.onerror = () => !closed && onStatus?.('error', 'Backend connection refused');
   ws.onclose = () => {
     if (!closed) onStatus?.('disconnected');
   };
   ws.onmessage = (ev) => {
+    if(closed)return;
     try {
       const msg = JSON.parse(ev.data);
       onEvent?.(msg);
@@ -185,3 +187,27 @@ export const gcsApi = {
       body: JSON.stringify({ command, params, authorized: true, actor }),
     }),
 };
+
+export function vehicleRequest(key, path, body) {
+  if (!key) throw new Error('Select a flight controller');
+  return apiFetch('/api/vehicles/' + encodeURIComponent(key) + '/' + path,
+    body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) });
+}
+
+// Keep a single parameter transfer per controller, including React StrictMode remounts.
+const transfers = new Map();
+export function loadSetup(key, force = false) {
+  if (!transfers.has(key)) {
+    const job = (async () => {
+      if (!force) {
+        const current = await vehicleRequest(key, 'setup');
+        if (current.indexed) return current;
+      }
+      const sync = await gcsApi.syncParameters(key);
+      if (!sync.complete) throw new Error('Incomplete parameter download. Retry sync.');
+      return vehicleRequest(key, 'setup');
+    })();
+    transfers.set(key, job.finally(() => transfers.delete(key)));
+  }
+  return transfers.get(key);
+}

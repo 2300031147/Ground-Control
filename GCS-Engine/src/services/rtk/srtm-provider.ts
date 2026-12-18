@@ -69,7 +69,7 @@ export function createSrtmElevationProvider(
   options?: { fallbackElevationM?: number },
 ): TerrainElevationProvider {
   const tileCache = new Map<string, Uint8Array | null>();
-  const fallback = options?.fallbackElevationM ?? 0;
+  const fallback = options?.fallbackElevationM ?? Number.NaN;
 
   return (latDeg: number, lonDeg: number): number => {
     const tileName = formatSrtmTileName(latDeg, lonDeg);
@@ -77,6 +77,7 @@ export function createSrtmElevationProvider(
     if (buf === undefined) {
       const fullPath = path.join(tilesDir, tileName);
       buf = fs.existsSync(fullPath) ? new Uint8Array(fs.readFileSync(fullPath)) : null;
+      if (tileCache.size >= 8) tileCache.delete(tileCache.keys().next().value!);
       tileCache.set(tileName, buf);
     }
     if (!buf) return fallback;

@@ -1,0 +1,121 @@
+import { z } from 'zod';
+import { GcsError } from '../models/index.js';
+
+const presets = { quadX: [1, 1], quadPlus: [1, 0], hexaX: [2, 1], octaX: [3, 1], octaQuadX: [4, 1] } as const;
+const vector = z.tuple([z.number(), z.number(), z.number()]);
+export const airframe = z.strictObject({
+  kind: z.literal('airframe'),
+  preset: z.enum(Object.keys(presets) as (keyof typeof presets)[]),
+});
+export const px4Airframe = z.strictObject({
+  kind: z.literal('px4Airframe'),
+  autostart: z.int().positive().max(2147483647),
+});
+export const geometry = z.strictObject({
+  kind: z.literal('geometry'),
+  rotors: z
+    .array(
+      z.strictObject({
+        position: vector,
+        axis: vector,
+        km: z.number().min(-1).max(1),
+        ct: z.number().positive().max(100),
+        reversible: z.boolean(),
+      }),
+    )
+    .min(1)
+    .max(12),
+});
+export const outputs = z.strictObject({
+  kind: z.literal('outputs'),
+  outputs: z
+    .array(
+      z.strictObject({
+        bank: z.enum(['MAIN', 'AUX', 'SERVO']),
+        channel: z.int().min(1).max(32),
+        functionId: z.int().min(0).max(65535),
+        min: z.int().min(500),
+        max: z.int().max(2500),
+        trim: z.int().optional(),
+        reversed: z.boolean().optional(),
+        disarmed: z.int().min(0).max(2500).optional(),
+        failsafe: z.int().min(-1).max(2500).optional(),
+      }),
+    )
+    .min(1)
+    .max(32),
+});
+function invalid(message: string): never {
+  throw new GcsError('VALIDATION_ERROR', message);
+}
+export function actuatorValues(
+  b: z.infer<typeof airframe | typeof px4Airframe | typeof geometry | typeof outputs>,
+  ap: boolean,
+) {
+  const values: Record<string, number> = {};
+  if (b.kind === 'airframe') {
+    if (!ap) invalid('Select a PX4 autostart ID');
+    const [FRAME_CLASS, FRAME_TYPE] = presets[b.preset];
+    return { FRAME_CLASS, FRAME_TYPE };
+  }
+  if (b.kind === 'px4Airframe') {
+    if (ap) invalid('PX4 only');
+    return { SYS_AUTOSTART: b.autostart, SYS_AUTOCONFIG: 1 };
+  }
+  if (b.kind === 'geometry') {
+    if (ap) invalid('PX4 only');
+    values.CA_ROTOR_COUNT = b.rotors.length;
+    values.CA_R_REV = 0;
+    b.rotors.forEach((rotor, i) => {
+      if (Math.abs(Math.hypot(...rotor.axis) - 1) > 0.001) invalid('Rotor axis must have unit length');
+      if (rotor.reversible) values.CA_R_REV! |= 1 << i;
+      const p = 'CA_ROTOR' + i + '_';
+      ['PX', 'PY', 'PZ', 'AX', 'AY', 'AZ', 'KM', 'CT'].forEach((suffix, j) => {
+        values[p + suffix] = Math.fround([...rotor.position, ...rotor.axis, rotor.km, rotor.ct][j]!);
+      });
+    });
+    return values;
+  }
+  const motors = new Set<number>();
+  for (const o of b.outputs) {
+    if (ap !== (o.bank === 'SERVO') || o.min >= o.max) invalid('Wrong output bank or PWM range');
+    const motor = ap
+      ? (o.functionId >= 33 && o.functionId <= 40) || (o.functionId >= 82 && o.functionId <= 89)
+      : o.functionId >= 101 && o.functionId <= 112;
+    if (motor && motors.has(o.functionId)) invalid('Duplicate motor function');
+    if (motor) motors.add(o.functionId);
+    const n = o.channel;
+    if (ap) {
+      const p = 'SERVO' + n + '_';
+      if (
+        p + 'FUNCTION' in values ||
+        o.trim === undefined ||
+        o.trim < o.min ||
+        o.trim > o.max ||
+        o.disarmed !== undefined ||
+        o.failsafe !== undefined
+      )
+        invalid('Check servo trim, channel and options');
+      Object.assign(values, {
+        [p + 'FUNCTION']: o.functionId,
+        [p + 'MIN']: o.min,
+        [p + 'MAX']: o.max,
+        [p + 'TRIM']: o.trim,
+      });
+      if (o.reversed !== undefined) values[p + 'REVERSED'] = Number(o.reversed);
+    } else {
+      const p = 'PWM_' + o.bank + '_';
+      if (p + 'FUNC' + n in values || o.trim !== undefined || o.reversed !== undefined)
+        invalid('Duplicate channel or unsupported PX4 options');
+      for (const [suffix, v] of Object.entries({
+        FUNC: o.functionId,
+        MIN: o.min,
+        MAX: o.max,
+        DIS: o.disarmed,
+        FAIL: o.failsafe,
+      }))
+        if (v !== undefined) values[p + suffix + n] = v;
+    }
+  }
+  return values;
+}

@@ -20,6 +20,7 @@ async function main(): Promise<void> {
     logLevel: (process.env.GCS_LOG_LEVEL as 'info' | 'debug' | 'warn' | 'error' | 'silent' | undefined) ?? 'info',
     security: {
       allowFlightControlCommands: allowFlightControl,
+      allowBenchOutputs: process.env.GCS_ALLOW_BENCH_OUTPUTS === 'true',
     },
   });
 

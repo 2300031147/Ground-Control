@@ -103,9 +103,17 @@ export class CommandService implements ManagedService {
     const classification = this.classifyCommand(req.command);
 
     if (classification !== 'read_only') {
+      if (!(req.command === 400 && req.params?.[0] === 0)) this.security.assertBenchIdle(vehicleKey);
       this.security.assertAuthorized(auth, `command:${req.command}`, vehicleKey);
     }
 
+    if (req.command === 241 && (req.params?.[5] === 1 || req.params?.[6] === 1)) {
+      throw new GcsError('UNAUTHORIZED', 'Output calibration is unavailable through generic commands');
+    }
+    if ([241,245,246,42424,42425,42426,42429].includes(req.command) &&
+        (session.connectionStatus !== 'connected' || session.state.armed !== false || Date.now() - session.lastHeartbeatAtMs > 5000)) {
+      throw new GcsError('PRECONDITION_FAILED', 'Configuration requires a live disarmed vehicle');
+    }
     if (classification === 'flight_control' && !this.security.getPolicy().allowFlightControlCommands) {
       this.security.recordEvent('unauthorized_action', vehicleKey, `Blocked flight control command ${req.command}`);
       this.repos.appendAudit({

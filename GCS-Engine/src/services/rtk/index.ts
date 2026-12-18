@@ -16,6 +16,8 @@ export class RtkTerrainService implements ManagedService {
   private unsubPacket: (() => void) | null = null;
   private rtcmInjectedCount = 0;
   private terrainRequestsServed = 0;
+  private failedTiles = 0;
+  private readonly serving = new Set<string>();
 
   constructor(
     private readonly router: MavlinkRouter,
@@ -26,14 +28,18 @@ export class RtkTerrainService implements ManagedService {
   start(): void {
     if (this.unsubPacket) return;
     this.unsubPacket = this.router.onPacket(({ linkId, packet }) => {
-      if (packet.msgName === 'TERRAIN_REQUEST' && this.elevationProvider) {
+      if (packet.msgName === 'TERRAIN_REQUEST' && this.elevationProvider && !this.serving.has(linkId)) {
+        // The first field is uint64, too large for a JS number when high and low bits are both set.
+        const mask = Buffer.alloc(8);
+        mask.set(packet.payload.subarray(0,8));
+        this.serving.add(linkId);
         void this.handleTerrainRequest(
           linkId,
           Number(packet.fields.lat ?? 0),
           Number(packet.fields.lon ?? 0),
           Number(packet.fields.grid_spacing ?? 100),
-          BigInt(Math.trunc(Number(packet.fields.mask ?? 0))),
-        );
+          mask.readBigUInt64LE(),
+        ).catch(() => { this.failedTiles++; }).finally(() => this.serving.delete(linkId));
       }
     });
   }
@@ -69,7 +75,8 @@ export class RtkTerrainService implements ManagedService {
     }
 
     const seq = (this.rtcmSeq++) & 0x1f;
-    const totalFrags = Math.ceil(rtcmBytes.length / 180);
+    // Until the fourth fragment, a short fragment marks the end of a fragmented packet.
+    const totalFrags = rtcmBytes.length <= 180 ? 1 : Math.min(4, Math.floor(rtcmBytes.length / 180) + 1);
     const isFragmented = totalFrags > 1 ? 1 : 0;
     let sentFrames = 0;
 
@@ -99,44 +106,43 @@ export class RtkTerrainService implements ManagedService {
     gridSpacingM: number,
     mask: bigint,
   ): Promise<void> {
-    if (!this.elevationProvider) return;
-    // Terrain grid uses 8x7 = 56 points split into 4x4 (16-point) blocks; respond for requested gridbit blocks
+    const provider = this.elevationProvider;
+    if (!provider || gridSpacingM <= 0 || Math.abs(latE7) >= 900000000 || Math.abs(lonE7) > 1800000000) return;
     const baseLat = latE7 * 1e-7;
     const baseLon = lonE7 * 1e-7;
-    const degPerMeterLat = 1 / 111111;
-    const degPerMeterLon = 1 / (111111 * Math.max(0.1, Math.cos((baseLat * Math.PI) / 180)));
-
+    const step = gridSpacingM / 111319.49;
+    const stepLon = step / Math.cos(baseLat * Math.PI / 180);
     for (let gridbit = 0; gridbit < 56; gridbit++) {
       if ((mask & (1n << BigInt(gridbit))) === 0n) continue;
-      // Send 16 samples starting from gridbit
-      const samples = new Array<number>(16).fill(0);
-      for (let i = 0; i < 16; i++) {
-        const idx = gridbit + i;
-        const row = Math.floor(idx / 8);
-        const col = idx % 8;
-        const lat = baseLat + row * gridSpacingM * degPerMeterLat;
-        const lon = baseLon + col * gridSpacingM * degPerMeterLon;
-        samples[i] = Math.round(await this.elevationProvider(lat, lon));
+      const samples: number[] = [];
+      try {
+        for (let i = 0; i < 16; i++) {
+          if (provider !== this.elevationProvider || !this.unsubPacket) return;
+          const row = 4 * Math.floor(gridbit / 8) + Math.floor(i / 4);
+          const col = 4 * (gridbit % 8) + i % 4;
+          const lat = baseLat + row * step;
+          const lon = baseLon + col * stepLon;
+          if (lat > 90 || lon > 180) throw new Error('Invalid tile bounds');
+          const elevation = await provider(lat, lon);
+          if (!Number.isFinite(elevation) || elevation < -32767 || elevation > 32767) throw new Error('No elevation');
+          samples.push(Math.round(elevation));
+        }
+        if (provider !== this.elevationProvider || !this.unsubPacket) return;
+        await this.router.sendMessage(linkId, 'TERRAIN_DATA', {
+          lat: latE7, lon: lonE7, grid_spacing: gridSpacingM, gridbit, data: samples,
+        });
+        this.terrainRequestsServed++;
+      } catch {
+        this.failedTiles++;
       }
-      await this.router
-        .sendMessage(linkId, 'TERRAIN_DATA', {
-          lat: latE7,
-          lon: lonE7,
-          grid_spacing: gridSpacingM,
-          gridbit,
-          data: samples,
-        })
-        .catch(() => {});
-      this.terrainRequestsServed++;
-      break; // Serve requested gridbit tile per request
     }
   }
 
   getHealth(): ServiceHealth {
     return {
       name: this.name,
-      healthy: true,
-      status: `rtcmFrames=${this.rtcmInjectedCount}, terrainTiles=${this.terrainRequestsServed}`,
+      healthy: this.failedTiles === 0,
+      status: `rtcmFrames=${this.rtcmInjectedCount}, terrainTiles=${this.terrainRequestsServed}, failedTiles=${this.failedTiles}`,
       lastUpdatedAtMs: Date.now(),
     };
   }

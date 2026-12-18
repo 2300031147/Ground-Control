@@ -78,7 +78,7 @@ export default function MapControls({
         className="glass-panel compass-widget tabular"
         title={`Heading ${normalized}° ${cardinal}`}
         onClick={onResetCenter}
-        style={{ cursor: 'pointer' }}
+        style={{ cursor: 'pointer', visibility: headingDeg == null ? 'hidden' : 'visible' }}
       >
         <svg
           width="54"

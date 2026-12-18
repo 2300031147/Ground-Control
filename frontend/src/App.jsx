@@ -1,3 +1,4 @@
+import { controllers, current, useFlightData } from './api/useFlightData.js';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import TopNavbar from './components/TopNavbar.jsx';
 import MissionStrip from './components/MissionStrip.jsx';
@@ -20,7 +21,14 @@ import {
 
 export default function App() {
   const [theme, setTheme] = useState(() => localStorage.getItem('aerovhyn_theme') || 'dark');
-  const [activeTab, setActiveTab] = useState('mission');
+  const [activeTab, setActiveTab] = useState(window.location.hash === '#parameters' ? 'calibration' : 'mission');
+  const [setupSection, setSetupSection] = useState(window.location.hash === '#parameters' ? 'parameters' : 'accelerometer');
+  useEffect(() => {
+    const showParams = activeTab === 'calibration' && setupSection === 'parameters';
+    if (showParams || window.location.hash === '#parameters') {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search + (showParams ? '#parameters' : ''));
+    }
+  }, [activeTab, setupSection]);
   const [activeSiteId, setActiveSiteId] = useState('surat');
   const [routes, setRoutes] = useState(INITIAL_ROUTES);
   const [activeRouteId, setActiveRouteId] = useState(INITIAL_ROUTES[0].id);
@@ -45,6 +53,7 @@ export default function App() {
   });
 
   // Live telemetry graph series
+  const [history, setHistory] = useState([]);
   const [graphSeries, setGraphSeries] = useState(INITIAL_GRAPH_SERIES);
 
   // Backend connectivity & real MAVLink state
@@ -54,12 +63,17 @@ export default function App() {
   const [links, setLinks] = useState([]);
   const [liveVehicles, setLiveVehicles] = useState([]);
   const [activeVehicleKey, setActiveVehicleKey] = useState(null);
-  const [parameters, setParameters] = useState([]);
   const [recordings, setRecordings] = useState([]);
   const [diagnostics, setDiagnostics] = useState([]);
   const [videoStream, setVideoStream] = useState(null);
-  const [liveTelemetry, setLiveTelemetry] = useState(null);
-  const [calibrationEvent, setCalibrationEvent] = useState(null);
+  const activeVehicle = liveVehicles.find((v) => v.identity.vehicleKey === activeVehicleKey);
+  const online =
+    backendStatus === 'connected' &&
+    activeVehicle?.connectionStatus === 'connected' &&
+    activeVehicle.heartbeatAgeMs < 4000;
+  const liveTelemetry = useFlightData(activeVehicleKey, online);
+  const [connectionVersion, reconnect] = useState(0);
+
   const [alerts, setAlerts] = useState([]);
   const [toast, setToast] = useState(null);
 
@@ -74,10 +88,7 @@ export default function App() {
     localStorage.setItem('aerovhyn_theme', theme);
   }, [theme]);
 
-  const activeSite = useMemo(
-    () => SITES.find((s) => s.id === activeSiteId) || SITES[0],
-    [activeSiteId],
-  );
+  const activeSite = useMemo(() => SITES.find((s) => s.id === activeSiteId) || SITES[0], [activeSiteId]);
   const activeRoute = useMemo(
     () => routes.find((r) => r.id === activeRouteId) || routes[0],
     [routes, activeRouteId],
@@ -93,17 +104,19 @@ export default function App() {
       await gcsApi.health();
       const [linksRes, vehiclesRes, recRes] = await Promise.all([
         gcsApi.links().catch(() => ({ links: [] })),
-        gcsApi.vehicles().catch(() => ({ activeVehicleKey: null, vehicles: [] })),
+        gcsApi.vehicles(),
         gcsApi.recordings().catch(() => ({ recordings: [] })),
       ]);
       setLinks(linksRes.links || []);
-      setLiveVehicles(vehiclesRes.vehicles || []);
-      setActiveVehicleKey(vehiclesRes.activeVehicleKey || null);
+      const { list, key } = controllers(vehiclesRes);
+      setLiveVehicles(list);
+      setActiveVehicleKey((prev) => (list.some((v) => v.identity.vehicleKey === prev) ? prev : key));
       setRecordings(recRes.recordings || []);
       setBackendStatus('connected');
       setBackendError('');
     } catch (err) {
       setBackendStatus('disconnected');
+      setLiveVehicles([]);
       setBackendError(err?.message || 'Unable to reach GCS-Engine');
     }
   }, []);
@@ -113,56 +126,8 @@ export default function App() {
     const disconnectWs = connectGcsEvents(
       (evt) => {
         if (!evt?.type) return;
-        if (evt.type === 'TelemetryUpdated' && evt.payload?.snapshot) {
-          const snap = evt.payload.snapshot;
-          if (snap.vehicleKey === activeVehicleKey || !activeVehicleKey) {
-            setLiveTelemetry(snap);
-            const gPos = snap.flight?.globalPosition?.value;
-            const hud = snap.flight?.vfrHud?.value;
-            const bat = Object.values(snap.batteries || {})[0]?.value;
-            const att = snap.flight?.attitude?.value;
-            const firstStream = Object.values(snap.videoStreams || {})[0]?.value;
-            if (firstStream) {
-              setVideoStream(firstStream);
-            }
-
-            setStations((prev) =>
-              prev.map((st, i) =>
-                i !== 0
-                  ? st
-                  : {
-                      ...st,
-                      batteryPct: bat?.remainingPct ?? st.batteryPct,
-                      drone: {
-                        ...st.drone,
-                        voltageV: bat?.voltageV ?? st.drone.voltageV,
-                        tempC: bat?.temperatureC ?? st.drone.tempC,
-                        batteryPct: bat?.remainingPct ?? st.drone.batteryPct,
-                        groundSpeedMS: hud?.groundspeedMS ?? st.drone.groundSpeedMS,
-                        airSpeedMS: hud?.airspeedMS ?? st.drone.airSpeedMS,
-                        altitudeAtoM: gPos?.relativeAltM ?? st.drone.altitudeAtoM,
-                        bearingDeg: hud?.headingDeg ?? st.drone.bearingDeg,
-                        headingDeg: hud?.headingDeg ?? att?.yawDeg ?? st.drone.headingDeg,
-                      },
-                    },
-              ),
-            );
-          }
-        } else if (evt.type === 'VehicleDiscovered' || evt.type === 'VehicleDisconnected') {
-          gcsApi.vehicles().then((v) => {
-            setLiveVehicles(v.vehicles || []);
-            setActiveVehicleKey(v.activeVehicleKey || null);
-          }).catch(() => {});
-        } else if (
-          evt.type === 'CalibrationProgress' ||
-          evt.type === 'CalibrationCompleted' ||
-          evt.type === 'CalibrationFailed'
-        ) {
-          if (evt.payload?.session) {
-            setCalibrationEvent(evt.payload.session);
-          } else if (evt.payload) {
-            setCalibrationEvent(evt.payload);
-          }
+        if (evt.type === 'VehicleDiscovered' || evt.type === 'VehicleDisconnected') {
+          bootstrapBackend();
         } else if (evt.type === 'DiagnosticRaised') {
           setAlerts((prev) => [
             {
@@ -187,12 +152,34 @@ export default function App() {
       },
     );
 
-    return () => disconnectWs();
-  }, [activeVehicleKey, bootstrapBackend]);
+    const timer = setInterval(bootstrapBackend, 2000);
+    return () => {
+      clearInterval(timer);
+      disconnectWs();
+    };
+  }, [activeVehicleKey, bootstrapBackend, connectionVersion]);
+
+  useEffect(() => {
+    setDiagnostics([]);
+    setHistory([]);
+    setAlerts([]);
+    setVideoStream(null);
+  }, [activeVehicleKey]);
+
+  useEffect(() => {
+    if (!liveTelemetry) {
+      setVideoStream(null);
+      return;
+    }
+    setVideoStream(current(Object.values(liveTelemetry.videoStreams || {})[0]));
+    setMissionState((m) =>
+      m.armed === liveTelemetry.flight.armed ? m : { ...m, armed: liveTelemetry.flight.armed },
+    );
+  }, [liveTelemetry]);
 
   // Smooth telemetry simulation loop when mission is running in standalone mode
   useEffect(() => {
-    if (!missionState.running || missionState.paused) return undefined;
+    if (activeVehicleKey || !missionState.running || missionState.paused) return undefined;
     const timer = setInterval(() => {
       setMissionState((m) => ({
         ...m,
@@ -228,7 +215,7 @@ export default function App() {
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [missionState.running, missionState.paused, selectedStationId]);
+  }, [missionState.running, missionState.paused, selectedStationId, activeVehicleKey]);
 
   const handleUpdateRoute = (patch) => {
     setRoutes((prev) =>
@@ -242,14 +229,13 @@ export default function App() {
 
   const handleChangeFrameLine = (stationId, frameLine) => {
     setStations((prev) =>
-      prev.map((st) =>
-        st.id === stationId ? { ...st, drone: { ...st.drone, frameLine } } : st,
-      ),
+      prev.map((st) => (st.id === stationId ? { ...st, drone: { ...st.drone, frameLine } } : st)),
     );
   };
 
   const handleToggleArm = async () => {
-    const nextArm = !missionState.armed;
+    if (activeVehicleKey && !liveTelemetry) return showToast('Waiting for fresh telemetry');
+    const nextArm = !(liveTelemetry?.flight.armed ?? missionState.armed);
     if (backendStatus === 'connected' && activeVehicleKey) {
       try {
         await gcsApi.arm(activeVehicleKey, nextArm);
@@ -265,6 +251,7 @@ export default function App() {
   };
 
   const handleToggleMissionPlay = (action) => {
+    if (activeVehicleKey) return showToast('Demo mission controls are disabled on live links');
     if (action === 'pause') {
       setMissionState((m) => ({ ...m, paused: !m.paused, running: m.running && m.paused }));
       showToast('Mission Hold engaged');
@@ -281,6 +268,7 @@ export default function App() {
   };
 
   const handleTriggerRtl = async () => {
+    if (activeVehicleKey && !liveTelemetry) return showToast('Waiting for fresh telemetry');
     if (backendStatus === 'connected' && activeVehicleKey) {
       try {
         await gcsApi.rtl(activeVehicleKey);
@@ -293,6 +281,62 @@ export default function App() {
     showToast('Return To Launch (RTL) triggered');
   };
 
+  const gps = current(liveTelemetry?.gps?.[0]);
+  const pos = current(liveTelemetry?.flight.globalPosition);
+  const hud = current(liveTelemetry?.flight.vfrHud);
+  const heading = activeVehicleKey
+    ? (hud?.headingDeg ?? current(liveTelemetry?.flight.attitude)?.yawDeg)
+    : selectedStation.drone.headingDeg;
+  const fix = gps?.fixType >= 3 && pos && (pos.latDeg !== 0 || pos.lonDeg !== 0);
+
+  const warnings = [
+    ...new Map(
+      (liveTelemetry?.recentStatusTexts || [])
+        .filter((w) => w.severity <= 4 || /prearm/i.test(w.text))
+        .map((w) => [w.text, w]),
+    ).values(),
+  ];
+  const messages = [
+    ...warnings.map((w) => ({
+      title: activeVehicleKey,
+      message: w.text,
+      level: 'warn',
+      time: new Date(w.receivedAtMs).toLocaleTimeString(),
+    })),
+    ...alerts,
+  ];
+  useEffect(() => {
+    if (!online || !hud || !pos) {
+      setHistory([]);
+      return;
+    }
+    setHistory((h) => [
+      ...(h.at(-1)?.key === activeVehicleKey ? h.slice(-99) : []),
+      { key: activeVehicleKey, alt: pos.relativeAltM, speed: hud.groundspeedMS, time: liveTelemetry.capturedAtMs },
+    ]);
+  }, [online, liveTelemetry]);
+  useEffect(() => {
+    let cancelled = false;
+    if (!online) {
+      setDiagnostics([]);
+      return;
+    }
+    const refresh = () =>
+      gcsApi
+        .diagnostics(activeVehicleKey)
+        .then((r) => {
+          if (!cancelled) setDiagnostics(r.diagnostics);
+        })
+        .catch(() => {
+          if (!cancelled) setDiagnostics([]);
+        });
+    refresh();
+    const timer = setInterval(refresh, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [online, activeVehicleKey, activeTab, showToast]);
   const dronePos = useMemo(() => {
     const offsetLat = Math.sin(missionState.progress * Math.PI * 2) * 0.0008;
     const offsetLon = Math.cos(missionState.progress * Math.PI * 2) * 0.0009;
@@ -310,7 +354,18 @@ export default function App() {
         backendStatus={backendStatus}
         onOpenConnectionDrawer={() => setDrawerMode('connection')}
         onOpenAlertsDrawer={() => setDrawerMode('alerts')}
-        alertCount={alerts.length}
+        alertCount={messages.length}
+        liveLabel={
+          activeVehicleKey
+            ? liveTelemetry
+              ? liveTelemetry.flight.modeName +
+                ' · ' +
+                (liveTelemetry.flight.armed ? 'ARMED' : 'Disarmed') +
+                ' · ' +
+                (fix ? 'GPS fix' : 'No GPS fix')
+              : 'Telemetry unavailable'
+            : 'Demo · No flight controller'
+        }
         sites={SITES}
         activeSiteId={activeSiteId}
         onSelectSite={(id) => {
@@ -326,6 +381,8 @@ export default function App() {
           <div className="left-control-column">
             <div className="left-route-wrap">
               <MissionStrip
+                live={!!activeVehicleKey}
+                battery={current(liveTelemetry?.batteries?.[0])}
                 route={activeRoute}
                 routes={routes}
                 onSelectRoute={setActiveRouteId}
@@ -338,7 +395,7 @@ export default function App() {
             </div>
 
             <DockingSidebar
-              stations={stations}
+              stations={activeVehicleKey ? [] : stations}
               selectedStationId={selectedStationId}
               onSelectStation={setSelectedStationId}
               searchQuery={searchQuery}
@@ -347,114 +404,112 @@ export default function App() {
               liveVehicles={liveVehicles}
               activeVehicleKey={activeVehicleKey}
               onSelectLiveVehicle={async (key) => {
-                setActiveVehicleKey(key);
                 try {
                   await gcsApi.selectVehicle(key);
+                  setActiveVehicleKey(key);
                   showToast(`Selected live vehicle ${key}`);
-                } catch {
-                  // ignore
+                } catch (error) {
+                  showToast(error.message);
                 }
               }}
             />
           </div>
 
           <main className="map-viewport" aria-label="Aerial Mission Map">
-              <MapCanvas
-                centerLat={activeSite.lat}
-                centerLon={activeSite.lon}
-                zoom={zoom}
-                onZoomChange={setZoom}
-                mapStyle={mapStyle}
-                showSurveyOverlay={showSurveyOverlay}
-                route={activeRoute}
-                dronePosition={dronePos}
-                headingDeg={selectedStation.drone.headingDeg}
-                missionRunning={missionState.running}
-                panOffset={panOffset}
-                onPanChange={setPanOffset}
-              />
+            <MapCanvas
+              centerLat={fix ? pos.latDeg : activeSite.lat}
+              centerLon={fix ? pos.lonDeg : activeSite.lon}
+              zoom={zoom}
+              onZoomChange={setZoom}
+              mapStyle={mapStyle}
+              showSurveyOverlay={!activeVehicleKey && showSurveyOverlay}
+              route={activeRoute}
+              dronePosition={activeVehicleKey ? (fix ? { lat: pos.latDeg, lon: pos.lonDeg } : null) : dronePos}
+              headingDeg={heading}
+              missionRunning={missionState.running}
+              panOffset={panOffset}
+              onPanChange={setPanOffset}
+            />
 
-              <TelemetryHudCard
-                drone={selectedStation.drone}
-                videoStream={videoStream}
-                missionRunning={missionState.running && !missionState.paused}
-                onCapturePhoto={async () => {
-                  if (backendStatus === 'connected' && activeVehicleKey) {
-                    try {
-                      await gcsApi.captureImage(activeVehicleKey);
-                      showToast('Camera capture triggered via GCS-Engine');
-                    } catch (err) {
-                      showToast(`Capture failed: ${err.message}`);
-                    }
-                  } else {
-                    showToast(`Captured frame (${selectedStation.drone.frameLine})`);
+            <TelemetryHudCard
+              live={Boolean(activeVehicleKey)}
+              snapshot={liveTelemetry}
+              drone={selectedStation.drone}
+              videoStream={videoStream}
+              missionRunning={missionState.running && !missionState.paused}
+              onCapturePhoto={async () => {
+                if (backendStatus === 'connected' && activeVehicleKey) {
+                  try {
+                    await gcsApi.captureImage(activeVehicleKey);
+                    showToast('Camera capture triggered via GCS-Engine');
+                  } catch (err) {
+                    showToast(`Capture failed: ${err.message}`);
                   }
-                }}
-              />
-
-              <MapControls
-                zoom={zoom}
-                onZoomIn={() => setZoom((z) => Math.min(19, z + 1))}
-                onZoomOut={() => setZoom((z) => Math.max(13, z - 1))}
-                onResetCenter={() => {
-                  setPanOffset({ x: 0, y: 0 });
-                  setZoom(17);
-                }}
-                onToggleMapStyle={() =>
-                  setMapStyle((s) => (s === 'satellite' ? 'dark' : 'satellite'))
+                } else {
+                  showToast(`Captured frame (${selectedStation.drone.frameLine})`);
                 }
-                showSurveyOverlay={showSurveyOverlay}
-                onToggleSurveyOverlay={() => setShowSurveyOverlay((v) => !v)}
-                headingDeg={selectedStation.drone.headingDeg}
-              />
+              }}
+            />
 
-            <SpeedAltitudeChart series={graphSeries} />
+            <MapControls
+              zoom={zoom}
+              onZoomIn={() => setZoom((z) => Math.min(19, z + 1))}
+              onZoomOut={() => setZoom((z) => Math.max(13, z - 1))}
+              onResetCenter={() => {
+                setPanOffset({ x: 0, y: 0 });
+                setZoom(17);
+              }}
+              onToggleMapStyle={() => setMapStyle((s) => (s === 'satellite' ? 'dark' : 'satellite'))}
+              showSurveyOverlay={!activeVehicleKey && showSurveyOverlay}
+              onToggleSurveyOverlay={() =>
+                activeVehicleKey
+                  ? showToast('Survey preview is available in demo mode')
+                  : setShowSurveyOverlay((v) => !v)
+              }
+              headingDeg={heading}
+            />
+
+            <SpeedAltitudeChart live={!!activeVehicleKey} series={activeVehicleKey ? history : graphSeries} />
           </main>
         </div>
       ) : activeTab === 'calibration' ? (
         <CalibrationDashboard
-          backendStatus={backendStatus}
+          section={setupSection}
+          setSection={setSetupSection}
+          key={activeVehicleKey || 'offline'}
+          vehicle={activeVehicle}
+          onRefresh={bootstrapBackend}
           activeVehicleKey={activeVehicleKey}
-          drone={selectedStation.drone}
           liveTelemetry={liveTelemetry}
-          calibrationEvent={calibrationEvent}
           onShowToast={showToast}
           onBackToMission={() => setActiveTab('mission')}
-          onUpdateBatteryCapacity={(cap) => {
-            setStations((prev) =>
-              prev.map((st) =>
-                st.id === selectedStationId
-                  ? { ...st, drone: { ...st.drone, mahTotal: cap, packTotalMah: cap } }
-                  : st,
-              ),
-            );
-          }}
         />
       ) : (
         <SecondaryViews
           tab={activeTab}
-          stations={stations}
+          stations={
+            activeVehicleKey
+              ? [
+                  {
+                    id: activeVehicleKey,
+                    name: activeVehicleKey,
+                    status: liveTelemetry?.flight.modeName ?? 'Offline',
+                    batteryPct: current(liveTelemetry?.batteries?.[0])?.remainingPct ?? '—',
+                    drone: {
+                      name: activeVehicle?.identity.firmwareFamily,
+                      speedMS: hud?.groundspeedMS?.toFixed(1) ?? '—',
+                      heightM: pos?.relativeAltM?.toFixed(1) ?? '—',
+                    },
+                  },
+                ]
+              : stations
+          }
           route={activeRoute}
           backendStatus={backendStatus}
           activeVehicleKey={activeVehicleKey}
-          parameters={parameters}
           recordings={recordings}
           diagnostics={diagnostics}
           onOpenMissionTab={() => setActiveTab('mission')}
-          onSyncParameters={async () => {
-            if (!activeVehicleKey) {
-              showToast('Connect a vehicle to GCS-Engine first');
-              return;
-            }
-            try {
-              await gcsApi.syncParameters(activeVehicleKey);
-              const res = await gcsApi.parameters(activeVehicleKey);
-              setParameters(res.parameters || []);
-              showToast(`Synced ${(res.parameters || []).length} parameters`);
-            } catch (err) {
-              showToast(err.message);
-            }
-          }}
           onStartRecording={async () => {
             try {
               await gcsApi.startRecording({ vehicleKey: activeVehicleKey || undefined });
@@ -475,21 +530,7 @@ export default function App() {
               showToast(err.message);
             }
           }}
-          onUploadMission={async (wps) => {
-            if (!activeVehicleKey) {
-              showToast(`Mission "${activeRoute.name}" validated (${wps.length} WPs)`);
-              return;
-            }
-            try {
-              await gcsApi.uploadMission(activeVehicleKey, {
-                type: 'mission',
-                items: wps,
-              });
-              showToast('Mission uploaded to autopilot');
-            } catch (err) {
-              showToast(err.message);
-            }
-          }}
+          onUploadMission={(wps) => showToast('Preview contains ' + wps.length + ' waypoints')}
         />
       )}
 
@@ -500,8 +541,8 @@ export default function App() {
           backendStatus={backendStatus}
           backendError={backendError}
           links={links}
-          alerts={alerts}
-          onReconnect={bootstrapBackend}
+          alerts={messages}
+          onReconnect={() => reconnect((n) => n + 1)}
           onAddLink={async (payload) => {
             try {
               await gcsApi.addLink(payload);

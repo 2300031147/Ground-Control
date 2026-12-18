@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Upload, Download, Play, Square, RefreshCw, ShieldCheck, Activity } from 'lucide-react';
+import React from 'react';
+import { Upload, Download, Play, Square, ShieldCheck, Activity } from 'lucide-react';
 import { formatDurationHms } from '../data/mockMissionData.js';
 
 export default function SecondaryViews({
@@ -8,16 +8,14 @@ export default function SecondaryViews({
   route,
   backendStatus,
   activeVehicleKey,
-  parameters,
   recordings,
   diagnostics,
-  onSyncParameters,
   onStartRecording,
   onStopRecording,
   onUploadMission,
   onOpenMissionTab,
 }) {
-  const [paramFilter, setParamFilter] = useState('');
+
 
   if (tab === 'home') {
     return (
@@ -79,7 +77,7 @@ export default function SecondaryViews({
       <div className="view-panel">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
           <div>
-            <h2 style={{ fontSize: 18, fontWeight: 600 }}>Route Plan — {route.name}</h2>
+            <h2 style={{ fontSize: 18, fontWeight: 600 }}>Planning preview — {route.name || route.title}</h2>
             <p style={{ color: '#9CA3AF', fontSize: 12, marginTop: 2 }}>
               {route.waypoints} waypoints · {route.estFlightDistanceM} m · Est. {formatDurationHms(route.estFlightTimeSec)}
             </p>
@@ -91,9 +89,9 @@ export default function SecondaryViews({
             <button
               type="button"
               className="btn-primary"
-              onClick={() => onUploadMission(waypoints)}
+              disabled={!!activeVehicleKey} title="Demo coordinates cannot be uploaded to a live vehicle" onClick={() => onUploadMission(waypoints)}
             >
-              <Upload size={13} /> Upload to Vehicle
+              <Upload size={13} /> {activeVehicleKey?'Preview only':'Validate preview'}
             </button>
           </div>
         </div>
@@ -179,59 +177,6 @@ export default function SecondaryViews({
     );
   }
 
-  if (tab === 'settings') {
-    const filteredParams = parameters.filter(
-      (p) => !paramFilter || p.name?.toLowerCase().includes(paramFilter.toLowerCase()),
-    );
-
-    return (
-      <div className="view-panel">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-          <div>
-            <h2 style={{ fontSize: 18, fontWeight: 600 }}>Vehicle Parameters &amp; Engine Settings</h2>
-            <p style={{ color: '#9CA3AF', fontSize: 12, marginTop: 2 }}>
-              Active Vehicle: {activeVehicleKey || 'Simulated MJX Drone (connect GCS-Engine for live MAVLink params)'}
-            </p>
-          </div>
-          <button type="button" className="btn-primary" onClick={onSyncParameters}>
-            <RefreshCw size={13} /> Sync Parameters
-          </button>
-        </div>
-
-        <div className="search-box" style={{ maxWidth: 320, marginBottom: 12 }}>
-          <input
-            placeholder="Filter parameter name (e.g. RTL_ALT)..."
-            value={paramFilter}
-            onChange={(e) => setParamFilter(e.target.value)}
-          />
-        </div>
-
-        <div className="strip-card" style={{ padding: 14 }}>
-          {filteredParams.length === 0 ? (
-            <div style={{ color: '#9CA3AF', fontSize: 12 }}>
-              No live parameters loaded yet. Connect a MAVLink vehicle and click Sync Parameters.
-            </div>
-          ) : (
-            filteredParams.slice(0, 80).map((p) => (
-              <div
-                key={p.name}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  padding: '6px 0',
-                  borderBottom: '1px solid rgba(255,255,255,0.05)',
-                }}
-              >
-                <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5 }}>{p.name}</span>
-                <span className="tabular" style={{ fontWeight: 600 }}>{p.value}</span>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="view-panel">
       <h2 style={{ fontSize: 18, fontWeight: 600, marginBottom: 12 }}>Diagnostics &amp; GCS-Engine Integration</h2>
@@ -242,7 +187,7 @@ export default function SecondaryViews({
           </div>
           {diagnostics.length === 0 ? (
             <div style={{ color: '#9CA3AF', fontSize: 12 }}>
-              All monitored airframe, battery, and link checks nominal.
+              No diagnostic reports available.
             </div>
           ) : (
             diagnostics.map((d, idx) => (

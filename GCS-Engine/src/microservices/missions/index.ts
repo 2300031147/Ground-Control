@@ -21,6 +21,14 @@ export interface MavMissionItem {
 export class MissionMicroservice implements ManagedService {
   public readonly name = 'ms-missions';
   private unsubPacket: (() => void) | null = null;
+  private readonly busy = new Set<VehicleKey>();
+
+  private async exclusive<T>(key: VehicleKey, run: () => Promise<T>): Promise<T> {
+    if (this.busy.has(key)) throw new GcsError('CONFLICT', 'A mission transfer is already in progress');
+    this.busy.add(key);
+    try { return await run(); } finally { this.busy.delete(key); }
+  }
+
   private readonly waiters = new Set<(key: VehicleKey, pkt: ParsedMavlinkPacket) => void>();
 
   constructor(private readonly router: MavlinkRouter) {}
@@ -54,8 +62,9 @@ export class MissionMicroservice implements ManagedService {
     timeoutMs?: number;
   }): Promise<void> {
     const timeoutMs = opts.timeoutMs ?? 6000;
+    const requested = new Set<number>();
 
-    await new Promise<void>((resolve, reject) => {
+    await this.exclusive(opts.vehicleKey, () => new Promise<void>((resolve, reject) => {
       let done = false;
       const timer = setTimeout(() => {
         if (done) return;
@@ -66,7 +75,7 @@ export class MissionMicroservice implements ManagedService {
       timer.unref?.();
 
       const onPkt = (key: VehicleKey, pkt: ParsedMavlinkPacket) => {
-        if (done || key !== opts.vehicleKey) return;
+        if (done || key !== opts.vehicleKey || Number(pkt.fields.mission_type ?? 0) !== opts.missionType) return;
         if (pkt.msgName === 'MISSION_REQUEST_INT' || pkt.msgName === 'MISSION_REQUEST') {
           const seq = Number(pkt.fields.seq ?? 0);
           const item = opts.items[seq];
@@ -77,7 +86,10 @@ export class MissionMicroservice implements ManagedService {
             reject(new GcsError('PROTOCOL_ERROR', `Vehicle requested out-of-range mission seq ${seq}`));
             return;
           }
-          void this.router.sendMessage(opts.linkId, 'MISSION_ITEM_INT', {
+          requested.add(seq);
+          timer.refresh();
+          const legacy = pkt.msgName === 'MISSION_REQUEST';
+          void this.router.sendMessage(opts.linkId, legacy ? 'MISSION_ITEM' : 'MISSION_ITEM_INT', {
             target_system: opts.targetSystem,
             target_component: opts.targetComponent,
             seq,
@@ -89,10 +101,16 @@ export class MissionMicroservice implements ManagedService {
             param2: item.param2,
             param3: item.param3,
             param4: item.param4,
-            x: Math.round(item.x),
-            y: Math.round(item.y),
+            x: legacy ? item.x / 1e7 : Math.round(item.x),
+            y: legacy ? item.y / 1e7 : Math.round(item.y),
             z: item.z,
             mission_type: opts.missionType,
+          }).catch(err => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            this.waiters.delete(onPkt);
+            reject(err);
           });
         } else if (pkt.msgName === 'MISSION_ACK') {
           done = true;
@@ -101,6 +119,8 @@ export class MissionMicroservice implements ManagedService {
           const ackType = Number(pkt.fields.type ?? 1);
           if (ackType !== 0) {
             reject(new GcsError('COMMAND_REJECTED', `Mission upload rejected with MAV_MISSION_RESULT=${ackType}`));
+          } else if (requested.size !== opts.items.length) {
+            reject(new GcsError('PROTOCOL_ERROR', 'Premature mission acknowledgement'));
           } else {
             resolve();
           }
@@ -122,7 +142,7 @@ export class MissionMicroservice implements ManagedService {
           this.waiters.delete(onPkt);
           reject(err);
         });
-    });
+    }));
   }
 
   async download(opts: {
@@ -137,7 +157,7 @@ export class MissionMicroservice implements ManagedService {
     const items: MavMissionItem[] = [];
     let expectedCount = -1;
 
-    await new Promise<void>((resolve, reject) => {
+    await this.exclusive(opts.vehicleKey, () => new Promise<void>((resolve, reject) => {
       let done = false;
       const timer = setTimeout(() => {
         if (done) return;
@@ -153,6 +173,12 @@ export class MissionMicroservice implements ManagedService {
           target_component: opts.targetComponent,
           seq,
           mission_type: opts.missionType,
+        }).catch(err => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          this.waiters.delete(onPkt);
+          reject(err);
         });
       };
 
@@ -165,13 +191,13 @@ export class MissionMicroservice implements ManagedService {
           target_component: opts.targetComponent,
           type: 0,
           mission_type: opts.missionType,
-        });
-        resolve();
+        }).then(() => resolve(), reject);
       };
 
       const onPkt = (key: VehicleKey, pkt: ParsedMavlinkPacket) => {
-        if (done || key !== opts.vehicleKey) return;
+        if (done || key !== opts.vehicleKey || Number(pkt.fields.mission_type ?? 0) !== opts.missionType) return;
         if (pkt.msgName === 'MISSION_COUNT') {
+          if (expectedCount !== -1) return;
           expectedCount = Number(pkt.fields.count ?? 0);
           if (expectedCount === 0) {
             finish();
@@ -180,6 +206,9 @@ export class MissionMicroservice implements ManagedService {
           }
         } else if (pkt.msgName === 'MISSION_ITEM_INT' || pkt.msgName === 'MISSION_ITEM') {
           const seq = Number(pkt.fields.seq ?? 0);
+          if (seq >= expectedCount || seq !== items.length) return;
+          timer.refresh();
+          const scale = pkt.msgName === 'MISSION_ITEM' ? 1e7 : 1;
           items[seq] = {
             seq,
             frame: Number(pkt.fields.frame ?? 3),
@@ -190,12 +219,12 @@ export class MissionMicroservice implements ManagedService {
             param2: Number(pkt.fields.param2 ?? 0),
             param3: Number(pkt.fields.param3 ?? 0),
             param4: Number(pkt.fields.param4 ?? 0),
-            x: Number(pkt.fields.x ?? 0),
-            y: Number(pkt.fields.y ?? 0),
+            x: Math.round(Number(pkt.fields.x ?? 0) * scale),
+            y: Math.round(Number(pkt.fields.y ?? 0) * scale),
             z: Number(pkt.fields.z ?? 0),
             missionType: Number(pkt.fields.mission_type ?? opts.missionType),
           };
-          const nextSeq = items.filter(Boolean).length;
+          const nextSeq = items.length;
           if (expectedCount >= 0 && nextSeq >= expectedCount) {
             finish();
           } else if (expectedCount >= 0) {
@@ -218,7 +247,7 @@ export class MissionMicroservice implements ManagedService {
           this.waiters.delete(onPkt);
           reject(err);
         });
-    });
+    }));
 
     return items;
   }
@@ -232,7 +261,7 @@ export class MissionMicroservice implements ManagedService {
     timeoutMs?: number;
   }): Promise<void> {
     const timeoutMs = opts.timeoutMs ?? 3000;
-    await new Promise<void>((resolve, reject) => {
+    await this.exclusive(opts.vehicleKey, () => new Promise<void>((resolve, reject) => {
       let done = false;
       const timer = setTimeout(() => {
         if (done) return;
@@ -243,11 +272,12 @@ export class MissionMicroservice implements ManagedService {
       timer.unref?.();
 
       const onPkt = (key: VehicleKey, pkt: ParsedMavlinkPacket) => {
-        if (done || key !== opts.vehicleKey || pkt.msgName !== 'MISSION_ACK') return;
+        if (done || key !== opts.vehicleKey || Number(pkt.fields.mission_type ?? 0) !== opts.missionType || pkt.msgName !== 'MISSION_ACK') return;
         done = true;
         clearTimeout(timer);
         this.waiters.delete(onPkt);
-        resolve();
+        if (Number(pkt.fields.type) !== 0) reject(new GcsError('COMMAND_REJECTED','Mission clear rejected'));
+        else resolve();
       };
       this.waiters.add(onPkt);
 
@@ -264,7 +294,7 @@ export class MissionMicroservice implements ManagedService {
           this.waiters.delete(onPkt);
           reject(err);
         });
-    });
+    }));
   }
 
   getHealth(): ServiceHealth {

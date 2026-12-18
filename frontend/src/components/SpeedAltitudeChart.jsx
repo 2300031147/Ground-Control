@@ -1,6 +1,7 @@
 import React from 'react';
 
-export default function SpeedAltitudeChart({ series }) {
+export default function SpeedAltitudeChart({ series, live }) {
+  if(live&&series.length<2)return <div className="glass-panel hud-chart-card">Waiting for speed and altitude</div>;
   const width = 290;
   const height = 130;
   const padLeft = 24;
@@ -10,8 +11,8 @@ export default function SpeedAltitudeChart({ series }) {
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
 
-  const maxAlt = 12; // 12K scale
-  const maxSpeed = 900; // 900 kts scale
+  const maxAlt = live?Math.max(3,...series.map(p=>Math.ceil(p.alt/3)*3)):12; // 12K scale
+  const maxSpeed = live?Math.max(3,...series.map(p=>Math.ceil(p.speed/3)*3)):900; // 900 kts scale
 
   const xAt = (idx) =>
     padLeft + (idx / Math.max(1, series.length - 1)) * plotW;
@@ -30,9 +31,9 @@ export default function SpeedAltitudeChart({ series }) {
     .join(' ');
   const speedArea = `${speedPath} L ${xAt(series.length - 1).toFixed(1)} ${(padTop + plotH).toFixed(1)} L ${xAt(0).toFixed(1)} ${(padTop + plotH).toFixed(1)} Z`;
 
-  const yLabelsLeft = ['0', '4K', '8K', '12K'];
-  const yLabelsRight = ['0 kts', '300 kts', '600 kts', '900 kts'];
-  const xTicks = ['18:00', '18:30', '19:00', '19:30', '20:00', 'Now'];
+  const yLabelsLeft = live?[0,1,2,3].map(i=>i*maxAlt/3+'m'):['0', '4K', '8K', '12K'];
+  const yLabelsRight = live?[0,1,2,3].map(i=>i*maxSpeed/3+' m/s'):['0 kts', '300 kts', '600 kts', '900 kts'];
+  const xTicks = live?[0,.5,1].map(f=>new Date(series[Math.round(f*(series.length-1))].time).toTimeString().slice(0,8)):['18:00', '18:30', '19:00', '19:30', '20:00', 'Now'];
 
   return (
     <div className="glass-panel hud-chart-card tabular" aria-label="Speed & Altitude Telemetry Graph">

@@ -15,6 +15,17 @@ import type { SecurityManager } from '../../security/index.js';
 import type { StorageRepositories } from '../../storage/index.js';
 import type { VehicleRegistry } from '../../vehicle/index.js';
 
+export interface CalibrationOptions {
+  timeoutMs?: number;
+  compassMask?: number;
+  reviewCompass?: boolean;
+  headingDeg?: number;
+  latitude?: number;
+  longitude?: number;
+  propellersRemoved?: boolean;
+  batteryDisconnected?: boolean;
+}
+
 export interface CalibrationSessionView {
   sessionId: string;
   vehicleKey: VehicleKey;
@@ -58,6 +69,8 @@ const ACCEL_POS_NAMES: Readonly<Record<number, string>> = {
 const ALL_CAL_TYPES: readonly CalibrationType[] = [
   'accelerometer',
   'simple_accelerometer',
+  'fixed_yaw_compass',
+  'esc',
   'gyroscope',
   'compass',
   'level_horizon',
@@ -136,8 +149,9 @@ export class CalibrationService implements ManagedService {
     vehicleKey: VehicleKey,
     type: CalibrationType,
     auth: AuthorizationContext,
-    options?: { timeoutMs?: number; compassMask?: number; reviewCompass?: boolean },
+    options: CalibrationOptions = {},
   ): Promise<CalibrationSessionView> {
+    this.security.assertBenchIdle(vehicleKey);
     this.security.assertAuthorized(auth, `calibration:${type}`, vehicleKey);
     const vehicle = this.vehicles.getSession(vehicleKey);
 
@@ -149,8 +163,23 @@ export class CalibrationService implements ManagedService {
 
     const mask = options?.compassMask ?? 0;
     if (!ALL_CAL_TYPES.includes(type) || !Number.isInteger(mask) || mask < 0 || mask > 255 ||
-        ((mask || options?.reviewCompass) && (type !== 'compass' || vehicle.adapter.family !== 'ardupilot'))) {
+        (mask && type !== 'fixed_yaw_compass' && (type !== 'compass' || vehicle.adapter.family !== 'ardupilot')) ||
+        (options.reviewCompass && (type !== 'compass' || vehicle.adapter.family !== 'ardupilot'))) {
       throw new GcsError('VALIDATION_ERROR', 'Invalid calibration type or compass settings');
+    }
+    if (type === 'fixed_yaw_compass') {
+      const { headingDeg, latitude, longitude } = options;
+      if (headingDeg === undefined || !Number.isFinite(headingDeg) || headingDeg < 0 || headingDeg >= 360 ||
+          (latitude === undefined) !== (longitude === undefined) ||
+          (latitude !== undefined && (!Number.isFinite(latitude) || Math.abs(latitude) > 90)) ||
+          (longitude !== undefined && (!Number.isFinite(longitude) || Math.abs(longitude) > 180))) {
+        throw new GcsError('VALIDATION_ERROR', 'A known heading and valid coordinate pair or vehicle location are required');
+      }
+    }
+    if (type === 'esc' && vehicle.adapter.family === 'px4' &&
+        (!this.security.getPolicy().allowBenchOutputs || !this.security.isVehicleTrusted(vehicleKey) ||
+         options.propellersRemoved !== true || options.batteryDisconnected !== true)) {
+      throw new GcsError('UNAUTHORIZED', 'ESC calibration requires a trusted bench session and physical confirmations');
     }
     const strategy = vehicle.adapter.getCalibrationStrategy(type);
     const sessionId = crypto.randomUUID();
@@ -218,7 +247,7 @@ export class CalibrationService implements ManagedService {
     this.armSessionTimeout(session);
 
     try {
-      await this.dispatchStartCommand(vehicleKey, session);
+      await this.dispatchStartCommand(vehicleKey, session, options);
     } catch (err) {
       if (this.isActiveState(session.state)) {
         this.failSession(session, err instanceof Error ? err.message : String(err));
@@ -228,8 +257,23 @@ export class CalibrationService implements ManagedService {
     return this.toView(session);
   }
 
-  private async dispatchStartCommand(vehicleKey: VehicleKey, session: InternalCalSession): Promise<void> {
+  private async dispatchStartCommand(vehicleKey: VehicleKey, session: InternalCalSession, options: CalibrationOptions): Promise<void> {
     const vehicle = this.vehicles.getSession(vehicleKey);
+
+    if (session.type === 'fixed_yaw_compass') {
+      session.state = 'WaitingForFirmwareResponse';
+      const result = await this.msCommands.execute({
+        vehicleKey, linkId: vehicle.identity.linkId, targetSystem: vehicle.identity.systemId,
+        targetComponent: vehicle.identity.componentId, command: 42006,
+        params: [options.headingDeg, session.compassMask, options.latitude ?? 0, options.longitude ?? 0],
+        signal: session.abortController.signal, timeoutMs: session.timeoutMs,
+      });
+      if (!this.isActiveState(session.state)) return;
+      session.acknowledgements.push('FIXED_MAG_CAL_YAW: ' + result.resultName);
+      if (result.accepted) this.completeSession(session, { firmwareAck: result.resultName });
+      else this.failSession(session, result.resultName);
+      return;
+    }
 
     if (session.type === 'radio') {
       const rc = vehicle.state.rcChannels;
@@ -277,6 +321,8 @@ export class CalibrationService implements ManagedService {
     else if (session.type === 'simple_accelerometer') p[4] = 4;
     else if (session.type === 'level_horizon') p[4] = 2;
     else if (session.type === 'airspeed') p[5] = 2;
+    else if (session.type === 'esc') p[6] = 1;
+    else throw new GcsError('UNSUPPORTED', 'Calibration dispatch unavailable');
 
     session.state = 'WaitingForFirmwareResponse';
     this.emitProgress(session, `Sent preflight calibration command for ${session.type}`);
@@ -461,7 +507,7 @@ export class CalibrationService implements ManagedService {
       const px4Result = /^\[cal\] calibration done:\s*(\w+)/i.exec(text);
       const expected: Partial<Record<CalibrationType, string[]>> = {
         accelerometer: ['accel'], gyroscope: ['gyro'], level_horizon: ['level'],
-        compass: ['mag'], barometer: ['baro', 'pressure'], airspeed: ['airspeed'],
+        compass: ['mag'], esc: ['esc'], barometer: ['baro', 'pressure'], airspeed: ['airspeed'],
       };
       if (px4Result && !expected[active.type]?.includes(px4Result[1]!.toLowerCase())) return;
       active.firmwareMessages.push(text);

@@ -1,3 +1,5 @@
+import { LiveInputs } from '../services/flight-control/inputs.js';
+import { MessageInspector } from '../services/telemetry/inspector.js';
 import {
   EngineLifecycle,
   ServiceRegistry,
@@ -26,7 +28,6 @@ import {
 } from '../microservices/index.js';
 import type {
   AuthorizationContext,
-  CalibrationType,
   EngineStatus,
   LinkConfig,
   LinkStats,
@@ -139,6 +140,7 @@ export interface TelemetryServiceApi {
 }
 
 export interface ParameterServiceApi {
+  scheduleEscCalibration: ParameterService['scheduleEscCalibration'];
   refreshParameter: ParameterService['refreshParameter'];
   exportFile: ParameterService['exportFile'];
   previewFile: ParameterService['previewFile'];
@@ -162,7 +164,7 @@ export interface ParameterServiceApi {
 export interface CalibrationServiceApi {
   listSessions: CalibrationService['listSessions'];
   getSupportedCalibrations(vehicleKey: VehicleKey): ReturnType<CalibrationService['getSupportedCalibrations']>;
-  startCalibration(vehicleKey: VehicleKey, type: CalibrationType, auth: AuthorizationContext, options?: { timeoutMs?: number; compassMask?: number; reviewCompass?: boolean }): Promise<CalibrationSessionView>;
+  startCalibration: CalibrationService['startCalibration'];
   confirmOperatorAction(sessionId: string, action?: string): Promise<CalibrationSessionView>;
   cancelCalibration(sessionId: string): Promise<CalibrationSessionView>;
   getCalibrationSession(sessionId: string): CalibrationSessionView;
@@ -216,6 +218,7 @@ export interface GcsBackendApi {
   readonly engine: EngineService;
   readonly connections: ConnectionService;
   readonly vehicles: VehicleService;
+  readonly inspector: Pick<MessageInspector, 'snapshot' | 'clear'>;
   readonly telemetry: TelemetryServiceApi;
   readonly parameters: ParameterServiceApi;
   readonly calibration: CalibrationServiceApi;
@@ -225,6 +228,7 @@ export interface GcsBackendApi {
   readonly playback: PlaybackServiceApi;
   readonly missions: MissionDataServiceApi;
   readonly flightControl: FlightControlService;
+  readonly inputs: LiveInputs;
   readonly camera: CameraGimbalService;
   readonly videoStreams: VideoStreamService;
   readonly firmwareFlash: FirmwareFlashService;
@@ -256,6 +260,7 @@ export function createGcsEngine(
     new MavlinkRouter(transport, dialects, security, config.gcsSystemId, config.gcsComponentId),
   );
 
+  const inspector = registry.register(new MessageInspector(router, eventBus));
   const msHeartbeat = registry.register(
     new HeartbeatMicroservice(transport, router, eventBus, scheduler, config.heartbeatIntervalMs),
   );
@@ -295,9 +300,10 @@ export function createGcsEngine(
     new FlightControlService(vehicles, router, msCommands, security, repos, eventBus),
   );
   const camera = registry.register(new CameraGimbalService(vehicles, router, msCommands, security));
-  const videoStreams = registry.register(new VideoStreamService());
+  const videoStreams = registry.register(new VideoStreamService(config.recordingsDir));
   const firmwareFlash = registry.register(new FirmwareFlashService(deps?.serialPortFactory));
   const rtkTerrain = registry.register(new RtkTerrainService(router, transport, vehicles));
+  const inputs = registry.register(new LiveInputs(vehicles,router,security,(vehicleKey,data)=>rtkTerrain.injectRtcm(data,{vehicleKey})));
   const analytics = registry.register(new AnalyticsService(vehicles));
 
   // Persist vehicle discoveries/updates asynchronously
@@ -463,6 +469,7 @@ export function createGcsEngine(
     engine: engineApi,
     connections: connectionsApi,
     vehicles: vehiclesApi,
+    inspector,
     telemetry,
     parameters,
     calibration,
@@ -472,6 +479,7 @@ export function createGcsEngine(
     playback,
     missions,
     flightControl,
+    inputs,
     camera,
     videoStreams,
     firmwareFlash,

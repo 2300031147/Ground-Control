@@ -80,6 +80,7 @@ export class MockMavlinkVehicle {
   private openMavftpFiles = new Map<number, Uint8Array>();
   public openMavftpWrite = new Map<number, { path: string; chunks: Uint8Array[] }>();
   public mavftpDirs = new Set<string>(['/etc']);
+  public receivedInputs: Array<{name:string;fields:Record<string,unknown>}> = [];
   public receivedRtcmFragments: Array<{ flags: number; len: number; data: Uint8Array }> = [];
   public receivedTerrainTiles: Array<{ lat: number; lon: number; gridbit: number; data: number[] }> = [];
   private nextMavftpSession = 1;
@@ -588,6 +589,10 @@ export class MockMavlinkVehicle {
         this.logs = [];
         break;
 
+      case 'OPEN_DRONE_ID_BASIC_ID': case 'OPEN_DRONE_ID_SYSTEM_UPDATE':
+      case 'MANUAL_CONTROL': case 'OPEN_DRONE_ID_OPERATOR_ID': case 'OPEN_DRONE_ID_SELF_ID': case 'OPEN_DRONE_ID_SYSTEM':
+        this.receivedInputs.push({name:pkt.msgName,fields:pkt.fields});
+        break;
       case 'GPS_RTCM_DATA': {
         const len = Number(pkt.fields.len ?? 0);
         const raw = (pkt.fields.data as number[]) ?? [];

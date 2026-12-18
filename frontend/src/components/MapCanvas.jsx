@@ -291,6 +291,7 @@ export default function MapCanvas({
       }
 
       // 4. Live Drone Marker & Heading Cone
+      if (!dronePosition || headingDeg == null) { ctx.restore(); return; }
       const droneWorld = lonLatToWorld(dronePosition.lon, dronePosition.lat, zoom);
       const dx = droneWorld.x - topLeftWorldX;
       const dy = droneWorld.y - topLeftWorldY;

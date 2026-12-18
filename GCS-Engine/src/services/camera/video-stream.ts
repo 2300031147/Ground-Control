@@ -1,4 +1,7 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import type { ManagedService } from '../../core/index.js';
 import { GcsError, type ServiceHealth } from '../../models/index.js';
@@ -28,11 +31,26 @@ export class VideoStreamService implements ManagedService {
   public readonly name = 'svc-video-stream';
   private readonly activeRecordings = new Map<string, { info: VideoStreamSession; proc: ChildProcess }>();
 
+  constructor(private readonly folder='./recordings') {}
+  listRecordings(){return [...this.activeRecordings.values()].map(({info})=>({...info}));}
+  async record(uri:string,format:'mp4'|'mov'|'mkv'){
+    await mkdir(this.folder,{recursive:true});
+    if(this.activeRecordings.size>=4)throw new GcsError('CONFLICT','Recording limit reached');
+    return this.startStreamRecording(uri,join(this.folder,crypto.randomUUID()+'.'+format));
+  }
+  async snapshot(uri:string){
+    const {stdout}=await promisify(execFile)('ffmpeg',['-nostdin','-v','error',...this.protocolArgs(uri),
+      '-i',uri,'-frames:v','1','-f','image2pipe','-vcodec','mjpeg','pipe:1'],
+      {encoding:'buffer',timeout:8000,maxBuffer:8*1024*1024,killSignal:'SIGKILL'});
+    if(!stdout.length)throw new GcsError('PROTOCOL_ERROR','No video frame received');
+    return {mime:'image/jpeg',base64:stdout.toString('base64')};
+  }
+
   async probeStream(uri: string, timeoutMs = 5000): Promise<VideoProbeInfo> {
     return new Promise<VideoProbeInfo>((resolve, reject) => {
       const proc = spawn(
         'ffprobe',
-        ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', uri],
+        ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', ...this.protocolArgs(uri), uri],
         { stdio: ['ignore', 'pipe', 'pipe'] },
       );
 
@@ -100,10 +118,14 @@ export class VideoStreamService implements ManagedService {
     });
   }
 
+  private protocolArgs(uri:string){
+    return /^(udp|rtsp):/.test(uri)?['-protocol_whitelist','udp,rtp,tcp,rtsp']:[];
+  }
+
   startStreamRecording(uri: string, outputPath: string, opts?: { extraInputArgs?: string[] }): VideoStreamSession {
     const id = crypto.randomUUID();
     const args = [
-      '-y',
+      '-n', ...this.protocolArgs(uri),
       ...(opts?.extraInputArgs ?? []),
       '-i',
       uri,
@@ -120,6 +142,9 @@ export class VideoStreamService implements ManagedService {
       active: true,
     };
 
+    proc.stderr?.resume();
+    proc.stdin?.on('error',()=>{});
+    proc.on('error',()=>{info.active=false;this.activeRecordings.delete(id);});
     proc.on('close', () => {
       info.active = false;
       this.activeRecordings.delete(id);

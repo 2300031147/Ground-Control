@@ -1,0 +1,257 @@
+import { LinuxStick, stickConfig } from './linux-stick.js';
+import { z } from 'zod';
+import { GcsError, type VehicleKey } from '../../models/index.js';
+import type { MavlinkRouter } from '../../protocol/index.js';
+import type { VehicleRegistry } from '../../vehicle/index.js';
+import type { SecurityManager } from '../../security/index.js';
+import { caster, NtripClient } from '../rtk/ntrip.js';
+
+const auth = z.object({ authorized: z.literal(true), actor: z.string().trim().min(1).max(128) });
+const axis = z.number().min(-1).max(1);
+const sample = z.strictObject({
+  auth,
+  deadman: z.literal(true),
+  sampleMs: z.int(),
+  pitch: axis,
+  roll: axis,
+  throttle: z.number().min(0).max(1),
+  yaw: axis,
+});
+const odid = z.strictObject({
+  auth,
+  confirmBroadcast: z.literal(true),
+  targetComponent: z.int().min(1).max(255),
+  operatorId: z.string().regex(/^[!-~]{1,20}$/),
+  description: z
+    .string()
+    .regex(/^[ -~]{1,23}$/)
+    .optional(),
+  locationType: z.int().min(0).max(2),
+  latitude: z.number().min(-90).max(90),
+  longitude: z.number().min(-180).max(180),
+  altitudeGeoM: z.number().gt(-1000).max(30000),
+  fixMs: z.int(),
+  categoryEu: z.int().min(0).max(3).default(0),
+  basic: z
+    .strictObject({
+      idType: z.int().min(1).max(2),
+      uaType: z.int().min(1).max(15),
+      uasId: z.string().regex(/^[!-~]{1,20}$/),
+    })
+    .optional(),
+  classEu: z.int().min(0).max(7).default(0),
+});
+function reject(message: string): never {
+  throw new GcsError('PRECONDITION_FAILED', message);
+}
+
+export class LiveInputs {
+  readonly name = 'live-inputs';
+  private readonly last = new Map<VehicleKey, { sampleMs: number; actor: string; sent: number }>();
+  private readonly busy = new Set<VehicleKey>();
+  private readonly clients = new Map<VehicleKey, NtripClient>();
+  constructor(
+    private readonly vehicles: VehicleRegistry,
+    private readonly router: MavlinkRouter,
+    private readonly security: SecurityManager,
+    private readonly inject: (k: VehicleKey, data: Buffer) => Promise<number>,
+  ) {}
+  private check(k: VehicleKey, a: z.infer<typeof auth>, action: string) {
+    this.security.assertAuthorized(a, action, k);
+    const s = this.vehicles.getSession(k);
+    if (!s.identity.trusted || s.connectionStatus !== 'connected' || Date.now() - s.lastHeartbeatAtMs > 3000)
+      reject('Fresh trusted heartbeat required');
+    return s;
+  }
+  private stick?: { key: VehicleKey; reader: LinuxStick };
+  stickStatus(k: VehicleKey) {
+    return this.stick?.key === k ? this.stick.reader.status : { state: 'stopped' };
+  }
+  stopStick(k: VehicleKey) {
+    if (this.stick?.key === k) {
+      this.stick.reader.stop();
+      this.stick = undefined;
+    }
+    return this.stickStatus(k);
+  }
+  startStick(k: VehicleKey, body: unknown) {
+    const b = z.strictObject({ auth, config: stickConfig, confirmLive: z.literal(true) }).parse(body);
+    if (this.stick) reject('Stop the existing joystick first');
+    const initial = this.check(k, b.auth, 'flight:joystick');
+    const check = () => {
+      if (
+        initial !== this.check(k, b.auth, 'flight:joystick') ||
+        !this.security.getPolicy().allowFlightControlCommands
+      )
+        reject('Joystick link or policy changed');
+      this.security.assertBenchIdle(k);
+    };
+    check();
+    const reader = new LinuxStick(b.config, check, (axes) =>
+      this.transmit(k, { ...axes, sampleMs: Date.now(), deadman: true, auth: b.auth }),
+    );
+    this.stick = { key: k, reader };
+    return reader.status;
+  }
+  async joystick(k: VehicleKey, body: unknown) {
+    if (this.stick?.key === k) reject('Physical joystick active');
+    return this.transmit(k, body);
+  }
+  private async transmit(k: VehicleKey, body: unknown) {
+    const b = sample.parse(body);
+    const s = this.check(k, b.auth, 'flight:joystick');
+    this.security.assertBenchIdle(k);
+    if (!this.security.getPolicy().allowFlightControlCommands)
+      throw new GcsError('UNAUTHORIZED', 'Flight control disabled');
+    const now = Date.now(),
+      prev = this.last.get(k);
+    if (
+      this.busy.has(k) ||
+      b.sampleMs > now ||
+      now - b.sampleMs > 200 ||
+      (prev &&
+        (prev.sampleMs >= b.sampleMs ||
+          now - prev.sent < 20 ||
+          (now - prev.sent < 1000 && prev.actor !== b.auth.actor)))
+    )
+      reject('Stale, conflicting or excessive joystick samples');
+    this.last.set(k, { sampleMs: b.sampleMs, actor: b.auth.actor, sent: now });
+    this.busy.add(k);
+    try {
+      await this.router.sendMessage(s.identity.linkId, 'MANUAL_CONTROL', {
+        target: s.identity.systemId,
+        x: Math.round(b.pitch * 1000),
+        y: Math.round(b.roll * 1000),
+        z: Math.round(b.throttle * 1000),
+        r: Math.round(b.yaw * 1000),
+        buttons: 0,
+      });
+      return { transmitted: true, sampleMs: b.sampleMs };
+    } finally {
+      this.busy.delete(k);
+    }
+  }
+  async remoteId(k: VehicleKey, body: unknown) {
+    const b = odid.parse(body);
+    const send = async (name: string, fields: Record<string, unknown>) => {
+      const s = this.check(k, b.auth, 'remote-id:send');
+      if (b.fixMs > Date.now() || Date.now() - b.fixMs > 2000 || (!b.latitude && !b.longitude))
+        reject('Current operator position required');
+      await this.router.sendMessage(s.identity.linkId, 'OPEN_DRONE_ID_' + name, {
+        target_system: s.identity.systemId,
+        target_component: b.targetComponent,
+        id_or_mac: Array(20).fill(0),
+        ...fields,
+      });
+    };
+    if (b.basic)
+      await send('BASIC_ID', {
+        id_type: b.basic.idType,
+        ua_type: b.basic.uaType,
+        uas_id: [...Buffer.from(b.basic.uasId)],
+      });
+    await send('SYSTEM', {
+      operator_location_type: b.locationType,
+      classification_type: b.categoryEu || b.classEu ? 1 : 0,
+      operator_latitude: Math.round(b.latitude * 1e7),
+      operator_longitude: Math.round(b.longitude * 1e7),
+      operator_altitude_geo: b.altitudeGeoM,
+      timestamp: Math.floor(b.fixMs / 1000) - 1546300800,
+      area_count: 1,
+      area_radius: 0,
+      area_floor: -1000,
+      area_ceiling: -1000,
+      category_eu: b.categoryEu,
+      class_eu: b.classEu,
+    });
+    await send('OPERATOR_ID', { operator_id_type: 0, operator_id: b.operatorId });
+    if (b.description) await send('SELF_ID', { description_type: 0, description: b.description });
+    return { transmitted: true, broadcastVerified: false };
+  }
+  async updateRemoteId(k: VehicleKey, body: unknown) {
+    const b = odid
+      .pick({
+        auth: true,
+        confirmBroadcast: true,
+        targetComponent: true,
+        latitude: true,
+        longitude: true,
+        altitudeGeoM: true,
+        fixMs: true,
+      })
+      .parse(body);
+    const s = this.check(k, b.auth, 'remote-id:update');
+    if (b.fixMs > Date.now() || Date.now() - b.fixMs > 2000 || (!b.latitude && !b.longitude))
+      reject('Current operator position required');
+    await this.router.sendMessage(s.identity.linkId, 'OPEN_DRONE_ID_SYSTEM_UPDATE', {
+      target_system: s.identity.systemId,
+      target_component: b.targetComponent,
+      operator_latitude: Math.round(b.latitude * 1e7),
+      operator_longitude: Math.round(b.longitude * 1e7),
+      operator_altitude_geo: b.altitudeGeoM,
+      timestamp: Math.floor(b.fixMs / 1000) - 1546300800,
+    });
+    return { transmitted: true, broadcastVerified: false };
+  }
+  updateGga(k: VehicleKey, body: unknown) {
+    const b = z.strictObject({ auth, gga: z.string().max(250) }).parse(body);
+    this.check(k, b.auth, 'ntrip:gga');
+    const client = this.clients.get(k);
+    if (!client) reject('Start the caster first');
+    return client.updateGga(b.gga);
+  }
+  startCaster(k: VehicleKey, body: unknown) {
+    const b = z.strictObject({ auth, config: caster }).parse(body);
+    const initial = this.check(k, b.auth, 'ntrip:start');
+    if (this.clients.has(k)) reject('Stop the existing caster first');
+    if (
+      this.vehicles
+        .listVehicles()
+        .some(
+          (v) =>
+            v.identity.linkId === initial.identity.linkId &&
+            v.identity.systemId !== initial.identity.systemId &&
+            v.connectionStatus === 'connected',
+        )
+    )
+      reject('RTCM requires a dedicated vehicle link');
+    const client = new NtripClient(b.config, async (frame) => {
+      if (
+        this.vehicles
+          .listVehicles()
+          .some(
+            (v) =>
+              v.identity.linkId === initial.identity.linkId &&
+              v.identity.systemId !== initial.identity.systemId &&
+              v.connectionStatus === 'connected',
+          )
+      )
+        reject('Shared correction link');
+      if (initial !== this.check(k, b.auth, 'ntrip:forward')) reject('Session changed');
+      await this.inject(k, frame);
+    });
+    this.clients.set(k, client);
+    return client.status;
+  }
+  status(k: VehicleKey) {
+    return this.clients.get(k)?.status ?? { state: 'stopped' };
+  }
+  stopCaster(k: VehicleKey) {
+    this.clients.get(k)?.stop();
+    this.clients.delete(k);
+    return this.status(k);
+  }
+  stop() {
+    if (this.stick) this.stopStick(this.stick.key);
+    for (const k of this.clients.keys()) this.stopCaster(k);
+    this.last.clear();
+  }
+  getHealth() {
+    return {
+      name: this.name,
+      healthy: true,
+      status: this.clients.size + ' caster sessions',
+      lastUpdatedAtMs: Date.now(),
+    };
+  }
+}

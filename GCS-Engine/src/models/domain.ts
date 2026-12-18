@@ -123,6 +123,8 @@ export type FirmwareFamily = 'ardupilot' | 'px4' | 'generic';
 export type CalibrationType =
   | 'accelerometer'
   | 'simple_accelerometer'
+  | 'fixed_yaw_compass'
+  | 'esc'
   | 'gyroscope'
   | 'compass'
   | 'level_horizon'

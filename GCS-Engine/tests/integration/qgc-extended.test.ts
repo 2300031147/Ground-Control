@@ -148,6 +148,10 @@ describe('Extended QGC-Comparable Backend Capabilities', () => {
     expect(sim.receivedRtcmFragments[0]?.len).toBe(180);
     expect(sim.receivedRtcmFragments[2]?.len).toBe(40);
 
+    expect(await gcs.rtkTerrain.injectRtcm(new Uint8Array(360), { vehicleKey: vKey })).toBe(3);
+    await waitUntil(() => sim.receivedRtcmFragments.length === 6);
+    expect(sim.receivedRtcmFragments.slice(3).map(f => f.len)).toEqual([180,180,0]);
+
     // Terrain request -> TERRAIN_DATA grid reply
     gcs.rtkTerrain.setElevationProvider(() => 142);
     sim.sendMessage('TERRAIN_REQUEST', {
@@ -159,6 +163,12 @@ describe('Extended QGC-Comparable Backend Capabilities', () => {
     await waitUntil(() => sim.receivedTerrainTiles.length >= 1);
     expect(sim.receivedTerrainTiles).toHaveLength(1);
     expect(sim.receivedTerrainTiles[0]?.data[0]).toBe(142);
+    gcs.rtkTerrain.setElevationProvider((lat,lon) => Math.round(111319.49*lat/100)*100 + Math.round(111319.49*lon/100));
+    sim.sendMessage('TERRAIN_REQUEST', {lat:0,lon:0,grid_spacing:100,mask:(1n<<55n)|1n});
+    await waitUntil(() => sim.receivedTerrainTiles.length === 3);
+    expect(sim.receivedTerrainTiles[1]?.data.slice(0,5)).toEqual([0,1,2,3,100]);
+    expect(sim.receivedTerrainTiles[2]?.gridbit).toBe(55);
+    expect(sim.receivedTerrainTiles[2]?.data[15]).toBe(2731);
   });
 
   it('decodes full ArduPilot DataFlash body records and PX4 ULog Format+Data samples', () => {

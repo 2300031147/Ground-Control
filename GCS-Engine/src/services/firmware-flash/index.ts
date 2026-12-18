@@ -53,7 +53,8 @@ const CRC32_TABLE = (() => {
 })();
 
 export function computeCrc32(bytes: Uint8Array, padToSize?: number, padByte = 0xff): number {
-  let crc = 0xffffffff;
+  // The serial bootloader uses zero as the initial state and no final XOR.
+  let crc = 0;
   for (let i = 0; i < bytes.length; i++) {
     crc = CRC32_TABLE[(crc ^ bytes[i]!) & 0xff]! ^ (crc >>> 8);
   }
@@ -62,7 +63,7 @@ export function computeCrc32(bytes: Uint8Array, padToSize?: number, padByte = 0x
       crc = CRC32_TABLE[(crc ^ padByte) & 0xff]! ^ (crc >>> 8);
     }
   }
-  return (crc ^ 0xffffffff) >>> 0;
+  return crc >>> 0;
 }
 
 /**
@@ -73,13 +74,22 @@ export function parseFirmwareImage(rawJsonBytes: Uint8Array): ParsedFirmwareImag
   const doc = JSON.parse(text) as Record<string, unknown>;
   const boardId = Number(doc.board_id);
   const b64Image = doc.image;
-  if (!Number.isFinite(boardId) || typeof b64Image !== 'string') {
+  if (!Number.isSafeInteger(boardId) || boardId <= 0 || typeof b64Image !== 'string') {
     throw new GcsError('VALIDATION_ERROR', 'Invalid .apj/.px4 firmware image (missing board_id or image)');
   }
   const compressed = Buffer.from(b64Image, 'base64');
-  const imageBytes = new Uint8Array(zlib.inflateSync(compressed));
-  const format: 'apj' | 'px4' = doc.mav_autopilot === 3 || doc.format === 'apj' ? 'apj' : 'px4';
+  const imageBytes = new Uint8Array(zlib.inflateSync(compressed, { maxOutputLength: 16 * 1024 * 1024 }));
+  if (!imageBytes.length || (doc.image_size !== undefined && doc.image_size !== imageBytes.length)) {
+    throw new GcsError('VALIDATION_ERROR', 'Empty firmware or image_size mismatch');
+  }
+  if (doc.extf_image || doc.extf_image_size) {
+    throw new GcsError('UNSUPPORTED', 'External flash images require a different uploader');
+  }
+  const format: 'apj' | 'px4' = doc.mav_autopilot === 3 || doc.format === 'apj' || doc.magic === 'APJFWv1' ? 'apj' : 'px4';
   const flashSize = typeof doc.image_maxsize === 'number' ? doc.image_maxsize : undefined;
+  if (flashSize !== undefined && (!Number.isSafeInteger(flashSize) || flashSize < imageBytes.length || flashSize > 16777216)) {
+    throw new GcsError('VALIDATION_ERROR', 'Invalid firmware capacity');
+  }
   return {
     format,
     boardId,
@@ -105,13 +115,19 @@ export class FirmwareFlashService implements ManagedService {
     portPath: string;
     baudRate?: number;
     firmwareBytes: Uint8Array;
-    expectedBoardId?: number;
+    expectedBoardId: number;
+    confirmErase: boolean;
+    inspectOnly?: boolean;
     eraseTimeoutMs?: number;
     onProgress?: (p: FlashProgress) => void;
     signal?: AbortSignal;
   }): Promise<{ boardId: number; boardRev: number; flashSize: number; crcVerified: boolean }> {
+    if ((opts.inspectOnly !== true && opts.confirmErase !== true) || !Number.isSafeInteger(opts.expectedBoardId)) {
+      throw new GcsError('UNAUTHORIZED', 'Board ID and explicit erase confirmation required');
+    }
+    if (opts.signal?.aborted) throw new GcsError('CANCELLED', 'Firmware flash cancelled');
     const fw = parseFirmwareImage(opts.firmwareBytes);
-    if (opts.expectedBoardId !== undefined && fw.boardId !== opts.expectedBoardId) {
+    if (fw.boardId !== opts.expectedBoardId) {
       throw new GcsError('VALIDATION_ERROR', `Firmware board_id ${fw.boardId} does not match expected ${opts.expectedBoardId}`);
     }
 
@@ -191,11 +207,16 @@ export class FirmwareFlashService implements ManagedService {
       if (boardId !== fw.boardId) {
         throw new GcsError('VALIDATION_ERROR', `Connected board ID ${boardId} != firmware board ID ${fw.boardId}`);
       }
-      if (flashSize > 0 && fw.imageBytes.length > flashSize) {
+      if (blRev < 3 || !flashSize || flashSize > 16777216 || flashSize % 4 !== 0) {
+        throw new GcsError('UNSUPPORTED', 'Unsupported bootloader revision or flash size');
+      }
+      if (fw.imageBytes.length > flashSize) {
         throw new GcsError('VALIDATION_ERROR', `Firmware size ${fw.imageBytes.length} exceeds board flash ${flashSize}`);
       }
 
+      if (opts.inspectOnly === true) return { boardId, boardRev, flashSize, crcVerified:false };
       opts.onProgress?.({ phase: 'erase', progressPct: 20, message: `Erasing flash (blRev=${blRev})` });
+      if (opts.signal?.aborted) throw new GcsError('CANCELLED', 'Cancelled before erase');
       await writeBytes(new Uint8Array([BL_CHIP_ERASE, BL_EOC]));
       await getSync(opts.eraseTimeoutMs ?? 15000);
 

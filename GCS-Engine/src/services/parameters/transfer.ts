@@ -41,6 +41,9 @@ export function planImport(key: VehicleKey, system: number, component: number, p
     const value = Number(literal);
     if (value === p.value) continue;
     try {
+      if (p.name === 'ESC_CALIBRATION' && ![0,9].includes(value)) {
+        throw new GcsError('UNAUTHORIZED', 'ESC startup modes cannot be scheduled through bulk import');
+      }
       validateValue(p, value);
       changes.push({ name, previous: p.value, value, wireType: p.wireType,
         rebootRequired: p.metadata?.rebootRequired ?? null, safetyCritical: p.metadata?.safetyCritical ?? null });

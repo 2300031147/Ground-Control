@@ -21,7 +21,7 @@ export interface MissionPlanItem {
   param1: number;
   param2: number;
   param3: number;
-  param4: number;
+  param4: number | null;
   latDeg: number;
   lonDeg: number;
   altM: number;
@@ -41,7 +41,7 @@ const MissionItemSchema = z.object({
   param1: z.number().finite(),
   param2: z.number().finite(),
   param3: z.number().finite(),
-  param4: z.number().finite(),
+  param4: z.number().finite().nullable(),
   latDeg: z.number().min(-90).max(90),
   lonDeg: z.number().min(-180).max(180),
   altM: z.number().min(-1000).max(50000),
@@ -49,7 +49,7 @@ const MissionItemSchema = z.object({
 
 const MissionPlanSchema = z.object({
   type: z.enum(['mission', 'fence', 'rally']),
-  items: z.array(MissionItemSchema),
+  items: z.array(MissionItemSchema).max(65535),
 });
 
 function planTypeToMav(type: MissionPlanType): number {
@@ -109,7 +109,7 @@ export class MissionDataService implements ManagedService {
       param1: it.param1,
       param2: it.param2,
       param3: it.param3,
-      param4: it.param4,
+      param4: it.param4 ?? Number.NaN,
       x: Math.round(it.latDeg * 1e7),
       y: Math.round(it.lonDeg * 1e7),
       z: it.altM,
@@ -148,12 +148,13 @@ export class MissionDataService implements ManagedService {
         param1: it.param1,
         param2: it.param2,
         param3: it.param3,
-        param4: it.param4,
+        param4: Number.isNaN(it.param4) ? null : it.param4,
         latDeg: it.x * 1e-7,
         lonDeg: it.y * 1e-7,
         altM: it.z,
       })),
     };
+    this.validatePlan(plan);
     this.cache.set(`${vehicleKey}:${type}`, plan);
     return plan;
   }
@@ -195,7 +196,7 @@ export class MissionDataService implements ManagedService {
           it.param1,
           it.param2,
           it.param3,
-          it.param4,
+          it.param4 ?? 'NaN',
           it.latDeg,
           it.lonDeg,
           it.altM,
@@ -228,7 +229,7 @@ export class MissionDataService implements ManagedService {
         param1: Number(cols[4]),
         param2: Number(cols[5]),
         param3: Number(cols[6]),
-        param4: Number(cols[7]),
+        param4: cols[7]?.toLowerCase() === 'nan' ? null : Number(cols[7]),
         latDeg: Number(cols[8]),
         lonDeg: Number(cols[9]),
         altM: Number(cols[10]),

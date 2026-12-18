@@ -1,0 +1,125 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createGcsEngine, LocalApiServer, exportPlan, importPlan } from '../../src/index.js';
+import { createArduPilotSimulator } from '../../simulations/ardupilot/index.js';
+
+const file = JSON.stringify({
+  fileType:'Plan', version:1,
+  mission:{ version:2, firmwareType:3, vehicleType:2, plannedHomePosition:[48,2,47], items:[
+    {type:'SimpleItem', command:16, autoContinue:true, frame:3, params:[0,0,0,null,48.01,2.01,50]},
+  ] },
+  geoFence:{ version:2, polygons:[{version:1,inclusion:true,polygon:[[48,2],[48,2.2],[48.1,2]]}],
+    circles:[{version:1,inclusion:false,circle:{center:[48.01,2.05],radius:25}}] },
+  rallyPoints:{version:2,points:[{coordinate:[48.001,2.002,30]}]},
+});
+
+it('round trips mission yaw, fence groups and rally points without uploading', () => {
+  const bundle = importPlan(file);
+  expect(bundle.mission.items[0]?.param4).toBeNull();
+  expect(bundle.fence.items.map(x=>x.command)).toEqual([5001,5001,5001,5004]);
+  expect(bundle.rally.items[0]?.command).toBe(5100);
+  expect(importPlan(exportPlan(bundle))).toEqual(bundle);
+  expect(()=>importPlan(file.replace('SimpleItem','ComplexItem'))).toThrow();
+  bundle.fence.items.shift();
+  expect(()=>exportPlan(bundle)).toThrow(/polygon/);
+});
+
+describe('authenticated vehicle tools', () => {
+  const auth = { actor:'sim-operator', authorized:true };
+  const key = 'tools:1:1';
+  let g: ReturnType<typeof createGcsEngine>;
+  let sim: ReturnType<typeof createArduPilotSimulator>;
+  let server: LocalApiServer;
+  let base: string;
+  const token = 'test-only-vehicle-tools-token';
+  const call = async (route:string, data?:unknown) => {
+    const res = await fetch(base+route,{ headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+      method:data ? 'POST':'GET',body:data ? JSON.stringify(data):undefined });
+    return {status:res.status, body: await res.json() as any};
+  };
+  beforeEach(async () => {
+    sim = createArduPilotSimulator({sysId:1});
+    sim.params.push({name:'BATT_VOLT_MULT',type:9,value:10});
+    const port=await sim.startTcpServer(0);
+    g=createGcsEngine({logLevel:'silent'});
+    await g.engine.start();
+    server=new LocalApiServer(g,{port:0,authToken:token});
+    const addr=await server.start();
+    base='http://'+addr.host+':'+addr.port+'/api/vehicles/'+encodeURIComponent(key)+'/';
+    await g.connections.addLink({id:'tools',type:'tcp',mode:'client',host:'127.0.0.1',port});
+    await g.connections.connect('tools');
+    sim.emitHeartbeat();
+    await new Promise(r=>setTimeout(r,60));
+  });
+  afterEach(async () => { await server.stop(); await g.engine.stop(); await sim.stop(); });
+
+  it('uses offline plan conversion and saved profiles without opening links or transmitting input', async () => {
+    const vehicleBase = base;
+    base = base.split('vehicles/')[0]!;
+    const imported = await call('plans/import',{format:'plan',text:file});
+    const exported = await call('plans/export',{format:'plan',data:imported.body.data});
+    expect(importPlan(exported.body.text)).toEqual(imported.body.data);
+    const config = {kind:'landing',touchdown:[40,20],headingDeg:30,approachDistanceM:350,approachHeightM:40};
+    expect((await call('profiles/approach',{kind:'pattern',config})).status).toBe(200);
+    expect((await call('profiles/approach/use',{})).body.previewOnly).toBe(true);
+    const axes=[{min:0,max:100,center:50,deadband:0.1,reverse:true}];
+    await call('profiles/stick',{kind:'joystick',config:{axes}});
+    expect((await call('profiles/stick/use',{samples:[100]})).body).toEqual({transmitted:false,normalized:[-1]});
+    expect((await call('profiles')).body.profiles.length).toBe(2);
+    expect(g.connections.listLinks()).toHaveLength(1);
+    base = vehicleBase;
+    for (const plan of [imported.body.data.mission,imported.body.data.fence,imported.body.data.rally]) {
+      expect((await call('missions/upload',{plan,auth})).status).toBe(200);
+      const downloaded = await call('missions/download',{type:plan.type});
+      expect(downloaded.body.plan.items).toHaveLength(plan.items.length);
+      expect(downloaded.body.plan.items[0].param4).toBe(plan.items[0].param4);
+    }
+  });
+
+  it('requires authentication and isolates packet inspection', async () => {
+    expect((await fetch(base+'inspector')).status).toBe(401);
+    expect((await call('inspector')).body.messages.some((p:any)=>p.name==='HEARTBEAT')).toBe(true);
+    expect(g.inspector.snapshot('other:1:1')).toEqual([]);
+    expect((await call('analytics')).body.vehicleKey).toBe(key);
+    expect((await call('flight/goto',{auth,latDeg:48,lonDeg:2,altM:40})).status).toBe(403);
+    expect((await call('flight/mission/start',{auth})).status).toBe(403);
+  });
+
+  it('previews power scaling and rejects duplicate axes without changes', async () => {
+    await call('parameters/sync',{});
+    const power=await call('setup/preview',{kind:'power',battery:1,measurement:'voltage',indicated:10,reference:11});
+    expect(power.body.changes[0]).toMatchObject({name:'BATT_VOLT_MULT',previous:10,value:11});
+    expect(sim.params.at(-1)?.value).toBe(10);
+    expect((await call('setup/preview',{kind:'radio',roll:1,pitch:2,yaw:1,throttle:3})).status).toBe(400);
+  });
+
+  it('downloads indexed logs, verifies file writes and rejects unsafe paths', async () => {
+    expect((await call('logs/download?id=1')).body.base64).toBe(Buffer.from(sim.logs[0]!.data).toString('base64'));
+    expect((await call('logs/download?id=42')).status).toBe(400);
+    expect((await call('files/download?path=/../bad')).status).toBe(400);
+    const upload={path:'/etc/test.txt',base64:Buffer.from('roundtrip').toString('base64'),auth};
+    expect((await call('files/upload',upload)).status).toBe(403);
+    expect((await call('trust',{trusted:'false'})).status).toBe(400);
+    g.vehicles.trustVehicle(key,true);
+    expect((await call('files/upload',upload)).body.verified).toBe(true);
+    expect((await call('files/download?path=/etc/test.txt')).body.base64).toBe(upload.base64);
+    expect((await call('files/remove',{path:upload.path,auth})).status).toBe(200);
+  });
+
+  it('handles onboard video controls with authorization', async () => {
+    expect((await call('camera/video/start',{})).status).toBe(400);
+    for(const route of ['camera/video/start','camera/video/stop','camera/stop']) {
+      expect((await call(route,{auth})).body.accepted).toBe(true);
+    }
+  });
+
+  it('matches acknowledgements to the right plan type and rejects failed clears', async () => {
+    const send = sim.sendMessage.bind(sim);
+    sim.sendMessage = (name,fields,comp) => {
+      if(name==='MISSION_ACK') {
+        send(name,{...fields,mission_type:2,type:0},comp);
+        send(name,{...fields,type:1},comp);
+      } else send(name,fields,comp);
+    };
+    await expect(g.missions.clearMission(key,'fence',auth)).rejects.toThrow(/rejected/);
+  });
+});

@@ -111,61 +111,65 @@ export class LogTransferMicroservice implements ManagedService {
     sizeBytes: number;
     timeoutMs?: number;
   }): Promise<Uint8Array> {
+    if (!Number.isSafeInteger(opts.sizeBytes) || opts.sizeBytes < 0 || opts.sizeBytes > 64 * 1024 * 1024) {
+      throw new GcsError('VALIDATION_ERROR', 'Invalid log size or log exceeds 64 MiB');
+    }
     const out = new Uint8Array(opts.sizeBytes);
     let offset = 0;
 
-    while (offset < opts.sizeBytes) {
-      const want = Math.min(90, opts.sizeBytes - offset);
-      const chunk = await new Promise<Uint8Array>((resolve, reject) => {
-        let done = false;
-        const timer = setTimeout(() => {
-          if (done) return;
-          done = true;
-          this.waiters.delete(onPkt);
-          reject(new GcsError('TIMEOUT', `LOG_DATA timed out at offset ${offset}`));
-        }, opts.timeoutMs ?? 1500);
-        timer.unref?.();
-
-        const onPkt = (key: VehicleKey, pkt: ParsedMavlinkPacket) => {
-          if (done || key !== opts.vehicleKey || pkt.msgName !== 'LOG_DATA') return;
-          if (Number(pkt.fields.id) !== opts.logId || Number(pkt.fields.ofs) !== offset) return;
-          done = true;
-          clearTimeout(timer);
-          this.waiters.delete(onPkt);
-          const cnt = Number(pkt.fields.count ?? 0);
-          const data = (pkt.fields.data as number[]) ?? [];
-          resolve(Uint8Array.from(data.slice(0, cnt)));
-        };
-
-        this.waiters.add(onPkt);
-        this.router
-          .sendMessage(opts.linkId, 'LOG_REQUEST_DATA', {
-            target_system: opts.targetSystem,
-            target_component: opts.targetComponent,
-            id: opts.logId,
-            ofs: offset,
-            count: want,
-          })
-          .catch((err) => {
+    try {
+      while (offset < opts.sizeBytes) {
+        const want = Math.min(90, opts.sizeBytes - offset);
+        const chunk = await new Promise<Uint8Array>((resolve, reject) => {
+          let done = false;
+          const timer = setTimeout(() => {
             if (done) return;
+            done = true;
+            this.waiters.delete(onPkt);
+            reject(new GcsError('TIMEOUT', `LOG_DATA timed out at offset ${offset}`));
+          }, opts.timeoutMs ?? 1500);
+          timer.unref?.();
+
+          const onPkt = (key: VehicleKey, pkt: ParsedMavlinkPacket) => {
+            if (done || key !== opts.vehicleKey || pkt.msgName !== 'LOG_DATA') return;
+            if (Number(pkt.fields.id) !== opts.logId || Number(pkt.fields.ofs) !== offset) return;
             done = true;
             clearTimeout(timer);
             this.waiters.delete(onPkt);
-            reject(err);
-          });
-      });
+            const cnt = Number(pkt.fields.count ?? 0);
+            const data = (pkt.fields.data as number[]) ?? [];
+            resolve(Uint8Array.from(data.slice(0, cnt)));
+          };
 
-      if (chunk.length === 0) break;
-      out.set(chunk, offset);
-      offset += chunk.length;
+          this.waiters.add(onPkt);
+          this.router
+            .sendMessage(opts.linkId, 'LOG_REQUEST_DATA', {
+              target_system: opts.targetSystem,
+              target_component: opts.targetComponent,
+              id: opts.logId,
+              ofs: offset,
+              count: want,
+            })
+            .catch((err) => {
+              if (done) return;
+              done = true;
+              clearTimeout(timer);
+              this.waiters.delete(onPkt);
+              reject(err);
+            });
+        });
+
+        if (!chunk.length || chunk.length > want) throw new GcsError('PROTOCOL_ERROR', 'Incomplete or oversized log chunk');
+        out.set(chunk, offset);
+        offset += chunk.length;
+      }
+
+      return out;
+    } finally {
+      await this.router.sendMessage(opts.linkId, 'LOG_REQUEST_END', {
+        target_system: opts.targetSystem, target_component: opts.targetComponent,
+      }).catch(() => {});
     }
-
-    await this.router.sendMessage(opts.linkId, 'LOG_REQUEST_END', {
-      target_system: opts.targetSystem,
-      target_component: opts.targetComponent,
-    });
-
-    return out.subarray(0, offset);
   }
 
   getHealth(): ServiceHealth {

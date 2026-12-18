@@ -1,13 +1,17 @@
+import {current} from '../api/useFlightData.js';
 import React from 'react';
 import { Mountain, Crosshair, MapPin, Flag, Gauge, Wind } from 'lucide-react';
 import DroneCameraFeed from './DroneCameraFeed.jsx';
 
 export default function TelemetryHudCard({
-  drone,
+  drone, live, snapshot,
   videoStream,
   missionRunning,
   onCapturePhoto,
 }) {
+  const hud=current(snapshot?.flight.vfrHud);
+  const pos=current(snapshot?.flight.globalPosition);
+  const display=(value,digits=1)=>Number.isFinite(value)?value.toFixed(digits):'—';
   return (
     <div className="glass-panel hud-telemetry-card tabular" aria-label="Live Flight Telemetry & Camera HUD">
       {/* Top Row: Altitude ATO & Bearing */}
@@ -18,7 +22,7 @@ export default function TelemetryHudCard({
           </div>
           <div>
             <div className="hud-tile-label">Altitude ATO</div>
-            <div className="hud-tile-val">{Math.round(drone.altitudeAtoM)}m</div>
+            <div className="hud-tile-val">{live?display(pos?.relativeAltM):Math.round(drone.altitudeAtoM)}m</div>
           </div>
         </div>
 
@@ -28,18 +32,20 @@ export default function TelemetryHudCard({
           </div>
           <div>
             <div className="hud-tile-label">Bearing</div>
-            <div className="hud-tile-val">{Math.round(drone.bearingDeg)}° N</div>
+            <div className="hud-tile-val">{live?display(hud?.headingDeg,0):Math.round(drone.bearingDeg)}° N</div>
           </div>
         </div>
       </div>
 
       {/* Center Live Drone Camera Feed */}
-      <DroneCameraFeed
+      {live ? <div className="camera-feed-box" style={{display:'grid',placeItems:'center'}}>
+        {videoStream?.uri ? 'Video stream detected' : 'No camera stream'}
+      </div> : <DroneCameraFeed
         drone={drone}
         videoStream={videoStream}
         missionRunning={missionRunning}
         onCapturePhoto={onCapturePhoto}
-      />
+      />}
 
       {/* Bottom 2x2 Metrics */}
       <div className="hud-pair">
@@ -49,7 +55,7 @@ export default function TelemetryHudCard({
           </div>
           <div>
             <div className="hud-tile-label">Ground Distance</div>
-            <div className="hud-tile-val">{drone.groundDistanceM.toFixed(1)} m</div>
+            <div className="hud-tile-val">{live?display(snapshot?.flight.distanceFromHomeM):drone.groundDistanceM.toFixed(1)} m</div>
           </div>
         </div>
 
@@ -59,7 +65,7 @@ export default function TelemetryHudCard({
           </div>
           <div>
             <div className="hud-tile-label">Wind speed</div>
-            <div className="hud-tile-val">{drone.windSpeedMS.toFixed(1)} m/s</div>
+            <div className="hud-tile-val">{live?'—':drone.windSpeedMS.toFixed(1)} m/s</div>
           </div>
         </div>
 
@@ -69,7 +75,7 @@ export default function TelemetryHudCard({
           </div>
           <div>
             <div className="hud-tile-label">Ground speed</div>
-            <div className="hud-tile-val">{Math.round(drone.groundSpeedMS)} m/s</div>
+            <div className="hud-tile-val">{live?display(hud?.groundspeedMS):Math.round(drone.groundSpeedMS)} m/s</div>
           </div>
         </div>
 
@@ -79,7 +85,7 @@ export default function TelemetryHudCard({
           </div>
           <div>
             <div className="hud-tile-label">Air speed</div>
-            <div className="hud-tile-val">{Math.round(drone.airSpeedMS)} m/s</div>
+            <div className="hud-tile-val">{live?display(hud?.airspeedMS):Math.round(drone.airSpeedMS)} m/s</div>
           </div>
         </div>
       </div>

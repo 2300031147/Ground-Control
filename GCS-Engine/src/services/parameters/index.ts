@@ -201,6 +201,7 @@ export class ParameterService implements ManagedService {
   }
 
   private checkWrite(key: VehicleKey) {
+    this.security.assertBenchIdle(key);
     const vehicle = this.vehicles.getSession(key);
     if (vehicle.connectionStatus !== 'connected' || vehicle.state.armed !== false ||
         Date.now() - vehicle.lastHeartbeatAtMs > 5000) {
@@ -258,7 +259,27 @@ export class ParameterService implements ManagedService {
     }
   }
 
-  async setParameter(
+  async scheduleEscCalibration(key: VehicleKey, mode: 1 | 2 | 3, auth: AuthorizationContext,
+    confirmations: { propellersRemoved: true; confirmNextBoot: true }) {
+    const vehicle = this.vehicles.getSession(key);
+    if (!this.security.getPolicy().allowBenchOutputs || !this.security.isVehicleTrusted(key) ||
+        confirmations.propellersRemoved !== true || confirmations.confirmNextBoot !== true) {
+      throw new GcsError('UNAUTHORIZED', 'ESC startup calibration requires dedicated bench approval');
+    }
+    if (vehicle.adapter.family !== 'ardupilot' || ![1,2,3].includes(mode)) {
+      throw new GcsError('UNSUPPORTED', 'Invalid ESC startup mode or firmware');
+    }
+    return this.writeParameter(key, 'ESC_CALIBRATION', mode, auth);
+  }
+
+  async setParameter(key: VehicleKey, name: string, value: number, auth: AuthorizationContext) {
+    if (name === 'ESC_CALIBRATION' && ![0,9].includes(value)) {
+      throw new GcsError('UNAUTHORIZED', 'ESC startup calibration requires dedicated bench approval');
+    }
+    return this.writeParameter(key, name, value, auth);
+  }
+
+  private async writeParameter(
     vehicleKey: VehicleKey,
     name: string,
     newValue: number,
@@ -300,6 +321,14 @@ export class ParameterService implements ManagedService {
       );
     }
 
+    // A PARAM_VALUE echo alone does not prove a subsequent read agrees.
+    const readback = await this.refreshParameter(vehicleKey, name).catch((cause: unknown) => {
+      throw new GcsError('PRECONDITION_FAILED', 'Write acknowledged but unverified for ' + name +
+        '. Refresh before retrying. ' + (cause instanceof Error ? cause.message : 'Read failed'));
+    });
+    if (readback.wireType !== wireType || readback.value !== decodedConfirmed) {
+      throw new GcsError('COMMAND_REJECTED', 'Independent readback failed for ' + name);
+    }
     const now = Date.now();
     this.repos.appendParameterHistory({
       vehicleKey,

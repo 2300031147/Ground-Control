@@ -1,3 +1,4 @@
+import { Recovery } from '../../src/api/recovery.js';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -72,7 +73,8 @@ class MockBootloaderSerial extends EventEmitter {
       reply([0x12, 0x10]);
     } else if (cmd === 0x29) {
       // GET_CRC
-      const crc = computeCrc32(this.programmed, this.flashSize);
+      const crc = zlib.crc32(Buffer.concat([this.programmed,
+        Buffer.alloc(this.flashSize - this.programmed.length, 255)]), 0xffffffff) ^ 0xffffffff;
       reply([...u32le(crc), 0x12, 0x10]);
     }
     return true;
@@ -101,6 +103,8 @@ describe('Additional Backend Features (Flash, XML Catalog, SRTM, Video FFmpeg, L
     const parsed = parseFirmwareImage(apjBytes);
     expect(parsed.format).toBe('apj');
     expect(parsed.boardId).toBe(50);
+    expect(parsed.crc32).toBe(0x339e49f3);
+    expect(computeCrc32(Buffer.from('123456789'))).toBe(0x2dfd2d88);
 
     const gcs = createGcsEngine(
       { dbPath: ':memory:', logLevel: 'silent' },
@@ -111,6 +115,7 @@ describe('Additional Backend Features (Flash, XML Catalog, SRTM, Video FFmpeg, L
 
     const phases: string[] = [];
     const res = await gcs.firmwareFlash.flashFirmware({
+      confirmErase: true,
       portPath: '/dev/ttyMockBoot',
       firmwareBytes: apjBytes,
       expectedBoardId: 50,
@@ -121,6 +126,16 @@ describe('Additional Backend Features (Flash, XML Catalog, SRTM, Video FFmpeg, L
     expect(res.boardId).toBe(50);
     expect(phases).toContain('verify');
     expect(phases).toContain('done');
+    const rec=new Recovery();
+    gcs.connections.listSerialDevices=async()=>[{path:'mock',serialNumber:'abc',vendorId:'test'}];
+    const payload={base64:Buffer.from(apjBytes).toString('base64'),port:'mock',boardId:50,confirmBench:true,
+      sha256:crypto.createHash('sha256').update(apjBytes).digest('hex')};
+    await expect(rec.handle(gcs,'POST inspect',{...payload,boardId:12})).rejects.toThrow(/board/i);
+    const inspection=await rec.handle(gcs,'POST inspect',payload) as any;
+    expect(inspection.crcVerified).toBe(false);
+    const apply={ticket:inspection.ticket,confirmErase:true,confirmBackup:true,auth:{actor:'tester',authorized:true}};
+    expect(await rec.handle(gcs,'POST execute',apply)).toMatchObject({crcVerified:true});
+    await expect(rec.handle(gcs,'POST execute',apply)).rejects.toThrow(/again/);
   });
 
   it('parses ArduPilot apm.pdef.xml and PX4 parameters.xml catalogs and enriches live params', async () => {
@@ -205,6 +220,8 @@ describe('Additional Backend Features (Flash, XML Catalog, SRTM, Video FFmpeg, L
     cleanups.push(() => gcs.engine.stop());
 
     const probe = await gcs.videoStreams.probeStream(sampleMp4);
+    const snapshot=await gcs.videoStreams.snapshot(sampleMp4);
+    expect(Buffer.from(snapshot.base64,"base64").subarray(0,2).toString("hex")).toBe("ffd8");
     expect(probe.width).toBe(320);
     expect(probe.height).toBe(240);
     expect(probe.codecName).toBe('h264');

@@ -38,6 +38,7 @@ export function parseParameterXmlCatalog(xmlText: string): ParameterMetadata[] {
         let rebootRequired = false;
         let readOnly = false;
         let step: number | undefined;
+        let bitmaskFlags: Record<number, string> | undefined;
 
         for (const f of asArray(p.field as Record<string, unknown> | Record<string, unknown>[] | undefined)) {
           const fname = String(f['@_name'] ?? '');
@@ -47,6 +48,11 @@ export function parseParameterXmlCatalog(xmlText: string): ParameterMetadata[] {
             if (parts.length >= 2) {
               min = Number(parts[0]);
               max = Number(parts[1]);
+            }
+          } else if (fname === 'Bitmask') {
+            for (const item of fval.split(/,(?=\s*\d+:)/)) {
+              const match = /^\s*(\d+):(.+)$/.exec(item);
+              if (match) (bitmaskFlags ??= {})[Number(match[1])] = match[2]!.trim();
             }
           } else if (fname === 'Units') {
             units = fval;
@@ -72,7 +78,6 @@ export function parseParameterXmlCatalog(xmlText: string): ParameterMetadata[] {
           }
         }
 
-        let bitmaskFlags: Record<number, string> | undefined;
         const bitmaskNode = p.bitmask as Record<string, unknown> | undefined;
         if (bitmaskNode) {
           const entries = asArray(bitmaskNode.bit as Record<string, unknown> | Record<string, unknown>[] | undefined);

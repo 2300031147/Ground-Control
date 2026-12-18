@@ -1,3 +1,14 @@
+import { Recovery } from './recovery.js';
+import { media } from './media.js';
+import { decodeGga } from '../services/rtk/receiver.js';
+import { photoSidecars } from '../services/analytics/geotag.js';
+import { profiles } from './profiles.js';
+import { previewPattern } from '../services/missions/patterns.js';
+import { convertPlan } from './plans.js';
+import { previewSetup } from './setup-preview.js';
+import { vehicleTools } from './vehicle-tools.js';
+import { setupOverview } from './setup.js';
+import { copterReference } from '../services/parameters/reference.js';
 import { appSettings, previewRadio, previewSettings, vehicleSettings } from './settings.js';
 import crypto from 'node:crypto';
 import http from 'node:http';
@@ -10,7 +21,7 @@ import {
   type LinkConfig,
   type VehicleKey,
 } from '../models/index.js';
-import type { CommandRequest, MissionPlan, MissionPlanType } from '../services/index.js';
+import type { CommandRequest, MissionPlan } from '../services/index.js';
 import type { GcsBackendApi } from './index.js';
 
 export interface LocalApiServerOptions {
@@ -75,6 +86,7 @@ function constantTimeEquals(a: string, b: string): boolean {
  * Defaults to 127.0.0.1 loopback only; rejects unauthenticated requests.
  */
 export class LocalApiServer {
+  private readonly recovery=new Recovery();
   private server: http.Server | null = null;
   private readonly wsClients = new Set<stream.Duplex>();
   private unsubBus: (() => void) | null = null;
@@ -177,6 +189,7 @@ export class LocalApiServer {
   }
 
   async stop(): Promise<void> {
+    this.gcs.inputs.stop();
     this.unsubBus?.();
     this.unsubBus = null;
     for (const sock of this.wsClients) sock.destroy();
@@ -189,14 +202,14 @@ export class LocalApiServer {
     }
   }
 
-  private async readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  private async readJsonBody(req: http.IncomingMessage, limit = this.maxBodyBytes): Promise<Record<string, unknown>> {
     const chunks: Buffer[] = [];
     let total = 0;
     for await (const chunk of req) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       total += buf.length;
-      if (total > this.maxBodyBytes) {
-        throw new GcsError('VALIDATION_ERROR', `Request body exceeds ${this.maxBodyBytes} bytes`);
+      if (total > limit) {
+        throw new GcsError('VALIDATION_ERROR', `Request body exceeds ${limit} bytes`);
       }
       chunks.push(buf);
     }
@@ -218,8 +231,9 @@ export class LocalApiServer {
 
   private sendJson(res: http.ServerResponse, status: number, body: unknown): void {
     this.applyCorsHeaders(res);
+    const payload = JSON.stringify(body, (_, value) => typeof value === 'bigint' ? value.toString() : value);
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify(body));
+    res.end(payload);
   }
 
   private async handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -244,6 +258,23 @@ export class LocalApiServer {
         const patch = method === 'POST' ? await this.readJsonBody(req) : undefined;
         this.sendJson(res, 200, appSettings(this.gcs, patch));
         return;
+      }
+
+      if (/^\/api\/(maps|video|recovery)(\/|$)/.test(p)) {
+        const body=method==='POST'?await this.readJsonBody(req,
+          p==='/api/recovery/inspect'||p==='/api/maps/import'?this.options.maxBodyBytes??12*1024*1024:this.maxBodyBytes):undefined;
+        const result=p.startsWith('/api/recovery/')?
+          await this.recovery.handle(this.gcs,method+' '+p.slice('/api/recovery/'.length),body):
+          await media(this.gcs,method+' '+p.slice(5),body);
+        if(result!==undefined){this.sendJson(res,200,result);return;}
+      }
+
+      if (p.startsWith('/api/profiles')) {
+        const result = await profiles(this.gcs, method, p, () => this.readJsonBody(req));
+        if (result !== undefined) {
+          this.sendJson(res, 200, result);
+          return;
+        }
       }
 
       // Engine & Discovery
@@ -302,6 +333,26 @@ export class LocalApiServer {
         return;
       }
 
+      if (method === 'POST' && p === '/api/gnss/parse') {
+        const body = z.strictObject({sentence:z.string().max(256)}).parse(await this.readJsonBody(req));
+        this.sendJson(res, 200, decodeGga(body.sentence));
+        return;
+      }
+      if (method === 'POST' && p === '/api/analysis/geotag') {
+        const body = await this.readJsonBody(req, this.options.maxBodyBytes ?? 12 * 1024 * 1024);
+        this.sendJson(res, 200, { photos: photoSidecars(body) });
+        return;
+      }
+      if (method === 'POST' && p === '/api/plans/pattern') {
+        this.sendJson(res, 200, previewPattern(await this.readJsonBody(req)));
+        return;
+      }
+      if (method === 'POST' && (p === '/api/plans/import' || p === '/api/plans/export')) {
+        const body = await this.readJsonBody(req, this.options.maxBodyBytes ?? 8 * 1024 * 1024);
+        this.sendJson(res, 200, convertPlan(this.gcs.missions, p.endsWith('/import') ? 'import' : 'export', body));
+        return;
+      }
+
       // Vehicles
       if (method === 'GET' && p === '/api/vehicles') {
         this.sendJson(res, 200, {
@@ -315,6 +366,11 @@ export class LocalApiServer {
       if (vSub) {
         const vKey = decodeURIComponent(vSub[1]!) as VehicleKey;
         const subPath = vSub[2]!;
+        const result = await vehicleTools(this.gcs, vKey, method, subPath, url.searchParams, () => this.readJsonBody(req));
+        if (result !== undefined) {
+          this.sendJson(res, 200, result);
+          return;
+        }
 
         if (method === 'POST' && subPath === 'select') {
           this.sendJson(res, 200, { vehicle: this.gcs.vehicles.setActiveVehicle(vKey) });
@@ -322,7 +378,7 @@ export class LocalApiServer {
         }
         if (method === 'POST' && subPath === 'trust') {
           const body = await this.readJsonBody(req);
-          const trusted = Boolean(body.trusted);
+          const trusted = z.boolean().parse(body.trusted);
           this.gcs.vehicles.trustVehicle(vKey, trusted);
           this.sendJson(res, 200, { vehicle: this.gcs.vehicles.getVehicle(vKey) });
           return;
@@ -356,6 +412,14 @@ export class LocalApiServer {
         }
 
         // Parameters
+        if (method === 'POST' && subPath === 'setup/preview') {
+          this.sendJson(res, 200, previewSetup(this.gcs, vKey, await this.readJsonBody(req)));
+          return;
+        }
+        if (method === 'GET' && subPath === 'setup') {
+          this.sendJson(res, 200, setupOverview(this.gcs, vKey));
+          return;
+        }
         if (method === 'POST' && subPath === 'settings/preview') {
           const { values } = z.strictObject({
             values: z.record(z.string().regex(/^[A-Za-z0-9_]{1,16}$/), z.union([z.number().finite(), z.literal('default')])),
@@ -421,8 +485,26 @@ export class LocalApiServer {
           this.sendJson(res, 200, await this.gcs.parameters.refreshParameter(vKey, name));
           return;
         }
+        if (method === 'POST' && subPath === 'parameters/reference') {
+          const { release } = z.strictObject({ release: z.string() }).parse(await this.readJsonBody(req));
+          const { identity } = this.gcs.vehicles.getVehicle(vKey);
+          if (identity.firmwareFamily !== 'ardupilot' || ![2,3,4,13,14,15,29,35].includes(identity.mavType)) {
+            throw new GcsError('UNSUPPORTED', 'The versioned reference is for ArduCopter');
+          }
+          const reference = await copterReference(release, this.gcs.parameters.listParameters(vKey));
+          this.sendJson(res, 200, { ...reference, connectedVersion: identity.firmwareVersion?.formatted ?? null });
+          return;
+        }
         if (method === 'POST' && subPath === 'parameters/catalog') {
-          const body = z.strictObject({ xml: z.string().min(1), auth: AuthSchema }).parse(await this.readJsonBody(req));
+          const body = z.strictObject({ xml: z.string().min(1), auth: AuthSchema }).parse(
+            await this.readJsonBody(req, this.options.maxBodyBytes ?? 12 * 1024 * 1024));
+          const tag = /git tag Copter-(\d+\.\d+\.\d+)/.exec(body.xml);
+          const { identity } = this.gcs.vehicles.getVehicle(vKey);
+          const version = identity.firmwareVersion;
+          if (tag && (!version || identity.firmwareFamily !== 'ardupilot' ||
+              tag[1] !== [version.major, version.minor, version.patch].join('.'))) {
+            throw new GcsError('VALIDATION_ERROR', 'Copter release mismatch. Use parameters/reference for display only');
+          }
           const loaded = this.gcs.parameters.loadParameterXmlCatalog(vKey, body.xml);
           this.sendJson(res, 200, { loaded });
           return;
@@ -504,10 +586,15 @@ export class LocalApiServer {
         if (method === 'POST' && subPath === 'calibration/start') {
           const body = z
             .object({
+              headingDeg: z.number().min(0).lt(360).optional(),
+              latitude: z.number().min(-90).max(90).optional(),
+              longitude: z.number().min(-180).max(180).optional(),
+              propellersRemoved: z.literal(true).optional(),
+              batteryDisconnected: z.literal(true).optional(),
               compassMask: z.number().int().min(0).max(255).optional(),
               reviewCompass: z.boolean().optional(),
               timeoutMs: z.number().int().min(1000).max(900000).optional(),
-              type: z.enum(['accelerometer', 'simple_accelerometer', 'gyroscope', 'compass', 'level_horizon', 'radio', 'barometer', 'airspeed']),
+              type: z.enum(['accelerometer', 'simple_accelerometer', 'fixed_yaw_compass', 'esc', 'gyroscope', 'compass', 'level_horizon', 'radio', 'barometer', 'airspeed']),
               auth: AuthSchema,
             })
             .parse(await this.readJsonBody(req));
@@ -518,7 +605,7 @@ export class LocalApiServer {
 
         // Missions
         if (method === 'GET' && subPath === 'missions') {
-          const mType = (url.searchParams.get('type') ?? 'mission') as MissionPlanType;
+          const mType = z.enum(['mission','fence','rally']).parse(url.searchParams.get('type') ?? 'mission');
           this.sendJson(res, 200, { plan: this.gcs.missions.getCachedMission(vKey, mType) });
           return;
         }
@@ -532,7 +619,7 @@ export class LocalApiServer {
         }
         if (method === 'POST' && subPath === 'missions/download') {
           const body = await this.readJsonBody(req);
-          const mType = (typeof body.type === 'string' ? body.type : 'mission') as MissionPlanType;
+          const mType = z.enum(['mission','fence','rally']).parse(body.type ?? 'mission');
           this.sendJson(res, 200, { plan: await this.gcs.missions.downloadMission(vKey, mType) });
           return;
         }
@@ -569,6 +656,30 @@ export class LocalApiServer {
         }
 
         // Flight Control (still gated by allowFlightControlCommands)
+        if (method === 'POST' && subPath === 'setup/motor-test') {
+          const body = z.strictObject({
+            auth: AuthSchema, motor: z.number(), percent: z.number(), durationMs: z.number(), propellersRemoved: z.literal(true),
+          }).parse(await this.readJsonBody(req));
+          if (this.gcs.calibration.listSessions(vKey).some(s => s.endedAtMs === null)) {
+            throw new GcsError('CONFLICT', 'Calibration in progress');
+          }
+          const { auth, ...request } = body;
+          const result = await this.gcs.flightControl.testMotor(vKey, request, auth);
+          this.sendJson(res, result.accepted ? 200 : 409, result);
+          return;
+        }
+        if (method === 'POST' && subPath === 'setup/esc-next-boot') {
+          const body = z.strictObject({
+            auth: AuthSchema, propellersRemoved: z.literal(true), confirmNextBoot: z.literal(true),
+            mode: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+          }).parse(await this.readJsonBody(req));
+          if (this.gcs.vehicles.getVehicle(vKey).identity.firmwareFamily !== 'ardupilot') {
+            throw new GcsError('UNSUPPORTED', 'ESC startup modes require ArduPilot');
+          }
+          const parameter = await this.gcs.parameters.scheduleEscCalibration(vKey, body.mode, body.auth, body);
+          this.sendJson(res, 200, { parameter, rebooted: false, calibrationVerified: false });
+          return;
+        }
         if (method === 'POST' && subPath === 'flight/arm') {
           const body = z.object({ arm: z.boolean(), force: z.boolean().optional(), auth: AuthSchema }).parse(await this.readJsonBody(req));
           this.sendJson(res, 200, await this.gcs.flightControl.armDisarm(vKey, body.arm, body.auth, body.force));

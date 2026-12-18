@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { X, Wifi, Plus, Trash2, RefreshCw, AlertTriangle } from 'lucide-react';
-import { getGcsConfig, saveGcsConfig } from '../api/gcsClient.js';
+import { gcsApi, getGcsConfig, saveGcsConfig } from '../api/gcsClient.js';
 
 export default function ConnectionDrawer({
   mode, // 'connection' | 'alerts'
@@ -21,6 +21,12 @@ export default function ConnectionDrawer({
   const [newLinkId, setNewLinkId] = useState('udp-sitl');
   const [newLinkType, setNewLinkType] = useState('udp');
   const [newPort, setNewPort] = useState('14550');
+
+  const [devices,setDevices] = useState([]);
+  const [path,setPath] = useState('');
+  React.useEffect(()=>{
+    if(newLinkType==='serial') gcsApi.serialDevices().then(r=>setDevices(r.devices)).catch(()=>setDevices([]));
+  },[newLinkType]);
 
   const handleSave = (e) => {
     e.preventDefault();
@@ -135,7 +141,7 @@ export default function ConnectionDrawer({
                     <div>
                       <div style={{ fontWeight: 600, fontSize: 11.5 }}>{link.linkId}</div>
                       <div style={{ fontSize: 10, color: '#9CA3AF' }}>
-                        {link.state} · RX {link.bytesRx ?? 0}B
+                        {link.state} · RX {link.bytesReceived ?? 0}B
                       </div>
                     </div>
                     <div style={{ display: 'flex', gap: 6 }}>
@@ -169,9 +175,9 @@ export default function ConnectionDrawer({
                   className="site-select"
                   style={{ padding: '4px 8px', fontSize: 11 }}
                   value={newLinkType}
-                  onChange={(e) => setNewLinkType(e.target.value)}
+                  onChange={(e) => {const t=e.target.value; setNewLinkType(t); setNewPort(t==='serial'?'57600':'14550'); setNewLinkId(t==='serial'?'radio':t+'-sitl');}}
                 >
-                  <option value="udp">UDP</option>
+                  <option value="serial">Serial</option><option value="udp">UDP</option>
                   <option value="tcp">TCP</option>
                 </select>
                 <div className="param-pill">
@@ -183,16 +189,17 @@ export default function ConnectionDrawer({
                   />
                 </div>
               </div>
-              <button
-                type="button"
-                className="btn-ghost"
+              {newLinkType==='serial' && <label>Serial device · baud rate above
+                <input className="param-input" value={path} list="device-list" placeholder="/dev/ttyUSB0" onChange={e=>setPath(e.target.value)}/>
+                <datalist id="device-list">{devices.map(d=><option key={d.path} value={d.path}/>)}</datalist>
+              </label>}
+              <button type="button" className="btn-ghost" disabled={newLinkType==='serial'&&!path}
                 onClick={() =>
                   onAddLink({
                     id: newLinkId,
                     type: newLinkType,
-                    localPort: Number(newPort),
-                    host: '127.0.0.1',
-                    port: Number(newPort),
+                    ...(newLinkType==='serial'?{path,baudRate:Number(newPort)}:
+                      newLinkType==='udp'?{mode:'server',localPort:Number(newPort)}:{mode:'client',host:'127.0.0.1',port:Number(newPort)}),
                     autoConnect: true,
                   })
                 }

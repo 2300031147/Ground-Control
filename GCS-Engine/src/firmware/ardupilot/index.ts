@@ -198,6 +198,9 @@ export class ArduPilotAdapter implements FirmwareAdapter {
 
   getCalibrationStrategy(type: CalibrationType): CalibrationStrategyInfo {
     switch (type) {
+      case 'esc':
+        return { type, supported: false, requiresControlledHardwareValidation: true, reason: 'Use ESC startup configuration if available' };
+      case 'fixed_yaw_compass':
       case 'simple_accelerometer':
       case 'accelerometer':
       case 'compass':

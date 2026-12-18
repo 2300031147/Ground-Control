@@ -52,6 +52,7 @@ export const LinkConfigSchema = z.discriminatedUnion('type', [
 export interface SecurityPolicy {
   requireExplicitTrustForStateChanges: boolean;
   allowFlightControlCommands: boolean;
+  allowBenchOutputs: boolean;
   maxInboundPacketBytes: number;
   maxParserBufferBytes: number;
   maxInboundFramesPerSecPerLink: number;
@@ -61,6 +62,7 @@ export interface SecurityPolicy {
 export const DEFAULT_SECURITY_POLICY: SecurityPolicy = {
   requireExplicitTrustForStateChanges: false,
   allowFlightControlCommands: false,
+  allowBenchOutputs: false,
   maxInboundPacketBytes: 280,
   maxParserBufferBytes: 65536,
   maxInboundFramesPerSecPerLink: 5000,
@@ -81,6 +83,16 @@ export interface SecurityEvent {
  */
 export class SecurityManager {
   private readonly policy: SecurityPolicy;
+  private readonly benchUntil = new Map<VehicleKey, number>();
+
+  setBenchBusyUntil(key: VehicleKey, until: number) {
+    this.benchUntil.set(key, until);
+  }
+
+  assertBenchIdle(key: VehicleKey) {
+    if ((this.benchUntil.get(key) ?? 0) > Date.now()) throw new GcsError('CONFLICT', 'A bench test is still active');
+  }
+
   private readonly trustedVehicles = new Set<VehicleKey>();
   private readonly linkSigningKeys = new Map<string, Uint8Array>();
   private readonly securityEvents: SecurityEvent[] = [];

@@ -17,3 +17,7 @@ export * from './rtk/index.js';
 export * from './rtk/srtm-provider.js';
 export * from './flight-control/index.js';
 export * from './firmware-flash/index.js';
+export * from './missions/plan-file.js';
+export * from './missions/patterns.js';
+export * from './analytics/geotag.js';
+export * from './rtk/receiver.js';

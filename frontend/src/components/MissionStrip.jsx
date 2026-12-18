@@ -14,7 +14,7 @@ export default function MissionStrip({
   route,
   routes,
   onSelectRoute,
-  drone,
+  drone, live, battery,
   missionState,
   onToggleArm,
   onToggleMissionPlay,
@@ -40,14 +40,14 @@ export default function MissionStrip({
           <GitCommitHorizontal size={16} style={{ flexShrink: 0, color: 'var(--text-secondary)' }} />
           <div style={{ minWidth: 0 }}>
             <div className="route-badge-title">{route.title}</div>
-            <div className="route-badge-sub">{route.subtitle}</div>
+            <div className="route-badge-sub">{live?'Planning preview':route.subtitle}</div>
           </div>
         </button>
 
         <div className="battery-summary-pill tabular">
-          <div>{voltageText}</div>
+          <div>{live ? (battery?.voltageV?.toFixed(2)??'—')+' V · '+(battery?.remainingPct??'—')+'%' : voltageText}</div>
           <div className="sub">
-            {drone.packUsedMah}/ {drone.packTotalMah}MAh
+            {live ? (battery?.consumedMah??'—')+' mAh used' : drone.packUsedMah+' / '+drone.packTotalMah+' mAh'}
           </div>
         </div>
       </div>

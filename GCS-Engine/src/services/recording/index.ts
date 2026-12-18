@@ -82,8 +82,11 @@ export class RecordingService implements ManagedService {
     fs.mkdirSync(this.recordingsDir, { recursive: true });
     const recordingId = crypto.randomUUID();
     const safeName = options.fileName ?? `flight-${Date.now()}-${recordingId.slice(0, 8)}.tlog`;
+    if (!/^[^/\\\x00-\x1f:]+\.tlog$/i.test(safeName)) {
+      throw new GcsError('VALIDATION_ERROR', 'Use a .tlog filename without directory components');
+    }
     const filePath = path.resolve(this.recordingsDir, safeName);
-    const fd = fs.openSync(filePath, 'w');
+    const fd = fs.openSync(filePath, 'wx', 0o600);
     const startedAtMs = Date.now();
 
     const metadata = {

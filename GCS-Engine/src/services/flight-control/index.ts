@@ -61,6 +61,7 @@ export class FlightControlService implements ManagedService {
       throw new GcsError('UNAUTHORIZED', `Flight control action '${action}' is disabled by safety policy (allowFlightControlCommands=false)`);
     }
     const session = this.vehicles.getSession(vehicleKey);
+    if (!action.startsWith('bench:') && action !== 'flight:disarm') this.security.assertBenchIdle(vehicleKey);
     if (session.connectionStatus !== 'connected') {
       throw new GcsError('PRECONDITION_FAILED', `Vehicle '${vehicleKey}' is not connected (${session.connectionStatus})`);
     }
@@ -116,6 +117,38 @@ export class FlightControlService implements ManagedService {
     });
 
     return outcome;
+  }
+
+  async testMotor(key: VehicleKey, request: {
+    motor: number; percent: number; durationMs: number; propellersRemoved: true;
+  }, auth: AuthorizationContext) {
+    const test = z.strictObject({
+      motor: z.number().int().min(1).max(12),
+      percent: z.number().positive().max(10),
+      durationMs: z.number().int().min(100).max(2000),
+      propellersRemoved: z.literal(true),
+    }).parse(request);
+    this.assertFlightControlAllowed(key, 'bench:motor', auth);
+    const session = this.vehicles.getSession(key);
+    if (!this.security.getPolicy().allowBenchOutputs || !this.security.isVehicleTrusted(key)) {
+      throw new GcsError('UNAUTHORIZED', 'Bench outputs require separate enablement and a trusted vehicle');
+    }
+    this.security.assertBenchIdle(key);
+    if (session.state.armed !== false || Date.now() - session.lastHeartbeatAtMs > 2000) {
+      throw new GcsError('PRECONDITION_FAILED', 'A fresh, disarmed, idle vehicle is required');
+    }
+    const family = session.adapter.family;
+    if (family !== 'ardupilot' && family !== 'px4') throw new GcsError('UNSUPPORTED', 'Unknown motor test protocol');
+    const seconds = test.durationMs / 1000;
+    const action = 'bench:motor:' + test.motor;
+    this.security.setBenchBusyUntil(key, Infinity);
+    try {
+      return family === 'ardupilot'
+        ? await this.runFlightCommand(key, action, 209, [test.motor, 0, test.percent, seconds, 1, 0], auth)
+        : await this.runFlightCommand(key, action, 310, [test.percent / 100, seconds, 0, 0, test.motor], auth);
+    } finally {
+      this.security.setBenchBusyUntil(key, Date.now() + test.durationMs);
+    }
   }
 
   async armDisarm(

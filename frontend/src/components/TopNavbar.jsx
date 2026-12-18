@@ -4,7 +4,6 @@ import {
   Briefcase,
   GitFork,
   Save,
-  Settings,
   HelpCircle,
   SlidersHorizontal,
   Wifi,
@@ -21,13 +20,12 @@ const NAV_ITEMS = [
   { id: 'mission', label: 'Mission Control', icon: Briefcase },
   { id: 'routes', label: 'Flight Routes & Waypoints', icon: GitFork },
   { id: 'recordings', label: 'Recordings & Logs', icon: Save },
-  { id: 'settings', label: 'Engine & Parameters', icon: Settings },
   { id: 'help', label: 'Diagnostics & Guide', icon: HelpCircle },
   { id: 'calibration', label: 'Calibration & Setup', icon: SlidersHorizontal },
 ];
 
 export default function TopNavbar({
-  activeTab,
+  activeTab, liveLabel,
   onSelectTab,
   backendStatus,
   onOpenConnectionDrawer,
@@ -91,7 +89,7 @@ export default function TopNavbar({
                 type="button"
                 className={`nav-tab-btn ${isActive ? 'active' : ''}`}
                 onClick={() => onSelectTab(item.id)}
-                title={item.label}
+                title={item.label} aria-label={item.label} aria-pressed={isActive}
               >
                 <Icon size={16} strokeWidth={2} />
               </button>
@@ -137,18 +135,7 @@ export default function TopNavbar({
         </button>
 
         <div className="weather-pill tabular">
-          <div className="weather-temp">
-            <CloudSun size={15} color="var(--text-secondary)" />
-            <span>{activeSite.tempC}°C</span>
-          </div>
-          <div className="weather-meta">
-            <span>
-              Precipitation <strong>{activeSite.precipPct}%</strong>
-            </span>
-            <span>
-              Humidity <strong>{activeSite.humidityPct}%</strong>
-            </span>
-          </div>
+          <span>{liveLabel}</span>
         </div>
 
         <div className="site-select-wrap">

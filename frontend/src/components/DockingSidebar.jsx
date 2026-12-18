@@ -66,7 +66,7 @@ export default function DockingSidebar({
         <>
           <div className="sidebar-section-title" style={{ display: 'flex', justifyContent: 'space-between' }}>
             <span>MAVLink Vehicles</span>
-            <span style={{ color: '#4ADE80', fontSize: 10 }}>{liveVehicles.length} LIVE</span>
+            <span style={{ color: '#4ADE80', fontSize: 10 }}>{liveVehicles.filter(v=>v.connectionStatus==='connected').length} LIVE</span>
           </div>
           {liveVehicles.map((v) => {
             const key = v.identity?.vehicleKey;
@@ -79,15 +79,15 @@ export default function DockingSidebar({
               >
                 <div className="station-header">
                   <div className="station-title-row">
-                    <Disc size={14} color={v.connected ? '#4ADE80' : '#F59E0B'} />
+                    <Disc size={14} color={v.connectionStatus === 'connected' ? '#4ADE80' : '#F59E0B'} />
                     <span>Sys {v.identity?.systemId}:{v.identity?.componentId}</span>
                   </div>
-                  <span className="status-chip">{v.firmware || 'MAVLink'}</span>
+                  <span className="status-chip">{v.identity.firmwareFamily || 'MAVLink'}</span>
                 </div>
                 <div className="station-meta-row">
                   <span style={{ fontSize: 10, color: '#9CA3AF' }}>{key}</span>
-                  <span style={{ fontSize: 10, color: v.connected ? '#4ADE80' : '#9CA3AF' }}>
-                    {v.connected ? 'LINKED' : 'OFFLINE'}
+                  <span style={{ fontSize: 10, color: v.connectionStatus === 'connected' ? '#4ADE80' : '#9CA3AF' }}>
+                    {v.connectionStatus === 'connected' ? 'LINKED' : 'OFFLINE'}
                   </span>
                 </div>
               </div>
@@ -96,7 +96,7 @@ export default function DockingSidebar({
         </>
       )}
 
-      <div className="sidebar-section-title">Docking Station</div>
+      <div className="sidebar-section-title">{activeVehicleKey ? 'Live controller selected' : 'Docking Station'}</div>
 
       {filteredStations.map((station) => {
         const isSelected = station.id === selectedStationId;
