@@ -1,3 +1,9 @@
+import {Landscape} from './components/Landscape.jsx';
+import Planner, { emptyPlan } from './components/Planner.jsx';
+import Analyze from './components/Analyze.jsx';
+import Station from './components/Station.jsx';
+import FlightPanel from './components/FlightPanel.jsx';
+import { station } from './components/Tools.jsx';
 import { controllers, current, useFlightData } from './api/useFlightData.js';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import TopNavbar from './components/TopNavbar.jsx';
@@ -22,11 +28,17 @@ import {
 export default function App() {
   const [theme, setTheme] = useState(() => localStorage.getItem('aerovhyn_theme') || 'dark');
   const [activeTab, setActiveTab] = useState(window.location.hash === '#parameters' ? 'calibration' : 'mission');
-  const [setupSection, setSetupSection] = useState(window.location.hash === '#parameters' ? 'parameters' : 'accelerometer');
+  const [setupSection, setSetupSection] = useState(
+    window.location.hash === '#parameters' ? 'parameters' : 'accelerometer',
+  );
   useEffect(() => {
     const showParams = activeTab === 'calibration' && setupSection === 'parameters';
     if (showParams || window.location.hash === '#parameters') {
-      window.history.replaceState(null, '', window.location.pathname + window.location.search + (showParams ? '#parameters' : ''));
+      window.history.replaceState(
+        null,
+        '',
+        window.location.pathname + window.location.search + (showParams ? '#parameters' : ''),
+      );
     }
   }, [activeTab, setupSection]);
   const [activeSiteId, setActiveSiteId] = useState('surat');
@@ -73,6 +85,50 @@ export default function App() {
     activeVehicle.heartbeatAgeMs < 4000;
   const liveTelemetry = useFlightData(activeVehicleKey, online);
   const [connectionVersion, reconnect] = useState(0);
+  const [prefs, setPrefs] = useState({});
+  const [pack, selectPack] = useState(() => localStorage.getItem('offlinePack') || '');
+  function setPack(value) {
+    localStorage.setItem('offlinePack', value);
+    selectPack(value);
+  }
+  const [trail, setTrail] = useState([]);
+  const [source, setSource] = useState('');
+  const [terrain, setTerrain] = useState({
+    tiles: new Map(),
+    enabled: false,
+    config: { homeM: NaN, toleranceM:0,transitM:50, clearanceM: 30, intervalM: 25, climbMS: 3, descentMS: 2 },
+  });
+  const [draft, setDraft] = useState(emptyPlan);
+  const id = online ? activeVehicleKey : null;
+  function updatePrefs(values, section) {
+    setPrefs(values);
+    if (values.plan && (!section || section === 'plan'))
+      setTerrain((old) => ({
+        ...old,
+        enabled: section === 'plan' ? values.plan.terrainFollowing : old.enabled || values.plan.terrainFollowing,
+        speed: values.plan.speedMps,
+      }));
+    const chosen = values.general?.theme;
+    if (chosen && (!section || section === 'general'))
+      setTheme(
+        chosen === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : chosen,
+      );
+    if (values.maps && (!section || section === 'maps')) {
+      setMapStyle(values.maps.style);
+      setPack(values.maps.offline ? values.maps.provider : '');
+    }
+  }
+  useEffect(() => {
+    let ignore = false;
+    station('settings')
+      .then((r) => {
+        if (!ignore) updatePrefs(r.values);
+      })
+      .catch(() => {});
+    return () => {
+      ignore = true;
+    };
+  }, [connectionVersion]);
 
   const [alerts, setAlerts] = useState([]);
   const [toast, setToast] = useState(null);
@@ -289,6 +345,18 @@ export default function App() {
     : selectedStation.drone.headingDeg;
   const fix = gps?.fixType >= 3 && pos && (pos.latDeg !== 0 || pos.lonDeg !== 0);
 
+  useEffect(() => {
+    const seconds = prefs.fly?.trailSeconds;
+    if (!seconds || !fix) {
+      setTrail([]);
+      return;
+    }
+    const time = liveTelemetry.capturedAtMs;
+    setTrail((old) => [
+      ...old.filter((p) => p.id === id && p.time > time - seconds * 1000).slice(-4999),
+      { id, time, coords: [pos.latDeg, pos.lonDeg] },
+    ]);
+  }, [id, liveTelemetry, prefs.fly?.trailSeconds]);
   const warnings = [
     ...new Map(
       (liveTelemetry?.recentStatusTexts || [])
@@ -296,6 +364,12 @@ export default function App() {
         .map((w) => [w.text, w]),
     ).values(),
   ];
+  const latestWarning = warnings.at(-1)?.text;
+  useEffect(() => {
+    if (!prefs.general?.audio || !latestWarning || !id || !window.speechSynthesis) return;
+    const speech = new SpeechSynthesisUtterance(latestWarning);
+    window.speechSynthesis.speak(speech);
+  }, [latestWarning, id, prefs.general?.audio]);
   const messages = [
     ...warnings.map((w) => ({
       title: activeVehicleKey,
@@ -376,22 +450,85 @@ export default function App() {
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
       />
 
-      {activeTab === 'mission' ? (
+      {activeTab === 'routes' ? (
+        <Planner
+          controllerHome={current(liveTelemetry?.homePosition)}
+          site={activeSite}
+          location={fix ? pos : null}
+          controller={online ? activeVehicle : null}
+          preferences={prefs}
+          pack={pack}
+          terrain={terrain}
+          setTerrain={setTerrain}
+          draft={draft}
+          setDraft={setDraft}
+        />
+      ) : activeTab === 'station' ? (
+        <Station
+          key={id}
+          id={id}
+          prefs={prefs}
+          setPrefs={updatePrefs}
+          pack={pack}
+          change={setPack}
+          source={source}
+          setSource={setSource}
+          links={() => setDrawerMode('connection')}
+        />
+      ) : activeTab === 'recordings' ? (
+        <Analyze
+          key={id}
+          id={id}
+          records={recordings}
+          start={async () => {
+            try {
+              await gcsApi.startRecording({ vehicleKey: activeVehicleKey || undefined });
+              const res = await gcsApi.recordings();
+              setRecordings(res.recordings || []);
+              showToast('Telemetry recording started');
+            } catch (err) {
+              showToast(err.message);
+            }
+          }}
+          stop={async () => {
+            try {
+              await gcsApi.stopRecording();
+              const res = await gcsApi.recordings();
+              setRecordings(res.recordings || []);
+              showToast('Recording stopped');
+            } catch (err) {
+              showToast(err.message);
+            }
+          }}
+        />
+      ) : activeTab === 'mission' ? (
         <div className="main-workspace">
           <div className="left-control-column">
             <div className="left-route-wrap">
-              <MissionStrip
-                live={!!activeVehicleKey}
-                battery={current(liveTelemetry?.batteries?.[0])}
-                route={activeRoute}
-                routes={routes}
-                onSelectRoute={setActiveRouteId}
-                drone={selectedStation.drone}
-                missionState={missionState}
-                onToggleArm={handleToggleArm}
-                onToggleMissionPlay={handleToggleMissionPlay}
-                onTriggerRtl={handleTriggerRtl}
-              />
+              {activeVehicleKey ? (
+                <FlightPanel
+                  key={activeVehicleKey}
+                  controller={activeVehicle}
+                  snap={liveTelemetry}
+                  online={online}
+                  warnings={warnings}
+                  prefs={prefs}
+                  fix={fix}
+                />
+              ) : (
+                <MissionStrip
+                  live={!!activeVehicleKey}
+                  battery={current(liveTelemetry?.batteries?.[0])}
+                  route={activeRoute}
+                  routes={routes}
+                  onSelectRoute={setActiveRouteId}
+                  drone={selectedStation.drone}
+                  missionState={missionState}
+                  onToggleArm={handleToggleArm}
+                  onToggleMissionPlay={handleToggleMissionPlay}
+                  onTriggerRtl={handleTriggerRtl}
+                />
+              )}
             </div>
 
             <DockingSidebar
@@ -416,7 +553,16 @@ export default function App() {
           </div>
 
           <main className="map-viewport" aria-label="Aerial Mission Map">
+            <details className="tools terrain-overlay"><summary>3D view</summary>
+              <Landscape tiles={terrain.tiles} items={draft.mission.items} homeM={terrain.config.homeM} vehicle={fix?pos:null}/>
+            </details>
             <MapCanvas
+              legs={[trail.filter((p) => p.id === id).map((p) => p.coords)]}
+              pack={pack}
+              traffic={Object.values(liveTelemetry?.adsbTraffic ?? {})
+                .map(current)
+                .filter(Boolean)}
+              points={activeVehicleKey && showSurveyOverlay ? draft.mission.items : []}
               centerLat={fix ? pos.latDeg : activeSite.lat}
               centerLon={fix ? pos.lonDeg : activeSite.lon}
               zoom={zoom}
@@ -431,25 +577,29 @@ export default function App() {
               onPanChange={setPanOffset}
             />
 
-            <TelemetryHudCard
-              live={Boolean(activeVehicleKey)}
-              snapshot={liveTelemetry}
-              drone={selectedStation.drone}
-              videoStream={videoStream}
-              missionRunning={missionState.running && !missionState.paused}
-              onCapturePhoto={async () => {
-                if (backendStatus === 'connected' && activeVehicleKey) {
-                  try {
-                    await gcsApi.captureImage(activeVehicleKey);
-                    showToast('Camera capture triggered via GCS-Engine');
-                  } catch (err) {
-                    showToast(`Capture failed: ${err.message}`);
+            {(!activeVehicleKey || prefs.fly?.showTelemetry !== false) && (
+              <TelemetryHudCard
+                source={source}
+                imperial={prefs.general?.units === 'imperial'}
+                live={Boolean(activeVehicleKey)}
+                snapshot={liveTelemetry}
+                drone={selectedStation.drone}
+                videoStream={videoStream}
+                missionRunning={missionState.running && !missionState.paused}
+                onCapturePhoto={async () => {
+                  if (backendStatus === 'connected' && activeVehicleKey) {
+                    try {
+                      await gcsApi.captureImage(activeVehicleKey);
+                      showToast('Camera capture triggered via GCS-Engine');
+                    } catch (err) {
+                      showToast(`Capture failed: ${err.message}`);
+                    }
+                  } else {
+                    showToast(`Captured frame (${selectedStation.drone.frameLine})`);
                   }
-                } else {
-                  showToast(`Captured frame (${selectedStation.drone.frameLine})`);
-                }
-              }}
-            />
+                }}
+              />
+            )}
 
             <MapControls
               zoom={zoom}
@@ -460,12 +610,12 @@ export default function App() {
                 setZoom(17);
               }}
               onToggleMapStyle={() => setMapStyle((s) => (s === 'satellite' ? 'dark' : 'satellite'))}
-              showSurveyOverlay={!activeVehicleKey && showSurveyOverlay}
-              onToggleSurveyOverlay={() =>
-                activeVehicleKey
-                  ? showToast('Survey preview is available in demo mode')
-                  : setShowSurveyOverlay((v) => !v)
-              }
+              showSurveyOverlay={showSurveyOverlay}
+              onToggleSurveyOverlay={() => {
+                if (activeVehicleKey && !showSurveyOverlay)
+                  showToast(draft.mission.items.length ? 'Showing local draft mission' : 'No draft waypoints');
+                setShowSurveyOverlay((v) => !v);
+              }}
               headingDeg={heading}
             />
 
@@ -494,7 +644,9 @@ export default function App() {
                     id: activeVehicleKey,
                     name: activeVehicleKey,
                     status: liveTelemetry?.flight.modeName ?? 'Offline',
-                    batteryPct: current(liveTelemetry?.batteries?.[0])?.remainingPct ?? '—',
+                    batteryPct: warnings.some((w) => /battery/i.test(w.text))
+                      ? '—'
+                      : (current(liveTelemetry?.batteries?.[0])?.remainingPct ?? '—'),
                     drone: {
                       name: activeVehicle?.identity.firmwareFamily,
                       speedMS: hud?.groundspeedMS?.toFixed(1) ?? '—',
@@ -504,33 +656,8 @@ export default function App() {
                 ]
               : stations
           }
-          route={activeRoute}
-          backendStatus={backendStatus}
-          activeVehicleKey={activeVehicleKey}
-          recordings={recordings}
           diagnostics={diagnostics}
           onOpenMissionTab={() => setActiveTab('mission')}
-          onStartRecording={async () => {
-            try {
-              await gcsApi.startRecording({ vehicleKey: activeVehicleKey || undefined });
-              const res = await gcsApi.recordings();
-              setRecordings(res.recordings || []);
-              showToast('Telemetry recording started');
-            } catch (err) {
-              showToast(err.message);
-            }
-          }}
-          onStopRecording={async () => {
-            try {
-              await gcsApi.stopRecording();
-              const res = await gcsApi.recordings();
-              setRecordings(res.recordings || []);
-              showToast('Recording stopped');
-            } catch (err) {
-              showToast(err.message);
-            }
-          }}
-          onUploadMission={(wps) => showToast('Preview contains ' + wps.length + ' waypoints')}
         />
       )}
 

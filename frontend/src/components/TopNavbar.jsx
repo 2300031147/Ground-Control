@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Home,
+  Settings,
   Briefcase,
   GitFork,
   Save,
@@ -22,6 +23,7 @@ const NAV_ITEMS = [
   { id: 'recordings', label: 'Recordings & Logs', icon: Save },
   { id: 'help', label: 'Diagnostics & Guide', icon: HelpCircle },
   { id: 'calibration', label: 'Calibration & Setup', icon: SlidersHorizontal },
+  { id: 'station', label: 'Application Settings', icon: Settings },
 ];
 
 export default function TopNavbar({

@@ -26,6 +26,7 @@ export async function vehicleTools(g: GcsBackendApi, k: VehicleKey, method: stri
   query: URLSearchParams, readBody: () => Promise<unknown>): Promise<unknown> {
   const v = g.vehicles;
   switch (method + ' ' + route) {
+    case 'POST console/status': return g.inputs.px4Status(k,await readBody());
     case 'POST calibration/readback': return evidence(g,k,await readBody());
     case 'GET joystick': return {devices:devices(),...g.inputs.stickStatus(k)};
     case 'POST joystick/start': return g.inputs.startStick(k,await readBody());

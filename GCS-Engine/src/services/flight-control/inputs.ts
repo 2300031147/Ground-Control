@@ -63,6 +63,31 @@ export class LiveInputs {
       reject('Fresh trusted heartbeat required');
     return s;
   }
+  private consoles=new Set<string>();
+  async px4Status(k:VehicleKey,body:unknown){
+    const b=z.strictObject({auth,command:z.enum(['ver all','commander status','sensors status','mavlink status','ekf2 status','battery_status status','uptime'])}).parse(body);
+    const s=this.check(k,b.auth,'console:diagnostics');
+    this.security.assertBenchIdle(k);
+    if(s.identity.firmwareFamily!=='px4'||s.state.armed!==false||this.consoles.has(s.identity.linkId))throw new GcsError('PRECONDITION_FAILED','Select an idle disarmed PX4 vehicle');
+    const link=s.identity.linkId;
+    this.consoles.add(link);
+    let output='';
+    const off=this.router.onPacket(({linkId,packet:p})=>{
+      if(linkId!==link||p.sysId!==s.identity.systemId||p.compId!==s.identity.componentId||p.msgName!=='SERIAL_CONTROL'||Number(p.fields.device)!==10||!(Number(p.fields.flags)&1)||output.length>=16384)return;
+      output+=Buffer.from(p.fields.data as number[]).subarray(0,Math.min(70,Number(p.fields.count))).toString('utf8');
+    });
+    const send=(data:string,flags:number)=>this.router.sendMessage(link,'SERIAL_CONTROL',{device:10,flags,timeout:0,baudrate:0,count:data.length,data:[...Buffer.from(data.padEnd(70,'\0'))],target_system:s.identity.systemId,target_component:s.identity.componentId});
+    try{
+      await send(b.command+'\n',6);
+      for(let i=0;i<12&&!output.includes('nsh>');i++){
+        await new Promise(resolve=>setTimeout(resolve,120));
+        if(s.state.armed!==false||Date.now()-s.lastHeartbeatAtMs>3000)break;
+        await send('',6);
+      }
+      if(!output)throw new GcsError('TIMEOUT','No PX4 console response');
+      return {output};
+    }finally{off();this.consoles.delete(link);await send('',0).catch(()=>{});}
+  }
   private stick?: { key: VehicleKey; reader: LinuxStick };
   stickStatus(k: VehicleKey) {
     return this.stick?.key === k ? this.stick.reader.status : { state: 'stopped' };

@@ -11,13 +11,14 @@ export default function SpeedAltitudeChart({ series, live }) {
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
 
+  const minAlt=live?Math.min(0,...series.map(p=>Math.floor(p.alt/3)*3)):0;
   const maxAlt = live?Math.max(3,...series.map(p=>Math.ceil(p.alt/3)*3)):12; // 12K scale
   const maxSpeed = live?Math.max(3,...series.map(p=>Math.ceil(p.speed/3)*3)):900; // 900 kts scale
 
   const xAt = (idx) =>
     padLeft + (idx / Math.max(1, series.length - 1)) * plotW;
   const yAlt = (val) =>
-    padTop + plotH - (Math.min(maxAlt, Math.max(0, val)) / maxAlt) * plotH;
+    padTop + plotH - ((Math.min(maxAlt, Math.max(minAlt, val))-minAlt) / (maxAlt-minAlt)) * plotH;
   const ySpeed = (val) =>
     padTop + plotH - (Math.min(maxSpeed, Math.max(0, val)) / maxSpeed) * plotH;
 
@@ -31,7 +32,7 @@ export default function SpeedAltitudeChart({ series, live }) {
     .join(' ');
   const speedArea = `${speedPath} L ${xAt(series.length - 1).toFixed(1)} ${(padTop + plotH).toFixed(1)} L ${xAt(0).toFixed(1)} ${(padTop + plotH).toFixed(1)} Z`;
 
-  const yLabelsLeft = live?[0,1,2,3].map(i=>i*maxAlt/3+'m'):['0', '4K', '8K', '12K'];
+  const yLabelsLeft = live?[0,1,2,3].map(i=>(minAlt+i*(maxAlt-minAlt)/3)+'m'):['0', '4K', '8K', '12K'];
   const yLabelsRight = live?[0,1,2,3].map(i=>i*maxSpeed/3+' m/s'):['0 kts', '300 kts', '600 kts', '900 kts'];
   const xTicks = live?[0,.5,1].map(f=>new Date(series[Math.round(f*(series.length-1))].time).toTimeString().slice(0,8)):['18:00', '18:30', '19:00', '19:30', '20:00', 'Now'];
 

@@ -7,7 +7,7 @@ const pack = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
 const tile = z
   .strictObject({ pack, z: coord.max(24), x: coord, y: coord })
   .refine((t) => t.x < 2 ** t.z && t.y < 2 ** t.z, 'Invalid XYZ coordinates');
-const source = z.strictObject({
+export const source = z.strictObject({
   uri: z
     .string()
     .max(512)
@@ -56,7 +56,7 @@ export async function media(g: GcsBackendApi, route: string, body: unknown) {
         .array(tile.safeExtend({ base64: z.base64().max(1400000) }))
         .min(1)
         .max(512)
-        .parse(body);
+        .parse(Array.isArray(body)?body:z.object({tiles:z.array(z.unknown())}).parse(body).tiles);
       const insert = db.prepare('INSERT OR REPLACE INTO offline_tiles VALUES(?,?,?,?,?,?)');
       db.exec('BEGIN IMMEDIATE');
       try {

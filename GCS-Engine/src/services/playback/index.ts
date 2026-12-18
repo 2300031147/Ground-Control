@@ -161,6 +161,12 @@ export class PlaybackService implements ManagedService {
     this.isolatedSession = null;
   }
 
+  position(){
+    const entry=this.entries[this.cursor-1];
+    if(!entry||!this.isolatedSession)return null;
+    const p=this.isolatedSession.state.snapshot(entry.timestampMs).flight.globalPosition;
+    return p?.validity==='valid'&&p.freshness==='current'?p.value:null;
+  }
   getStatus(): PlaybackStatus {
     const durationMs = this.entries.length > 0 ? this.entries[this.entries.length - 1]!.offsetMs : 0;
     const currentOffsetMs =

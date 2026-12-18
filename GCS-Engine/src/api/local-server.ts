@@ -1,5 +1,6 @@
 import { Recovery } from './recovery.js';
-import { media } from './media.js';
+import { stableImage, terrainTile } from './downloads.js';
+import { media, source } from './media.js';
 import { decodeGga } from '../services/rtk/receiver.js';
 import { photoSidecars } from '../services/analytics/geotag.js';
 import { profiles } from './profiles.js';
@@ -254,6 +255,19 @@ export class LocalApiServer {
       const url = new URL(req.url ?? '/', `http://${this.host}`);
       const p = url.pathname;
 
+      if(method==='POST'&&(p==='/api/elevation'||p==='/api/firmware/stable')){
+        const body=await this.readJsonBody(req);
+        this.sendJson(res,200,await (p==='/api/elevation'?terrainTile(body):stableImage(body)));return;
+      }
+      if(method==='POST'&&p==='/api/video/preview'){
+        const {uri}=source.parse(await this.readJsonBody(req));
+        const proc=this.gcs.videoStreams.preview(uri);
+        this.applyCorsHeaders(res);
+        res.writeHead(200,{'Content-Type':'application/octet-stream','Cache-Control':'no-store'});
+        res.on('close',()=>proc.kill('SIGKILL'));
+        proc.once('error',()=>res.destroy());
+        proc.stdout.pipe(res);return;
+      }
       if (p === '/api/settings' && (method === 'GET' || method === 'POST')) {
         const patch = method === 'POST' ? await this.readJsonBody(req) : undefined;
         this.sendJson(res, 200, appSettings(this.gcs, patch));
@@ -763,7 +777,7 @@ export class LocalApiServer {
         return;
       }
       if (method === 'GET' && p === '/api/playback/status') {
-        this.sendJson(res, 200, this.gcs.playback.getStatus());
+        this.sendJson(res, 200, {...this.gcs.playback.getStatus(),position:this.gcs.playback.position()});
         return;
       }
       if (method === 'POST' && p === '/api/playback/open') {

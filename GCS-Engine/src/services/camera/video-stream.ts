@@ -118,6 +118,14 @@ export class VideoStreamService implements ManagedService {
     });
   }
 
+  private previews=0;
+  preview(uri:string){
+    if(this.previews>=2)throw new GcsError('CONFLICT','Close an existing preview first');
+    const proc=spawn('ffmpeg',['-nostdin','-loglevel','error',...this.protocolArgs(uri),'-i',uri,'-an','-vf','fps=10,scale=min(960\\,iw):-2','-c:v','mjpeg','-q:v','5','-f','image2pipe','pipe:1'],{stdio:['ignore','pipe','ignore']});
+    this.previews++;
+    proc.once('close',()=>{this.previews--});
+    return proc;
+  }
   private protocolArgs(uri:string){
     return /^(udp|rtsp):/.test(uri)?['-protocol_whitelist','udp,rtp,tcp,rtsp']:[];
   }

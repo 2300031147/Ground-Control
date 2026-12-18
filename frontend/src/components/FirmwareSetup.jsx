@@ -1,0 +1,157 @@
+import React, { useState } from 'react';
+import { workflows, checkChanges } from '../planning/firmware.js';
+import { Fields, Section } from './Tools.jsx';
+
+export function FirmwareSetup({ data, busy, review }) {
+  const family = data.vehicle.identity.firmwareFamily;
+  const groups = workflows(family, data.parameters);
+  const [selected, select] = useState(''),
+    [edits, set] = useState({});
+  const title = groups[selected] ? selected : Object.keys(groups)[0];
+  if (!title) return <p>No matching firmware groups in this snapshot.</p>;
+  const changes = Object.fromEntries(
+    Object.entries(edits).filter(([name, x]) => x !== data.parameters[name]?.value),
+  );
+  return (
+    <div className="tools" style={{ flexShrink: 0 }}>
+      <Section title={family === 'px4' ? 'PX4 configuration' : 'ArduPilot configuration'}>
+        <select
+          aria-label="Firmware workflow"
+          value={title}
+          onChange={(e) => {
+            if (Object.keys(changes).length && !confirm('Discard edits to this group?')) return;
+            select(e.target.value);
+            set({});
+          }}
+        >
+          {Object.keys(groups).map((t) => (
+            <option key={t}>{t}</option>
+          ))}
+        </select>
+        <p>
+          Only reported fields are shown. Verify numeric codes and units against your firmware version. Serial and
+          mode changes can interrupt control. Review is available before writing.
+        </p>
+        <div className="tool-grid" style={{ maxHeight: 230, overflow: 'auto' }}>
+          {groups[title].map((name) => {
+            const { metadata: m, value } = data.parameters[name],
+              v = edits[name] ?? value;
+            const update = (x) => set({ ...edits, [name]: x });
+            return (
+              <label key={name} title={m?.description}>
+                {name} {m?.units}
+                {m?.enumValues && Object.keys(m.enumValues).length ? (
+                  <select disabled={busy || m.readOnly} value={v} onChange={(e) => update(Number(e.target.value))}>
+                    {!Object.hasOwn(m.enumValues, value) && <option value={value}>{value}</option>}
+                    {Object.entries(m.enumValues).map(([code, text]) => (
+                      <option key={code} value={code}>
+                        {code} · {text}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="number"
+                    disabled={busy || m?.readOnly}
+                    step="any"
+                    value={Number.isFinite(v) ? v : ''}
+                    onChange={(e) => update(e.target.valueAsNumber)}
+                  />
+                )}
+              </label>
+            );
+          })}
+        </div>
+        <div className="tool-row">
+          <button
+            disabled={busy || !Object.keys(changes).length}
+            onClick={() =>
+              review(() => {
+                checkChanges(data.parameters, changes);
+                return changes;
+              })
+            }
+          >
+            Review group changes
+          </button>
+          <button disabled={busy} onClick={() => set({})}>
+            Reset edits
+          </button>
+        </div>
+      </Section>
+    </div>
+  );
+}
+
+export function CalibrationChoices({ setup, disabled, start }) {
+  const [yaw, set] = useState({ headingDeg: NaN, latitude: NaN, longitude: NaN });
+  const [props, removed] = useState(false),
+    [battery, disconnected] = useState(false);
+  const px4 = setup?.vehicle.identity.firmwareFamily === 'px4';
+  return (
+    <div className="tools">
+      <Section title="Firmware calibration">
+        <p>
+          Choose a supported procedure. Follow live firmware prompts and check the final result. Disconnect
+          propulsion before bench calibration.
+        </p>
+        {setup?.calibrations.map(({ type, supported, reason }) => {
+          const fixed = type === 'fixed_yaw_compass',
+            esc = type === 'esc';
+          const invalid =
+            fixed &&
+            !(
+              yaw.headingDeg >= 0 &&
+              yaw.headingDeg < 360 &&
+              Math.abs(yaw.latitude) <= 90 &&
+              Math.abs(yaw.longitude) <= 180
+            );
+          return (
+            <div key={type}>
+              {supported && fixed && (
+                <Fields
+                  values={yaw}
+                  change={set}
+                  titles={{
+                    headingDeg: 'Known heading (°)',
+                    latitude: 'Latitude (°)',
+                    longitude: 'Longitude (°)',
+                  }}
+                />
+              )}
+              {supported && esc && px4 && (
+                <>
+                  <label>
+                    <span>
+                      <input type="checkbox" checked={props} onChange={(e) => removed(e.target.checked)} />{' '}
+                      Propellers removed
+                    </span>
+                  </label>
+                  <label>
+                    <span>
+                      <input type="checkbox" checked={battery} onChange={(e) => disconnected(e.target.checked)} />{' '}
+                      Flight battery disconnected
+                    </span>
+                  </label>
+                </>
+              )}
+              <button
+                disabled={disabled || !supported || invalid || (esc && (!px4 || !props || !battery))}
+                onClick={() => {
+                  if (esc) {
+                    removed(false);
+                    disconnected(false);
+                  }
+                  start(type, fixed ? yaw : esc ? { propellersRemoved: true, batteryDisconnected: true } : {});
+                }}
+              >
+                {type.replaceAll('_', ' ')}
+              </button>{' '}
+              {!supported && <small>{reason || 'Unavailable'}</small>}
+            </div>
+          );
+        })}
+      </Section>
+    </div>
+  );
+}

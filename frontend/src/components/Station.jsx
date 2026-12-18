@@ -1,0 +1,396 @@
+import React, { useState } from 'react';
+import {
+  ToolPage,
+  Section,
+  Fields,
+  station,
+  vehicle,
+  endpoint,
+  useRead,
+  useTask,
+  auth,
+  download,
+} from './Tools.jsx';
+const tabs = {
+  general: 'General',
+  fly: 'Flight display',
+  plan: 'Planning',
+  links: 'Communication links',
+  telemetry: 'Telemetry & logging',
+  maps: 'Offline maps',
+  video: 'Video',
+  joystick: 'Joystick',
+  gnss: 'GNSS receiver',
+  rtk: 'RTK & NTRIP',
+  remoteId: 'Remote ID',
+  adsb: 'ADS-B',
+  px4Logs: 'PX4 log preferences',
+};
+const defaults = {
+  general: { theme: 'dark', language: 'en', units: 'metric', audio: false },
+  fly: { showCompass: true, showTelemetry: true, trailSeconds: 0 },
+  plan: { altitudeM: 50, speedMps: 5, terrainFollowing: false },
+  links: { serialPath: '/dev/ttyUSB0', baudRate: 57600, udpPort: 14550, tcpHost: '127.0.0.1', tcpPort: 5760 },
+  telemetry: { record: false, displayHz: 3, showLinkStats: true },
+  maps: { provider: 'satellite', style: 'satellite', offline: false },
+  video: { source: 'disabled', port: 5600, lowLatency: true, format: 'mkv' },
+  joystick: { device: '/dev/input/js0', deadband: 0.05 },
+  gnss: { serialPath: '/dev/ttyUSB1', baudRate: 115200 },
+  rtk: { host: '', port: 2101, mountpoint: '', surveySeconds: 60, accuracyM: 2 },
+  remoteId: { region: '', operatorLocationSource: 'gnss' },
+  adsb: { host: '', port: 30003 },
+  px4Logs: { autoDownload: false, retainLocal: true },
+};
+const options = {
+  theme: ['dark', 'light', 'system'],
+  units: ['metric', 'imperial'],
+  style: ['satellite', 'dark'],
+  source: ['disabled', 'udp', 'rtsp'],
+  format: ['mkv', 'mov', 'mp4'],
+  operatorLocationSource: ['gnss', 'fixed'],
+};
+function Preferences({ tab, prefs, setPrefs }) {
+  const [values, set] = useState(prefs[tab] ?? defaults[tab]);
+  const { run, busy, feedback } = useTask();
+  return (
+    <Section title={prefs[tab] ? 'Saved preferences' : 'Suggested preferences'}>
+      <Fields values={values} change={set} options={options} />
+      {tab === 'maps' && (
+        <p>
+          For offline startup, enter the imported tile pack name as the provider and enable offline. Missing tiles
+          stay blank.
+        </p>
+      )}
+      <p>
+        Saving updates the station profile. It does not open links, start recording, broadcast identity or send
+        flight commands. Language, automatic logging, receiver setup and external ADS-B are stored preferences
+        only.
+      </p>
+      <div>
+        <button
+          disabled={busy}
+          className="primary"
+          onClick={() =>
+            run(async () => {
+              const result = await station('settings', { [tab]: values });
+              setPrefs(result.values, tab);
+              return 'Preferences saved';
+            })
+          }
+        >
+          Save preferences
+        </button>
+      </div>
+      {feedback}
+    </Section>
+  );
+}
+function Maps({ pack, change }) {
+  const { data, error } = useRead('maps', 2500),
+    { run, feedback } = useTask();
+  return (
+    <Section title="XYZ tile library">
+      <p>
+        Import licensed PNG, JPEG or WebP tiles in a JSON array. Each entry requires pack, z, x, y and base64. Up
+        to 512 tiles per batch. Imported coordinates replace matching tiles.
+      </p>
+      <input
+        type="file"
+        accept=".json"
+        onChange={(e) => {
+          const f = e.target.files[0];
+          if (f)
+            run(async () => {
+              const entries = JSON.parse(await f.text());
+              if (confirm('Import ' + entries.length + ' tiles and replace matching entries?'))
+                return station('maps/import', entries);
+            });
+        }}
+      />
+      <button aria-pressed={!pack} onClick={() => change('')}>
+        Use online map
+      </button>
+      {data?.map((p) => (
+        <div key={p.pack} className="tool-row">
+          <button aria-pressed={pack === p.pack} onClick={() => change(p.pack)}>
+            {p.pack}
+          </button>
+          {p.tiles} tiles · zoom {p.minZoom}–{p.maxZoom} · {p.bytes} bytes
+          <button
+            onClick={() =>
+              run(async () => {
+                if (confirm('Delete local pack ' + p.pack + '?')) {
+                  const r = await station('maps/delete', { pack: p.pack, confirm: true });
+                  if (pack === p.pack) change('');
+                  return r;
+                }
+              })
+            }
+          >
+            Delete
+          </button>
+        </div>
+      ))}
+      {error}
+      {feedback}
+    </Section>
+  );
+}
+function Video({ settings, source, setSource }) {
+  const { run, feedback } = useTask(),
+    { data } = useRead('video', 2000);
+  const [uri, set] = useState(source || 'udp://0.0.0.0:' + settings.port),
+    [image, show] = useState('');
+  return (
+    <Section title="Stream controls">
+      <p>
+        UDP or RTSP for backend capture. Use a trusted HTTP(S) MP4, WebM or MJPEG source for browser playback.
+        Never embed passwords.
+      </p>
+      <input value={uri} onChange={(e) => set(e.target.value)} aria-label="Video URL" />
+      <div className="tool-row">
+        <button
+          onClick={() =>
+            run(() => {
+              const u = new URL(uri);
+              if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password)
+                throw Error('Flight playback requires HTTP(S). Use Probe, Snapshot or Record for UDP and RTSP.');
+              setSource(u.href);
+              return 'Selected for flight view';
+            })
+          }
+        >
+          Show in flight view
+        </button>
+        <button onClick={() => setSource('')}>Clear</button>
+        <button onClick={() => run(() => station('video/probe', { uri }))}>Probe</button>
+        <button
+          onClick={() =>
+            run(async () => {
+              const r = await station('video/snapshot', { uri });
+              show('data:image/jpeg;base64,' + r.base64);
+            })
+          }
+        >
+          Snapshot
+        </button>
+        <button onClick={() => run(() => station('video/start', { uri, format: settings.format }))}>
+          Record {settings.format}
+        </button>
+      </div>
+      {image && <img width="400" src={image} alt="Captured frame" />}
+      {data?.map((r) => (
+        <button
+          key={r.streamSessionId}
+          onClick={() => run(() => station('video/stop', { id: r.streamSessionId }))}
+        >
+          Stop · {r.outputPath}
+        </button>
+      ))}
+      {feedback}
+    </Section>
+  );
+}
+function Stick({ id, settings }) {
+  const { data, error } = useRead(endpoint(id, 'joystick'), 1000),
+    { run, feedback } = useTask();
+  const [config, set] = useState(() => ({
+    device: settings.device,
+    deadmanButton: 0,
+    ...Object.fromEntries(
+      ['roll', 'pitch', 'throttle', 'yaw'].map((name, axis) => [
+        name,
+        { axis, reverse: false, deadband: settings.deadband },
+      ]),
+    ),
+  }));
+  return (
+    <Section title="Live Linux input">
+      <p>
+        {error || data?.state} · {data?.devices?.join(', ') || 'No joystick detected'}
+      </p>
+      <Fields
+        values={{ device: config.device, deadmanButton: config.deadmanButton }}
+        change={(x) => set({ ...config, ...x })}
+      />
+      {['roll', 'pitch', 'throttle', 'yaw'].map((name) => (
+        <div key={name}>
+          <strong>{name}</strong>
+          <Fields values={config[name]} change={(x) => set({ ...config, [name]: x })} />
+        </div>
+      ))}
+      <p className="warning">
+        Verify mapping and loss-of-input failsafe first. Axis and button numbers start at zero. Release then press
+        the deadman with low throttle and centered axes. Releasing it stops transmission without disarming. Input
+        continues if you leave this view.
+      </p>
+      <div className="tool-row">
+        <button
+          disabled={!data?.devices?.includes(config.device)}
+          onClick={() =>
+            run(() =>
+              confirm('Enable live manual control for ' + id + '?')
+                ? vehicle(id, 'joystick/start', { auth, config, confirmLive: true })
+                : null,
+            )
+          }
+        >
+          Enable live input
+        </button>
+        <button onClick={() => run(() => vehicle(id, 'joystick/stop', {}))}>Stop input</button>
+      </div>
+      {feedback}
+    </Section>
+  );
+}
+function Ntrip({ id, settings }) {
+  const { data } = useRead(endpoint(id, 'ntrip'), 2000),
+    { run, feedback } = useTask();
+  const [form, set] = useState({
+    url: settings.host ? 'https://' + settings.host + ':' + settings.port + '/' + settings.mountpoint : '',
+    revision: 2,
+    username: '',
+    password: '',
+    gga: '',
+  });
+  return (
+    <Section title="Caster connection">
+      <p>
+        Credentials stay in this session and require HTTPS. GGA shares the receiver location with the selected
+        caster.
+      </p>
+      <Fields values={form} change={set} options={{ revision: [1, 2] }} />
+      <div className="tool-row">
+        <button
+          onClick={() =>
+            run(() => {
+              const config = Object.fromEntries(Object.entries(form).filter(([, v]) => v !== ''));
+              if (confirm('Connect and forward corrections to ' + id + '?'))
+                return vehicle(id, 'ntrip/start', { auth, config });
+            })
+          }
+        >
+          Start
+        </button>
+        <button onClick={() => run(() => vehicle(id, 'ntrip/stop', {}))}>Stop</button>
+        <button onClick={() => run(() => vehicle(id, 'ntrip/gga', { auth, gga: form.gga }))}>Send GGA</button>
+      </div>
+      <pre>{JSON.stringify(data, null, 2)}</pre>
+      {feedback}
+    </Section>
+  );
+}
+function Receiver() {
+  const [sentence, set] = useState(''),
+    { run, feedback } = useTask();
+  return (
+    <Section title="Check NMEA fix">
+      <input value={sentence} onChange={(e) => set(e.target.value)} placeholder="GGA sentence with checksum" />
+      <button onClick={() => run(() => station('gnss/parse', { sentence }))}>Parse fix</button>
+      {feedback}
+    </Section>
+  );
+}
+function Identity({ id }) {
+  const { data } = useRead(endpoint(id, 'remote-id'), 2000),
+    { run, feedback } = useTask();
+  const [form, set] = useState({ targetComponent: 236, operatorId: '', description: '' });
+  return (
+    <Section title="Remote ID messages">
+      <Fields values={form} change={set} />
+      <p>
+        Use a fresh browser location with ellipsoid altitude. Each send is one transmission. Over-air reception and
+        regulatory compliance are unverified.
+      </p>
+      <button
+        onClick={() =>
+          run(async () => {
+            if (!confirm('Send operator ID and current browser position to the Remote ID module on ' + id + '?'))
+              return;
+            const fix = await new Promise((resolve, reject) =>
+              navigator.geolocation.getCurrentPosition(resolve, reject, {
+                maximumAge: 0,
+                timeout: 10000,
+                enableHighAccuracy: true,
+              }),
+            );
+            const { latitude, longitude, altitude } = fix.coords;
+            if (!Number.isFinite(altitude)) throw Error('No geodetic altitude supplied');
+            return vehicle(id, 'remote-id/send', {
+              ...form,
+              description: form.description || undefined,
+              auth,
+              confirmBroadcast: true,
+              locationType: 1,
+              latitude,
+              longitude,
+              altitudeGeoM: altitude,
+              fixMs: Math.floor(fix.timestamp),
+            });
+          })
+        }
+      >
+        Send identity and location once
+      </button>
+      {feedback}
+      <pre>{JSON.stringify(data, null, 2)}</pre>
+    </Section>
+  );
+}
+function Rates({ id }) {
+  const { data } = useRead(endpoint(id, 'telemetry/rates'), 2000),
+    [values, set] = useState({ msgId: 30, hz: 4 }),
+    { run, feedback } = useTask();
+  return (
+    <Section title="Stream rates">
+      <Fields values={values} change={set} />
+      <button onClick={() => run(() => vehicle(id, 'telemetry/rate', values))}>Request interval</button>
+      {feedback}
+      <table>
+        <thead>
+          <tr>
+            <th>Message</th>
+            <th>Requested Hz</th>
+            <th>Observed Hz</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data?.rates.map((r) => (
+            <tr key={r.msgId}>
+              <td>
+                {r.msgName} · {r.msgId}
+              </td>
+              <td>{r.requestedHz}</td>
+              <td>{r.observedHz?.toFixed(2)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Section>
+  );
+}
+export default function Station({ id, prefs, setPrefs, pack, change, source, setSource, links }) {
+  return (
+    <ToolPage title="Station settings" tabs={tabs}>
+      {(tab) => {
+        const settings = prefs[tab] ?? defaults[tab];
+        return (
+          <>
+            <Preferences tab={tab} prefs={prefs} setPrefs={setPrefs} />
+            {tab === 'links' && <button onClick={links}>Manage links</button>}
+            {tab === 'gnss' && <Receiver />}
+            {tab === 'video' && <Video {...{ settings, source, setSource }} />}
+            {tab === 'maps' && <Maps {...{ pack, change }} />}
+            {!id && ['telemetry', 'joystick', 'remoteId', 'rtk'].includes(tab) && (
+              <p>Connect a controller for live operations.</p>
+            )}
+            {id && tab === 'telemetry' && <Rates id={id} />}
+            {id && tab === 'joystick' && <Stick id={id} settings={settings} />}
+            {id && tab === 'remoteId' && <Identity id={id} />}
+            {id && tab === 'rtk' && <Ntrip id={id} settings={settings} />}
+          </>
+        );
+      }}
+    </ToolPage>
+  );
+}

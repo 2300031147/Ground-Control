@@ -194,6 +194,7 @@ export interface PlaybackServiceApi {
   seek(offsetMs: number): PlaybackStatus;
   setSpeed(rate: number): PlaybackStatus;
   stepAll(): VehicleTelemetrySnapshot | null;
+  position(): unknown;
   getStatus(): PlaybackStatus;
   close(): void;
   exportCsv(recordingId: string, outPath: string): { count: number; outPath: string };

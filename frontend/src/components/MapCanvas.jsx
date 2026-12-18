@@ -1,3 +1,4 @@
+import { station } from './Tools.jsx';
 import React, { useEffect, useRef, useState } from 'react';
 
 const TILE_SIZE = 256;
@@ -6,129 +7,8 @@ function lonLatToWorld(lon, lat, zoom) {
   const n = Math.pow(2, zoom);
   const x = ((lon + 180) / 360) * n * TILE_SIZE;
   const latRad = (lat * Math.PI) / 180;
-  const y =
-    ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) *
-    n *
-    TILE_SIZE;
+  const y = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n * TILE_SIZE;
   return { x, y };
-}
-
-// Deterministic pseudo-random for crisp offline aerial orthophoto fallback
-function hash2d(x, y) {
-  const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
-  return s - Math.floor(s);
-}
-
-function drawAerialFallback(ctx, width, height, offsetX, offsetY, zoom) {
-  // Base warm suburban ground
-  ctx.fillStyle = '#3d4239';
-  ctx.fillRect(0, 0, width, height);
-
-  const scale = Math.pow(2, zoom - 17);
-  ctx.save();
-  ctx.translate(width / 2 + offsetX, height / 2 + offsetY);
-  ctx.scale(scale, scale);
-  ctx.rotate(-0.52); // Diagonal aerial street orientation like the reference photo
-
-  const span = 1800;
-  // Green yards & foliage backdrop
-  ctx.fillStyle = '#47553b';
-  ctx.fillRect(-span, -span, span * 2, span * 2);
-
-  // Suburban block grid
-  const blockW = 240;
-  const blockH = 190;
-
-  for (let gx = -5; gx <= 5; gx++) {
-    for (let gy = -5; gy <= 5; gy++) {
-      const bx = gx * blockW;
-      const by = gy * blockH;
-
-      // Asphalt roads
-      ctx.fillStyle = '#5f6368';
-      ctx.fillRect(bx - 16, by - span, 26, span * 2);
-      ctx.fillRect(bx - span, by - 14, span * 2, 22);
-
-      // Sidewalks
-      ctx.fillStyle = '#8b8e91';
-      ctx.fillRect(bx - 18, by - 16, blockW - 12, 3);
-      ctx.fillRect(bx - 18, by - 16, 3, blockH - 10);
-
-      // Subdivide each block into 4 residential lots
-      for (let lx = 0; lx < 2; lx++) {
-        for (let ly = 0; ly < 2; ly++) {
-          const seed = hash2d(gx * 7 + lx, gy * 11 + ly);
-          const px = bx + 18 + lx * 102;
-          const py = by + 16 + ly * 80;
-
-          // Parcel lawn
-          ctx.fillStyle = seed > 0.5 ? '#52653d' : '#4a5a38';
-          ctx.fillRect(px, py, 94, 72);
-
-          // Courtyard / patio
-          ctx.fillStyle = '#9aa0a6';
-          ctx.fillRect(px + 6, py + 8, 38, 28);
-
-          // Building shadow
-          ctx.fillStyle = 'rgba(15, 18, 20, 0.42)';
-          ctx.fillRect(px + 20, py + 18, 56, 42);
-
-          // Rooftop (terracotta, slate, or bright white commercial)
-          const roofType = hash2d(gx + lx * 3, gy + ly * 5);
-          if (roofType < 0.48) {
-            ctx.fillStyle = '#b45338'; // Terracotta tile roof
-          } else if (roofType < 0.78) {
-            ctx.fillStyle = '#c8ccd0'; // Light concrete/slate roof
-          } else {
-            ctx.fillStyle = '#6c737b'; // Charcoal roof
-          }
-          ctx.fillRect(px + 14, py + 12, 54, 40);
-
-          // Roof ridge line
-          ctx.strokeStyle = 'rgba(255,255,255,0.22)';
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          ctx.moveTo(px + 16, py + 32);
-          ctx.lineTo(px + 66, py + 32);
-          ctx.stroke();
-
-          // Occasional backyard swimming pool
-          if (seed > 0.76) {
-            ctx.fillStyle = '#2dd4bf';
-            ctx.fillRect(px + 6, py + 46, 22, 14);
-            ctx.strokeStyle = '#d1d5db';
-            ctx.lineWidth = 1.5;
-            ctx.strokeRect(px + 6, py + 46, 22, 14);
-          }
-
-          // Tree canopies
-          if (seed > 0.28) {
-            ctx.fillStyle = 'rgba(16, 22, 15, 0.35)';
-            ctx.beginPath();
-            ctx.arc(px + 78, py + 58, 15, 0, Math.PI * 2);
-            ctx.fill();
-
-            ctx.fillStyle = seed > 0.6 ? '#2f5e34' : '#3d6f3c';
-            ctx.beginPath();
-            ctx.arc(px + 75, py + 55, 14, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        }
-      }
-    }
-  }
-
-  // Sunlit main diagonal avenue road markings
-  ctx.strokeStyle = 'rgba(241, 245, 249, 0.45)';
-  ctx.lineWidth = 1.5;
-  ctx.setLineDash([12, 10]);
-  ctx.beginPath();
-  ctx.moveTo(-3, -span);
-  ctx.lineTo(-3, span);
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  ctx.restore();
 }
 
 export default function MapCanvas({
@@ -144,6 +24,13 @@ export default function MapCanvas({
   missionRunning,
   panOffset,
   onPanChange,
+  points = [],
+  legs = [],
+  traffic = [],
+  selected = -1,
+  edit,
+  pack,
+  closed = false,
 }) {
   const canvasRef = useRef(null);
   const tileCacheRef = useRef(new Map());
@@ -169,14 +56,11 @@ export default function MapCanvas({
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      // 1. Crisp aerial orthophoto fallback base
-      if (mapStyle === 'dark') {
-        ctx.fillStyle = '#111419';
-        ctx.fillRect(0, 0, w, h);
-      } else {
-        drawAerialFallback(ctx, w, h, panOffset.x, panOffset.y, zoom);
-      }
-
+      ctx.fillStyle = '#121922';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#a8b2bc';
+      ctx.textAlign = 'center';
+      ctx.fillText('Map tiles unavailable', w / 2, h / 2);
       // 2. Async satellite / dark vector tiles layered cleanly when available
       const centerWorld = lonLatToWorld(centerLon, centerLat, zoom);
       const topLeftWorldX = centerWorld.x - w / 2 - panOffset.x;
@@ -192,7 +76,7 @@ export default function MapCanvas({
         for (let ty = startTileY; ty <= endTileY; ty++) {
           if (ty < 0 || ty >= maxTile) continue;
           const wrappedTx = ((tx % maxTile) + maxTile) % maxTile;
-          const key = `${mapStyle}:${zoom}:${wrappedTx}:${ty}`;
+          const key = `${pack ? 'offline:' + pack : mapStyle}:${zoom}:${wrappedTx}:${ty}`;
           let entry = tileCacheRef.current.get(key);
 
           if (!entry) {
@@ -210,7 +94,17 @@ export default function MapCanvas({
             img.onerror = () => {
               entry.error = true;
             };
-            img.src = url;
+            if (pack)
+              station('maps/read', { pack, z: zoom, x: wrappedTx, y: ty })
+                .then((r) => {
+                  if (!r.missing) img.src = 'data:' + r.mime + ';base64,' + r.base64;
+                })
+                .catch(() => {
+                  entry.error = true;
+                });
+            else img.src = url;
+            if (tileCacheRef.current.size > 400)
+              tileCacheRef.current.delete(tileCacheRef.current.keys().next().value);
             tileCacheRef.current.set(key, entry);
           }
 
@@ -223,7 +117,14 @@ export default function MapCanvas({
       }
 
       // Subtle vignette for HUD readability
-      const vig = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.25, w / 2, h / 2, Math.max(w, h) * 0.72);
+      const vig = ctx.createRadialGradient(
+        w / 2,
+        h / 2,
+        Math.min(w, h) * 0.25,
+        w / 2,
+        h / 2,
+        Math.max(w, h) * 0.72,
+      );
       vig.addColorStop(0, 'rgba(0,0,0,0)');
       vig.addColorStop(1, 'rgba(6,8,12,0.34)');
       ctx.fillStyle = vig;
@@ -290,8 +191,54 @@ export default function MapCanvas({
         });
       }
 
+      function pixel(lat, lon) {
+        const p = lonLatToWorld(lon, lat, zoom);
+        return [p.x - topLeftWorldX, p.y - topLeftWorldY];
+      }
+      function line(vertices, color) {
+        ctx.beginPath();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        vertices.forEach(([lat, lon], i) => ctx[i ? 'lineTo' : 'moveTo'](...pixel(lat, lon)));
+        ctx.stroke();
+      }
+      const coords = points.map((p) => [p.latDeg, p.lonDeg]);
+      if (closed && coords.length > 2) coords.push(coords[0]);
+      line(coords, '#68b5ff');
+      legs.forEach((l) => line(l, '#ffb95e'));
+      ctx.font = 'bold 11px sans-serif';
+      ctx.textAlign = 'center';
+      points.forEach((p, i) => {
+        const [x, y] = pixel(p.latDeg, p.lonDeg);
+        ctx.fillStyle = i === selected ? '#ffb95e' : '#9fcfff';
+        ctx.beginPath();
+        ctx.arc(x, y, 12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#09141e';
+        ctx.fillText(String(i + 1), x, y + 4);
+      });
+      for (const a of traffic) {
+        if (!(a.flags & 1)) continue;
+        const [x, y] = pixel(a.latDeg, a.lonDeg);
+        ctx.fillStyle = '#ffce70';
+        ctx.fillText('▲ ' + (a.callsign || a.icaoAddress), x, y);
+      }
+      ctx.textAlign = 'left';
+      ctx.fillStyle = 'white';
+      ctx.fillText(
+        pack
+          ? 'Offline · ' + pack
+          : mapStyle === 'dark'
+            ? '© OpenStreetMap contributors · CARTO'
+            : 'Imagery © Esri',
+        10,
+        h - 10,
+      );
       // 4. Live Drone Marker & Heading Cone
-      if (!dronePosition || headingDeg == null) { ctx.restore(); return; }
+      if (!dronePosition || headingDeg == null) {
+        ctx.restore();
+        return;
+      }
       const droneWorld = lonLatToWorld(dronePosition.lon, dronePosition.lat, zoom);
       const dx = droneWorld.x - topLeftWorldX;
       const dy = droneWorld.y - topLeftWorldY;
@@ -350,27 +297,58 @@ export default function MapCanvas({
     missionRunning,
     panOffset,
     tileTick,
+    points,
+    legs,
+    selected,
+    closed,
+    pack,
+    traffic,
   ]);
 
+  const local = (e) => {
+    const r = e.currentTarget.getBoundingClientRect(),
+      center = lonLatToWorld(centerLon, centerLat, zoom);
+    return [
+      e.clientX - r.left - r.width / 2 + center.x - panOffset.x,
+      e.clientY - r.top - r.height / 2 + center.y - panOffset.y,
+    ];
+  };
+  const coordinate = (e) => {
+    const [x, y] = local(e),
+      size = 256 * 2 ** zoom;
+    return {
+      latDeg: +((Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / size))) * 180) / Math.PI).toFixed(7),
+      lonDeg: +((((((x / size) * 360) % 360) + 360) % 360) - 180).toFixed(7),
+    };
+  };
   const handleMouseDown = (e) => {
-    dragRef.current = { startX: e.clientX, startY: e.clientY, origX: panOffset.x, origY: panOffset.y };
+    if (e.button !== 0) return;
+    const [x, y] = local(e);
+    const index = points.findIndex((p) => {
+      const px = lonLatToWorld(p.lonDeg, p.latDeg, zoom);
+      return Math.hypot(px.x - x, px.y - y) < 14;
+    });
+    dragRef.current = { x: e.clientX, y: e.clientY, origin: panOffset, index, moved: false };
   };
-
   const handleMouseMove = (e) => {
-    if (!dragRef.current) return;
-    const dx = e.clientX - dragRef.current.startX;
-    const dy = e.clientY - dragRef.current.startY;
-    onPanChange({ x: dragRef.current.origX + dx, y: dragRef.current.origY + dy });
+    const d = dragRef.current;
+    if (!d) return;
+    const dx = e.clientX - d.x,
+      dy = e.clientY - d.y;
+    if (!d.moved && Math.hypot(dx, dy) < 4) return;
+    d.moved = true;
+    if (edit && d.index >= 0) edit(d.index, coordinate(e));
+    else onPanChange({ x: d.origin.x + dx, y: d.origin.y + dy });
   };
-
-  const handleMouseUp = () => {
+  const handleMouseUp = (e) => {
+    const d = dragRef.current;
     dragRef.current = null;
+    if (edit && d && !d.moved && e.type === 'mouseup') edit(d.index, d.index < 0 ? coordinate(e) : null);
   };
-
   const handleWheel = (e) => {
     e.preventDefault();
     const delta = e.deltaY < 0 ? 1 : -1;
-    onZoomChange(Math.min(19, Math.max(13, zoom + delta)));
+    onZoomChange(Math.min(19, Math.max(2, zoom + delta)));
   };
 
   return (

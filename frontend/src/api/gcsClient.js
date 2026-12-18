@@ -18,7 +18,7 @@ export function saveGcsConfig(baseUrl, token) {
 export async function apiFetch(path, options = {}) {
   const { baseUrl, token } = getGcsConfig();
   const res = await fetch(`${baseUrl}${path}`, {
-    signal: options.signal ?? (!options.method ? AbortSignal.timeout(4000) : undefined),
+    signal: options.signal ?? (!options.method ? AbortSignal.timeout(path.includes('/logs') || path.includes('/files') ? 180000 : 4000) : undefined),
     ...options,
     headers: {
       'Content-Type': 'application/json',

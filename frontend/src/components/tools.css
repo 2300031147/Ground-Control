@@ -1,0 +1,182 @@
+.tools {
+  font-size: 13px;
+  color: var(--text-primary);
+  line-height: 1.5;
+  min-width: 0;
+}
+.tools h2 {
+  font-size: 20px;
+}
+.tools h3 {
+  font-size: 14px;
+}
+.tools small,
+.tools p {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.tools [role='alert'],
+.tools .warning {
+  color: var(--accent-amber);
+}
+.tool-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+.tool-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+}
+.tools label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  min-width: 0;
+  align-items: stretch;
+}
+.tools label::first-letter {
+  text-transform: uppercase;
+}
+.tools :is(input, select, textarea, button) {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  padding: 8px 10px;
+  color: var(--text-primary);
+  font: inherit;
+  border-radius: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.tools [type='checkbox'] {
+  align-self: flex-start;
+  accent-color: var(--accent-blue);
+}
+.tools button {
+  background: var(--bg-control-hover);
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 12px;
+}
+.tools button:hover:not(:disabled),
+.tools button[aria-pressed='true'] {
+  border-color: var(--accent-blue);
+  background: var(--accent-blue-glow);
+}
+.tools button.primary {
+  background: var(--accent-blue);
+  color: white;
+}
+.tools button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.tools pre {
+  font: 12px/1.55 var(--font-mono);
+  overflow: auto;
+  max-height: 42vh;
+  background: var(--bg-root);
+  padding: 12px;
+  border-radius: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  flex-shrink: 0;
+}
+.tool-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tools table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 12px;
+  text-align: left;
+}
+.tools td,
+.tools th {
+  padding: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-variant-numeric: tabular-nums;
+}
+.tools th {
+  color: var(--text-secondary);
+}
+.tools td {
+  overflow-wrap: anywhere;
+}
+.tools summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.tools .tool-metric {
+  font: 600 16px var(--font-mono);
+}
+.tool-scroll {
+  overflow: auto;
+  max-height: 50vh;
+}
+.cal-sidebar > h3 {
+  padding: 8px;
+  font-size: 15px;
+}
+.cal-nav-item {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.cal-nav-item.active {
+  color: var(--text-primary);
+}
+.tools fieldset {
+  border: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.tools .tool-row > button {
+  white-space: nowrap;
+}
+@media (max-width: 1000px) {
+  .cal-sidebar {
+    width: 210px;
+  }
+  .nav-right .weather-pill,
+  .nav-right .site-select-wrap {
+    display: none;
+  }
+}
+.left-route-wrap:has(.flight-panel) {
+  overflow: auto;
+  max-height: calc(100% - 160px);
+}
+.flight-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  font-size: 12px;
+}
+.flight-panel svg {
+  border-radius: 9px;
+  width: 100%;
+  overflow: hidden;
+}
+.flight-panel summary {
+  font-weight: 600;
+  cursor: pointer;
+  padding: 6px 0;
+}
+.flight-panel details {
+  border-top: 1px solid var(--border-subtle);
+}
+.terrain-overlay{position:absolute;z-index:12;left:14px;top:12px;padding:9px 13px;border-radius:12px;background:var(--bg-surface);max-width:90%;max-height:90%;overflow:auto}.terrain-overlay[open]{width:520px}

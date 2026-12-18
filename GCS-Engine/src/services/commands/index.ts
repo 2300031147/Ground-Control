@@ -43,6 +43,7 @@ const READ_ONLY_COMMANDS = new Set<number>([
 const ALLOWED_STATE_CHANGING_COMMANDS = new Set<number>([
   176, // MAV_CMD_DO_SET_MODE
   241, // MAV_CMD_PREFLIGHT_CALIBRATION
+  500, // MAV_CMD_START_RX_PAIR
   245, // MAV_CMD_PREFLIGHT_STORAGE
   246, // MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN
   511, // MAV_CMD_SET_MESSAGE_INTERVAL
@@ -110,7 +111,9 @@ export class CommandService implements ManagedService {
     if (req.command === 241 && (req.params?.[5] === 1 || req.params?.[6] === 1)) {
       throw new GcsError('UNAUTHORIZED', 'Output calibration is unavailable through generic commands');
     }
-    if ([241,245,246,42424,42425,42426,42429].includes(req.command) &&
+    if(req.command===500&&(!session.identity.trusted||req.params?.length!==2||req.params[0]!==0||![0,1,2].includes(req.params[1]??-1)))
+      throw new GcsError('UNAUTHORIZED','Select a trusted controller and supported receiver type');
+    if ([500,241,245,246,42424,42425,42426,42429].includes(req.command) &&
         (session.connectionStatus !== 'connected' || session.state.armed !== false || Date.now() - session.lastHeartbeatAtMs > 5000)) {
       throw new GcsError('PRECONDITION_FAILED', 'Configuration requires a live disarmed vehicle');
     }
