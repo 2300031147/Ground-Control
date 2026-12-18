@@ -1,3 +1,4 @@
+import { appSettings, previewRadio, previewSettings, vehicleSettings } from './settings.js';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import type stream from 'node:stream';
@@ -239,6 +240,12 @@ export class LocalApiServer {
       const url = new URL(req.url ?? '/', `http://${this.host}`);
       const p = url.pathname;
 
+      if (p === '/api/settings' && (method === 'GET' || method === 'POST')) {
+        const patch = method === 'POST' ? await this.readJsonBody(req) : undefined;
+        this.sendJson(res, 200, appSettings(this.gcs, patch));
+        return;
+      }
+
       // Engine & Discovery
       if (method === 'GET' && p === '/api/health') {
         this.sendJson(res, 200, this.gcs.engine.getStatus());
@@ -349,12 +356,33 @@ export class LocalApiServer {
         }
 
         // Parameters
+        if (method === 'POST' && subPath === 'settings/preview') {
+          const { values } = z.strictObject({
+            values: z.record(z.string().regex(/^[A-Za-z0-9_]{1,16}$/), z.union([z.number().finite(), z.literal('default')])),
+          }).parse(await this.readJsonBody(req));
+          this.sendJson(res, 200, previewSettings(this.gcs, vKey, values));
+          return;
+        }
+        if (method === 'POST' && subPath === 'calibration/radio/preview') {
+          const body = z.strictObject({
+            sessionId: z.string().uuid(),
+            channels: z.array(z.strictObject({
+              channel: z.number().int().min(1).max(18), trim: z.number().int().optional(),
+            })).min(1).max(18),
+          }).parse(await this.readJsonBody(req));
+          this.sendJson(res, 200, previewRadio(this.gcs, vKey, body.sessionId, body.channels));
+          return;
+        }
+        if (method === 'GET' && subPath === 'settings') {
+          this.sendJson(res, 200, vehicleSettings(this.gcs, vKey, url.searchParams.get('q') ?? ''));
+          return;
+        }
         if (method === 'GET' && subPath === 'parameters') {
           this.sendJson(res, 200, { parameters: this.gcs.parameters.listParameters(vKey) });
           return;
         }
         if (method === 'POST' && subPath === 'parameters/sync') {
-          this.sendJson(res, 200, await this.gcs.parameters.syncParameters(vKey));
+          this.sendJson(res, 200, await this.gcs.parameters.syncParameters(vKey, { timeoutMs: 120000 }));
           return;
         }
         if (method === 'GET' && subPath === 'parameters/backups') {
@@ -374,6 +402,62 @@ export class LocalApiServer {
         }
         if (method === 'GET' && subPath === 'parameters/history') {
           this.sendJson(res, 200, { history: this.gcs.parameters.getHistory(vKey) });
+          return;
+        }
+        if (method === 'GET' && subPath === 'parameters/export') {
+          this.sendJson(res, 200, { text: this.gcs.parameters.exportFile(vKey) });
+          return;
+        }
+        if (method === 'GET' && subPath === 'parameters/compare') {
+          const backupId = url.searchParams.get('backupId');
+          if (!backupId || !this.gcs.parameters.listBackups(vKey).some(b => b.backupId === backupId)) {
+            throw new GcsError('VALIDATION_ERROR', 'Select a backup for this vehicle');
+          }
+          this.sendJson(res, 200, { changes: this.gcs.parameters.compareParameters({ backupId }, { vehicleKey: vKey }) });
+          return;
+        }
+        if (method === 'POST' && subPath === 'parameters/refresh') {
+          const { name } = z.strictObject({ name: z.string() }).parse(await this.readJsonBody(req));
+          this.sendJson(res, 200, await this.gcs.parameters.refreshParameter(vKey, name));
+          return;
+        }
+        if (method === 'POST' && subPath === 'parameters/catalog') {
+          const body = z.strictObject({ xml: z.string().min(1), auth: AuthSchema }).parse(await this.readJsonBody(req));
+          const loaded = this.gcs.parameters.loadParameterXmlCatalog(vKey, body.xml);
+          this.sendJson(res, 200, { loaded });
+          return;
+        }
+        if (method === 'POST' && subPath === 'parameters/preview') {
+          const body = z.strictObject({ text: z.string().min(1) }).parse(await this.readJsonBody(req));
+          this.sendJson(res, 200, this.gcs.parameters.previewFile(vKey, body.text));
+          return;
+        }
+        if (method === 'POST' && subPath === 'parameters/apply') {
+          const body = z.strictObject({
+            text: z.string().min(1), revision: z.string().length(64), auth: AuthSchema,
+          }).parse(await this.readJsonBody(req));
+          const result = await this.gcs.parameters.applyFile(vKey, body.text, body.revision, body.auth);
+          this.sendJson(res, result.complete ? 200 : 409, result);
+          return;
+        }
+        if (method === 'POST' && subPath === 'parameters/extended/sync') {
+          this.sendJson(res, 200, await this.gcs.parameters.syncExtendedParameters(vKey));
+          return;
+        }
+        if (method === 'POST' && subPath === 'parameters/extended/set') {
+          const body = z.strictObject({
+            name: z.string().regex(/^[A-Za-z0-9_]{1,16}$/),
+            value: z.string().refine(v => !v.includes('\0') && Buffer.byteLength(v) <= 128),
+            auth: AuthSchema,
+          }).parse(await this.readJsonBody(req));
+          const result = await this.gcs.parameters.setExtendedParameter(vKey, body.name, body.value, body.auth);
+          this.sendJson(res, result.accepted ? 200 : 409, result);
+          return;
+        }
+        if (method === 'GET' && subPath.startsWith('parameters/')) {
+          const name = decodeURIComponent(subPath.slice('parameters/'.length));
+          const parameter = this.gcs.parameters.getParameter(vKey, name);
+          this.sendJson(res, parameter ? 200 : 404, parameter ?? { error: 'UNKNOWN_PARAMETER' });
           return;
         }
         if (method === 'POST' && subPath.startsWith('parameters/')) {
@@ -413,14 +497,21 @@ export class LocalApiServer {
           this.sendJson(res, 200, { supported: this.gcs.calibration.getSupportedCalibrations(vKey) });
           return;
         }
+        if (method === 'GET' && subPath === 'calibration/sessions') {
+          this.sendJson(res, 200, { sessions: this.gcs.calibration.listSessions(vKey) });
+          return;
+        }
         if (method === 'POST' && subPath === 'calibration/start') {
           const body = z
             .object({
-              type: z.enum(['accelerometer', 'gyroscope', 'compass', 'level_horizon', 'radio', 'barometer', 'airspeed']),
+              compassMask: z.number().int().min(0).max(255).optional(),
+              reviewCompass: z.boolean().optional(),
+              timeoutMs: z.number().int().min(1000).max(900000).optional(),
+              type: z.enum(['accelerometer', 'simple_accelerometer', 'gyroscope', 'compass', 'level_horizon', 'radio', 'barometer', 'airspeed']),
               auth: AuthSchema,
             })
             .parse(await this.readJsonBody(req));
-          const session = await this.gcs.calibration.startCalibration(vKey, body.type as CalibrationType, body.auth);
+          const session = await this.gcs.calibration.startCalibration(vKey, body.type as CalibrationType, body.auth, body);
           this.sendJson(res, 200, session);
           return;
         }

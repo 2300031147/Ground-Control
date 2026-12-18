@@ -31,6 +31,7 @@ export interface MockVehicleOptions {
   mavlinkVersion?: 1 | 2;
   signingKey?: Uint8Array;
   dropParamIndexOnce?: number;
+  broadcastUnindexedParam?: boolean;
   calibrationMode?: 'success' | 'fail_ack' | 'fail_timeout' | 'accel_steps' | 'mag_cal';
   params?: MockParamDef[];
   logs?: MockLogEntry[];
@@ -105,6 +106,13 @@ export class MockMavlinkVehicle {
     this.files = opts.files ?? {
       '/etc/version.txt': new TextEncoder().encode(`${opts.firmware}-mock-1.0.0\n`),
     };
+  }
+
+  private wireParameter(p: MockParamDef) {
+    if (this.firmware !== 'px4' || p.type !== 6) return p.value;
+    const b = Buffer.alloc(4);
+    b.writeInt32LE(p.value);
+    return b;
   }
 
   private defaultParams(): MockParamDef[] {
@@ -347,6 +355,12 @@ export class MockMavlinkVehicle {
   private handlePacket(pkt: ParsedMavlinkPacket): void {
     switch (pkt.msgName) {
       case 'PARAM_REQUEST_LIST':
+        if (this.opts.broadcastUnindexedParam) {
+          this.sendMessage('PARAM_VALUE', {
+            param_id: 'STAT_RUNTIME', param_value: 42, param_type: 6,
+            param_index: 65535, param_count: this.params.length,
+          });
+        }
         for (let i = 0; i < this.params.length; i++) {
           if (
             this.opts.dropParamIndexOnce !== undefined &&
@@ -359,7 +373,7 @@ export class MockMavlinkVehicle {
           const p = this.params[i]!;
           this.sendMessage('PARAM_VALUE', {
             param_id: p.name,
-            param_value: p.value,
+            param_value: this.wireParameter(p),
             param_type: p.type,
             param_count: this.params.length,
             param_index: i,
@@ -375,7 +389,7 @@ export class MockMavlinkVehicle {
           const p = this.params[foundIdx]!;
           this.sendMessage('PARAM_VALUE', {
             param_id: p.name,
-            param_value: p.value,
+            param_value: this.wireParameter(p),
             param_type: p.type,
             param_count: this.params.length,
             param_index: foundIdx,
@@ -391,11 +405,12 @@ export class MockMavlinkVehicle {
         if (idx >= 0) {
           const p = this.params[idx]!;
           if (!p.readOnly) {
-            p.value = val;
+            p.value = this.firmware === 'px4' && p.type === 6
+              ? Buffer.from(pkt.payload).readInt32LE(0) : val;
           }
           this.sendMessage('PARAM_VALUE', {
             param_id: p.name,
-            param_value: p.value,
+            param_value: this.wireParameter(p),
             param_type: p.type,
             param_count: this.params.length,
             param_index: idx,

@@ -11,6 +11,7 @@ interface RawCompMetaParameter {
   min?: number;
   max?: number;
   increment?: number;
+  readOnly?: boolean;
   rebootRequired?: boolean;
   volatile?: boolean;
   values?: Array<{ value: number; description: string }>;
@@ -110,6 +111,7 @@ export class ComponentParameterMetadataStore {
       defaultValue: p.default,
       enumValues,
       bitmaskFlags,
+      readOnly: p.readOnly,
       rebootRequired: p.rebootRequired,
     };
   }

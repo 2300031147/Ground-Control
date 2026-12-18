@@ -21,6 +21,7 @@ describe('End-to-End Backend Services Integration', () => {
 
     const sim = createArduPilotSimulator({
       sysId: 1,
+      broadcastUnindexedParam: true,
       dropParamIndexOnce: 2, // force gap recovery via PARAM_REQUEST_READ
     });
     const tcpPort = await sim.startTcpServer(0);
@@ -181,6 +182,31 @@ describe('End-to-End Backend Services Integration', () => {
     const magSession = await gcs.calibration.startCalibration('ap:1:1', 'compass', auth, { timeoutMs: 3000 });
     await new Promise((r) => setTimeout(r, 60));
     expect(gcs.calibration.getCalibrationSession(magSession.sessionId).state).toBe('Completed');
+
+    const simple = await gcs.calibration.startCalibration('ap:1:1', 'simple_accelerometer', auth);
+    await new Promise(r => setTimeout(r, 65));
+    expect(gcs.calibration.getCalibrationSession(simple.sessionId).state).toBe('Completed');
+    expect(simAp.receivedCommands.some(c => c.command === 241 && c.params[4] === 4)).toBe(true);
+    const review = await gcs.calibration.startCalibration('ap:1:1', 'compass', auth, { compassMask: 3, reviewCompass: true });
+    await new Promise(r => setTimeout(r, 60));
+    expect(gcs.calibration.getCalibrationSession(review.sessionId).state).toBe('InProgress');
+    simAp.sendMessage('MAG_CAL_REPORT', { compass_id: 1, cal_mask: 3, cal_status: 4, fitness: 3, autosaved: 0 });
+    await new Promise(r => setTimeout(r, 40));
+    expect(gcs.calibration.getCalibrationSession(review.sessionId).pendingOperatorAction).toBe('accept_compass');
+    await expect(gcs.calibration.confirmOperatorAction(review.sessionId)).rejects.toThrow(/acceptance/);
+    expect((await gcs.calibration.confirmOperatorAction(review.sessionId, 'accept_compass')).state).toBe('Completed');
+    const rcFrame = (v: number) => simAp.sendMessage('RC_CHANNELS', { chancount: 2, chan1_raw: v, chan2_raw: 65535 });
+    rcFrame(1500);
+    await new Promise(r => setTimeout(r, 40));
+    const rc = await gcs.calibration.startCalibration('ap:1:1', 'radio', auth);
+    await expect(gcs.calibration.confirmOperatorAction(rc.sessionId)).rejects.toThrow(/movement/);
+    rcFrame(1010);
+    rcFrame(1990);
+    rcFrame(1505);
+    await new Promise(r => setTimeout(r, 70));
+    const capture = await gcs.calibration.confirmOperatorAction(rc.sessionId);
+    expect(capture.radioEndpoints).toEqual({ 1: { min: 1010, max: 1990, latest: 1505, samples: 3 } });
+    expect(capture.verificationResult?.captureOnly).toBe(true);
 
     // Armed precondition blocked
     simAp.armed = true;

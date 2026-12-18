@@ -3,6 +3,7 @@ import { GcsError, type ServiceHealth, type VehicleKey } from '../../models/inde
 import type { MavlinkRouter, ParsedMavlinkPacket } from '../../protocol/index.js';
 
 export interface WireParamValue {
+  rawValue?: Uint8Array;
   name: string;
   value: number;
   wireType: number;
@@ -106,6 +107,7 @@ export class ParameterMicroservice implements ManagedService {
   private extractParamValue(pkt: ParsedMavlinkPacket): WireParamValue {
     return {
       name: String(pkt.fields.param_id ?? '').replace(/\0+$/, ''),
+      rawValue: pkt.payload.slice(0, 4),
       value: Number(pkt.fields.param_value ?? 0),
       wireType: Number(pkt.fields.param_type ?? 9),
       index: Number(pkt.fields.param_index ?? 0),
@@ -128,7 +130,9 @@ export class ParameterMicroservice implements ManagedService {
 
     const listener = (key: VehicleKey, p: WireParamValue) => {
       if (key !== opts.vehicleKey) return;
-      if (p.count > 0) totalExpected = p.count;
+      // Unindexed broadcasts (65535) must not count toward a list download.
+      if (p.count <= 0 || p.index >= p.count) return;
+      totalExpected = p.count;
       receivedByIdx.set(p.index, p);
       lastProgressAt = Date.now();
     };
@@ -182,13 +186,38 @@ export class ParameterMicroservice implements ManagedService {
     }
   }
 
+  async readParameter(opts: {
+    vehicleKey: VehicleKey; linkId: string; targetSystem: number; targetComponent: number; name: string;
+  }): Promise<WireParamValue> {
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.packetListeners.delete(listener);
+      };
+      const listener = (key: VehicleKey, value: WireParamValue) => {
+        if (key !== opts.vehicleKey || value.name !== opts.name) return;
+        cleanup();
+        resolve(value);
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new GcsError('TIMEOUT', 'No response for ' + opts.name));
+      }, 3000);
+      this.packetListeners.add(listener);
+      this.router.sendMessage(opts.linkId, 'PARAM_REQUEST_READ', {
+        target_system: opts.targetSystem, target_component: opts.targetComponent,
+        param_id: opts.name, param_index: -1,
+      }).catch(error => { cleanup(); reject(error); });
+    });
+  }
+
   async setParameter(opts: {
     vehicleKey: VehicleKey;
     linkId: string;
     targetSystem: number;
     targetComponent: number;
     name: string;
-    wireValue: number;
+    wireValue: number | Uint8Array;
     wireType: number;
     timeoutMs?: number;
   }): Promise<WireParamValue> {
@@ -241,7 +270,9 @@ export class ParameterMicroservice implements ManagedService {
     let totalExpected = 0;
     const listener = (key: VehicleKey, p: WireExtParamValue) => {
       if (key !== opts.vehicleKey) return;
-      if (p.count > 0) totalExpected = p.count;
+      // Unindexed broadcasts (65535) must not count toward a list download.
+      if (p.count <= 0 || p.index >= p.count) return;
+      totalExpected = p.count;
       received.set(p.index, p);
     };
     this.extValueListeners.add(listener);

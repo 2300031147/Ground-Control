@@ -60,6 +60,11 @@ function writeScalar(view: DataView, offset: number, baseType: string, raw: unkn
 
 function writeField(view: DataView, buf: Uint8Array, field: MavFieldDef, val: unknown): void {
   if (field.arrayLength === 0) {
+    // Integer parameters may use every bit of the float slot, including NaN payloads.
+    if (field.name === 'param_value' && field.baseType === 'float' && val instanceof Uint8Array && val.length === 4) {
+      buf.set(val, field.offset);
+      return;
+    }
     writeScalar(view, field.offset, field.baseType, val);
     return;
   }

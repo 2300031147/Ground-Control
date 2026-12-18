@@ -139,6 +139,10 @@ export interface TelemetryServiceApi {
 }
 
 export interface ParameterServiceApi {
+  refreshParameter: ParameterService['refreshParameter'];
+  exportFile: ParameterService['exportFile'];
+  previewFile: ParameterService['previewFile'];
+  applyFile: ParameterService['applyFile'];
   syncParameters(vehicleKey: VehicleKey, options?: { timeoutMs?: number; signal?: AbortSignal }): Promise<ParameterSyncSummary>;
   listParameters(vehicleKey: VehicleKey): EnrichedParameter[];
   getParameter(vehicleKey: VehicleKey, name: string): EnrichedParameter | null;
@@ -156,8 +160,9 @@ export interface ParameterServiceApi {
 }
 
 export interface CalibrationServiceApi {
+  listSessions: CalibrationService['listSessions'];
   getSupportedCalibrations(vehicleKey: VehicleKey): ReturnType<CalibrationService['getSupportedCalibrations']>;
-  startCalibration(vehicleKey: VehicleKey, type: CalibrationType, auth: AuthorizationContext, options?: { timeoutMs?: number }): Promise<CalibrationSessionView>;
+  startCalibration(vehicleKey: VehicleKey, type: CalibrationType, auth: AuthorizationContext, options?: { timeoutMs?: number; compassMask?: number; reviewCompass?: boolean }): Promise<CalibrationSessionView>;
   confirmOperatorAction(sessionId: string, action?: string): Promise<CalibrationSessionView>;
   cancelCalibration(sessionId: string): Promise<CalibrationSessionView>;
   getCalibrationSession(sessionId: string): CalibrationSessionView;

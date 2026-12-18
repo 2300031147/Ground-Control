@@ -198,6 +198,7 @@ export class ArduPilotAdapter implements FirmwareAdapter {
 
   getCalibrationStrategy(type: CalibrationType): CalibrationStrategyInfo {
     switch (type) {
+      case 'simple_accelerometer':
       case 'accelerometer':
       case 'compass':
       case 'airspeed':

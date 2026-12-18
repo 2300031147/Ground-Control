@@ -91,14 +91,15 @@ async function main(): Promise<void> {
     const vKey = vehicles[0]!.identity.vehicleKey;
     await gcs.vehicles.requestAutopilotVersion(vKey).catch(() => {});
     await new Promise((r) => setTimeout(r, 200));
-    const params = await gcs.parameters.syncParameters(vKey, { timeoutMs: 8000 });
+    const params = await gcs.parameters.syncParameters(vKey, { timeoutMs: 120000 });
+    if (!params.complete) process.exitCode = 1;
     const snapshot = gcs.telemetry.getSnapshot(vKey);
     const diagnostics = gcs.diagnostics.evaluateNow(vKey);
 
     console.log(
       JSON.stringify(
         {
-          status: 'BENCH_READ_ONLY_VERIFIED',
+          status: params.complete ? 'BENCH_PARAMETER_SYNC_COMPLETE' : 'INCOMPLETE_PARAMETER_SYNC',
           link: gcs.connections.getLinkStats(linkCfg.id),
           vehicle: gcs.vehicles.getVehicle(vKey),
           parameterSync: {

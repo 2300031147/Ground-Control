@@ -11,6 +11,7 @@ function asArray<T>(val: T | T[] | undefined): T[] {
  */
 export function parseParameterXmlCatalog(xmlText: string): ParameterMetadata[] {
   const parser = new XMLParser({
+    processEntities: false,
     ignoreAttributes: false,
     attributeNamePrefix: '@_',
     textNodeName: '#text',

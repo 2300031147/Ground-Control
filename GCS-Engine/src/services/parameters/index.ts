@@ -1,3 +1,4 @@
+import { parameterFile, planImport, validateValue } from './transfer.js';
 import crypto from 'node:crypto';
 import type { ManagedService } from '../../core/index.js';
 import type { ParameterMetadata } from '../../firmware/index.js';
@@ -100,6 +101,7 @@ export class ParameterService implements ManagedService {
           max: e.max,
           default: e.defaultValue,
           increment: e.step,
+          readOnly: e.readOnly,
           rebootRequired: e.rebootRequired,
           values: e.enumValues
             ? Object.entries(e.enumValues).map(([v, d]) => ({ value: Number(v), description: d }))
@@ -118,7 +120,14 @@ export class ParameterService implements ManagedService {
 
   private resolveMetadata(vehicleKey: VehicleKey, paramName: string): ParameterMetadata | undefined {
     const session = this.vehicles.getSession(vehicleKey);
-    return this.componentMetadataByVehicle.get(vehicleKey)?.lookup(paramName) ?? session.adapter.getParameterMetadata(paramName);
+    const builtin = session.adapter.getParameterMetadata(paramName);
+    const extra = this.componentMetadataByVehicle.get(vehicleKey)?.lookup(paramName);
+    if (!extra || !builtin) return extra ?? builtin;
+    return {
+      ...builtin, ...Object.fromEntries(Object.entries(extra).filter(([,v]) => v !== undefined)),
+      readOnly: builtin.readOnly || extra.readOnly,
+      safetyCritical: builtin.safetyCritical || extra.safetyCritical,
+    };
   }
 
   async syncParameters(vehicleKey: VehicleKey, options?: { timeoutMs?: number; signal?: AbortSignal }): Promise<ParameterSyncSummary> {
@@ -133,11 +142,12 @@ export class ParameterService implements ManagedService {
     });
 
     session.parameterCountExpected = res.totalExpected;
+    if (res.complete) session.parameterCache.clear();
     const now = Date.now();
     for (const p of res.params) {
       session.parameterCache.set(p.name, {
         name: p.name,
-        value: session.adapter.decodeParamWireValue(p.value, p.wireType),
+        value: session.adapter.decodeParamWireValue(p.value, p.wireType, p.rawValue),
         wireType: p.wireType,
         index: p.index,
         count: p.count,
@@ -174,6 +184,80 @@ export class ParameterService implements ManagedService {
     };
   }
 
+  async refreshParameter(key: VehicleKey, name: string) {
+    const vehicle = this.vehicles.getSession(key);
+    if (!/^[A-Za-z0-9_]{1,16}$/.test(name)) throw new GcsError('VALIDATION_ERROR', 'Invalid parameter name');
+    const p = await this.msParams.readParameter({
+      vehicleKey: key, linkId: vehicle.identity.linkId, targetSystem: vehicle.identity.systemId,
+      targetComponent: vehicle.identity.componentId, name,
+    });
+    const previous = vehicle.parameterCache.get(name);
+    vehicle.parameterCache.set(name, {
+      name, value: vehicle.adapter.decodeParamWireValue(p.value, p.wireType, p.rawValue),
+      count: p.count, index: p.index === 65535 && previous ? previous.index : p.index,
+      wireType: p.wireType, updatedAtMs: Date.now(),
+    });
+    return this.getParameter(key, name)!;
+  }
+
+  private checkWrite(key: VehicleKey) {
+    const vehicle = this.vehicles.getSession(key);
+    if (vehicle.connectionStatus !== 'connected' || vehicle.state.armed !== false ||
+        Date.now() - vehicle.lastHeartbeatAtMs > 5000) {
+      throw new GcsError('PRECONDITION_FAILED', 'A live disarmed vehicle is required');
+    }
+  }
+
+  exportFile(key: VehicleKey) {
+    const id = this.vehicles.getSession(key).identity;
+    return parameterFile(id.systemId, id.componentId, this.listParameters(key));
+  }
+
+  previewFile(key: VehicleKey, text: string) {
+    const vehicle = this.vehicles.getSession(key);
+    const id = vehicle.identity;
+    const params = this.listParameters(key);
+    const plan = planImport(key, id.systemId, id.componentId, params, text);
+    if (!params.length || params.length !== vehicle.parameterCountExpected ||
+        params.some((p,i) => p.index !== i || p.count !== params.length)) {
+      plan.errors.push('Complete a parameter sync before importing');
+    }
+    const revision = crypto.createHash('sha256').update(JSON.stringify([vehicle.firstSeenAtMs, plan])).digest('hex');
+    return { ...plan, revision };
+  }
+
+  private readonly importing = new Set<VehicleKey>();
+
+  async applyFile(key: VehicleKey, text: string, revision: string, auth: AuthorizationContext) {
+    this.security.assertAuthorized(auth, 'parameter_import', key);
+    this.checkWrite(key);
+    const plan = this.previewFile(key, text);
+    if (plan.errors.length) throw new GcsError('VALIDATION_ERROR', plan.errors.join(', '));
+    if (plan.revision !== revision || this.importing.has(key)) {
+      throw new GcsError('CONFLICT', 'Review the current parameter changes before applying');
+    }
+    const applied: string[] = [];
+    const backupId = this.createBackup(key, 'Before parameter import').backupId;
+    this.importing.add(key);
+    try {
+      for (const change of plan.changes) {
+        try {
+          const current = await this.refreshParameter(key, change.name);
+          if (current?.value !== change.previous || current.wireType !== change.wireType) {
+            throw new GcsError('CONFLICT', 'Parameter changed since preview');
+          }
+          await this.setParameter(key, change.name, change.value, auth);
+          applied.push(change.name);
+        } catch (e) {
+          return { complete: false, backupId, applied, failed: change.name, error: (e as Error).message };
+        }
+      }
+      return { complete: true, backupId, applied };
+    } finally {
+      this.importing.delete(key);
+    }
+  }
+
   async setParameter(
     vehicleKey: VehicleKey,
     name: string,
@@ -189,17 +273,13 @@ export class ParameterService implements ManagedService {
     const existing = session.parameterCache.get(name);
     const meta = this.resolveMetadata(vehicleKey, name);
 
-    if (meta?.readOnly) {
-      throw new GcsError('PRECONDITION_FAILED', `Parameter '${name}' is read-only`);
+    this.checkWrite(vehicleKey);
+    if (!existing) throw new GcsError('PRECONDITION_FAILED', 'Sync parameters before editing ' + name);
+    validateValue({ ...existing, metadata: meta }, newValue);
+    const wireType = existing.wireType;
+    if (session.adapter.family !== 'px4' && wireType !== 9 && Math.fround(newValue) !== newValue) {
+      throw new GcsError('VALIDATION_ERROR', 'Integer would lose precision on this link');
     }
-    if (meta?.min !== undefined && newValue < meta.min) {
-      throw new GcsError('VALIDATION_ERROR', `Parameter '${name}' value ${newValue} < min ${meta.min}`);
-    }
-    if (meta?.max !== undefined && newValue > meta.max) {
-      throw new GcsError('VALIDATION_ERROR', `Parameter '${name}' value ${newValue} > max ${meta.max}`);
-    }
-
-    const wireType = existing?.wireType ?? 9; // MAV_PARAM_TYPE_REAL32
     const wireVal = session.adapter.encodeParamWireValue(newValue, wireType);
 
     const confirmed: WireParamValue = await this.msParams.setParameter({
@@ -212,9 +292,8 @@ export class ParameterService implements ManagedService {
       wireType,
     });
 
-    const decodedConfirmed = session.adapter.decodeParamWireValue(confirmed.value, confirmed.wireType);
-    const tolerance = Math.max(1e-4, Math.abs(newValue) * 1e-4);
-    if (Math.abs(decodedConfirmed - newValue) > tolerance) {
+    const decodedConfirmed = session.adapter.decodeParamWireValue(confirmed.value, confirmed.wireType, confirmed.rawValue);
+    if (confirmed.wireType !== wireType || decodedConfirmed !== (wireType === 9 ? Math.fround(newValue) : newValue)) {
       throw new GcsError(
         'COMMAND_REJECTED',
         `Vehicle returned ${decodedConfirmed} for '${name}' instead of requested ${newValue}`,
@@ -236,7 +315,7 @@ export class ParameterService implements ManagedService {
       name,
       value: decodedConfirmed,
       wireType: confirmed.wireType,
-      index: confirmed.index,
+      index: confirmed.index === 65535 ? existing.index : confirmed.index,
       count: confirmed.count,
       updatedAtMs: now,
     });
@@ -304,6 +383,7 @@ export class ParameterService implements ManagedService {
     }
     const session = this.vehicles.getSession(vehicleKey);
 
+    if (backup.vehicleKey !== vehicleKey) throw new GcsError('VALIDATION_ERROR', 'Backup belongs to another vehicle');
     const restored: string[] = [];
     const skippedReadOnly: string[] = [];
     const failed: Array<{ name: string; error: string }> = [];
@@ -352,6 +432,7 @@ export class ParameterService implements ManagedService {
   ): Promise<ExtParamAckResult> {
     this.security.assertAuthorized(auth, `param_ext_set:${name}`, vehicleKey);
     const session = this.vehicles.getSession(vehicleKey);
+    this.checkWrite(vehicleKey);
     return this.msParams.setExtendedParameter({
       vehicleKey,
       linkId: session.identity.linkId,

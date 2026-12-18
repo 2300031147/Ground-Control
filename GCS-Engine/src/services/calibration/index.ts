@@ -31,6 +31,10 @@ export interface CalibrationSessionView {
   cancellable: boolean;
   requiresControlledHardwareValidation: boolean;
   verificationResult: Record<string, unknown> | null;
+  compassMask: number;
+  reviewCompass: boolean;
+  compassReports: Record<number, { fitness: number; offsets: number[]; saved: boolean }>;
+  radioEndpoints: Record<number, { min: number; max: number; latest: number; samples: number }>;
   startedAtMs: number;
   endedAtMs: number | null;
 }
@@ -39,6 +43,7 @@ interface InternalCalSession extends CalibrationSessionView {
   abortController: AbortController;
   timer: NodeJS.Timeout | null;
   accelPosRequested: number | null;
+  family: string;
 }
 
 const ACCEL_POS_NAMES: Readonly<Record<number, string>> = {
@@ -52,6 +57,7 @@ const ACCEL_POS_NAMES: Readonly<Record<number, string>> = {
 
 const ALL_CAL_TYPES: readonly CalibrationType[] = [
   'accelerometer',
+  'simple_accelerometer',
   'gyroscope',
   'compass',
   'level_horizon',
@@ -113,6 +119,11 @@ export class CalibrationService implements ManagedService {
     return ALL_CAL_TYPES.map((t) => vehicle.adapter.getCalibrationStrategy(t));
   }
 
+  listSessions(vehicleKey: VehicleKey) {
+    this.vehicles.getSession(vehicleKey);
+    return [...this.sessions.values()].filter(s => s.vehicleKey === vehicleKey).map(s => this.toView(s));
+  }
+
   getCalibrationSession(sessionId: string): CalibrationSessionView {
     const s = this.sessions.get(sessionId);
     if (!s) {
@@ -125,7 +136,7 @@ export class CalibrationService implements ManagedService {
     vehicleKey: VehicleKey,
     type: CalibrationType,
     auth: AuthorizationContext,
-    options?: { timeoutMs?: number },
+    options?: { timeoutMs?: number; compassMask?: number; reviewCompass?: boolean },
   ): Promise<CalibrationSessionView> {
     this.security.assertAuthorized(auth, `calibration:${type}`, vehicleKey);
     const vehicle = this.vehicles.getSession(vehicleKey);
@@ -136,9 +147,17 @@ export class CalibrationService implements ManagedService {
       }
     }
 
+    const mask = options?.compassMask ?? 0;
+    if (!ALL_CAL_TYPES.includes(type) || !Number.isInteger(mask) || mask < 0 || mask > 255 ||
+        ((mask || options?.reviewCompass) && (type !== 'compass' || vehicle.adapter.family !== 'ardupilot'))) {
+      throw new GcsError('VALIDATION_ERROR', 'Invalid calibration type or compass settings');
+    }
     const strategy = vehicle.adapter.getCalibrationStrategy(type);
     const sessionId = crypto.randomUUID();
-    const timeoutMs = options?.timeoutMs ?? 15000;
+    const timeoutMs = options?.timeoutMs ?? 120000;
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 900000) {
+      throw new GcsError('VALIDATION_ERROR', 'Invalid calibration timeout');
+    }
 
     const session: InternalCalSession = {
       sessionId,
@@ -160,7 +179,12 @@ export class CalibrationService implements ManagedService {
       endedAtMs: null,
       abortController: new AbortController(),
       timer: null,
+      family: vehicle.adapter.family,
       accelPosRequested: null,
+      compassMask: mask,
+      reviewCompass: options?.reviewCompass ?? false,
+      compassReports: {},
+      radioEndpoints: {},
     };
     this.sessions.set(sessionId, session);
 
@@ -182,10 +206,10 @@ export class CalibrationService implements ManagedService {
     }
 
     // Physical safety preconditions
-    if (vehicle.connectionStatus !== 'connected') {
+    if (vehicle.connectionStatus !== 'connected' || Date.now() - vehicle.lastHeartbeatAtMs > 5000) {
       return this.failSession(session, 'Vehicle must be connected before calibration');
     }
-    if (vehicle.state.armed) {
+    if (vehicle.state.armed !== false) {
       return this.failSession(session, 'Vehicle must be disarmed before calibration (safety precondition)');
     }
 
@@ -209,7 +233,7 @@ export class CalibrationService implements ManagedService {
 
     if (session.type === 'radio') {
       const rc = vehicle.state.rcChannels;
-      if (!rc.value || rc.value.chancount === 0) {
+      if (!rc.value || rc.value.chancount === 0 || Date.now() - rc.receivedAtMs > 3000) {
         this.failSession(session, 'No RC_CHANNELS telemetry available for radio calibration');
         return;
       }
@@ -228,7 +252,7 @@ export class CalibrationService implements ManagedService {
         targetSystem: vehicle.identity.systemId,
         targetComponent: vehicle.identity.componentId,
         command: 42424, // MAV_CMD_DO_START_MAG_CAL
-        params: [0, 1, 1, 0, 0, 0, 0],
+        params: [session.compassMask, 0, session.reviewCompass ? 0 : 1, 0, 0, 0, 0],
         timeoutMs: 3000,
         signal: session.abortController.signal,
       });
@@ -237,7 +261,7 @@ export class CalibrationService implements ManagedService {
         this.failSession(session, `Compass calibration start rejected: ${res.resultName}`);
         return;
       }
-      if (this.isActiveState(session.state)) {
+      if (session.state === 'WaitingForFirmwareResponse') {
         session.state = 'InProgress';
         this.emitProgress(session, 'Rotate vehicle around all axes for compass calibration');
       }
@@ -250,6 +274,7 @@ export class CalibrationService implements ManagedService {
     else if (session.type === 'compass') p[1] = 1;
     else if (session.type === 'barometer') p[2] = 1;
     else if (session.type === 'accelerometer') p[4] = 1;
+    else if (session.type === 'simple_accelerometer') p[4] = 4;
     else if (session.type === 'level_horizon') p[4] = 2;
     else if (session.type === 'airspeed') p[5] = 2;
 
@@ -268,7 +293,8 @@ export class CalibrationService implements ManagedService {
         timeoutMs: session.timeoutMs,
         signal: session.abortController.signal,
         onProgress: (pct) => {
-          if (this.isActiveState(session.state)) {
+          if (this.isActiveState(session.state) && session.state !== 'WaitingForOperatorConfirmation' && pct <= 100) {
+            this.armSessionTimeout(session);
             session.state = 'InProgress';
             session.progressPct = Math.max(session.progressPct, pct);
             this.emitProgress(session, `Firmware calibration progress ${session.progressPct}%`);
@@ -279,6 +305,11 @@ export class CalibrationService implements ManagedService {
         if (!this.isActiveState(session.state)) return;
         session.acknowledgements.push(`PREFLIGHT_CALIBRATION:${res.resultName}`);
         if (res.accepted) {
+          // Acceptance can precede orientation requests or PX4's terminal status.
+          if (vehicle.adapter.family === 'px4' || session.type === 'accelerometer') {
+            this.emitProgress(session, 'Command accepted, waiting for firmware result');
+            return;
+          }
           this.completeSession(session, { ack: res.resultName });
         } else {
           this.failSession(session, `Calibration rejected by firmware: ${res.resultName}`);
@@ -298,10 +329,37 @@ export class CalibrationService implements ManagedService {
     }
 
     const vehicle = this.vehicles.getSession(session.vehicleKey);
+    if (vehicle.state.armed !== false || vehicle.connectionStatus !== 'connected' ||
+        Date.now() - vehicle.lastHeartbeatAtMs > 5000) {
+      return this.failSession(session, 'Lost disarmed vehicle precondition');
+    }
+    if (action !== 'confirm' && action !== session.pendingOperatorAction) {
+      throw new GcsError('CONFLICT', 'Operator response does not match the current step');
+    }
     if (session.type === 'radio') {
+      const moved = Object.values(session.radioEndpoints).filter(r => r.samples > 1 && r.max > r.min);
+      if (!moved.length || Date.now() - vehicle.state.rcChannels.receivedAtMs > 3000) {
+        throw new GcsError('PRECONDITION_FAILED', 'Capture fresh RC movement before confirming');
+      }
+      this.completeSession(session, { captureOnly: true, endpoints: structuredClone(session.radioEndpoints) });
+      return this.toView(session);
+    }
+    if (session.type === 'compass' && session.reviewCompass) {
+      if (action !== 'accept_compass') throw new GcsError('PRECONDITION_FAILED', 'Explicit compass acceptance required');
       session.state = 'AwaitingVerification';
-      const rc = vehicle.state.rcChannels.value;
-      this.completeSession(session, { action, capturedChannels: rc?.channels ?? [] });
+      try {
+        const result = await this.msCommands.execute({
+          vehicleKey: session.vehicleKey, linkId: vehicle.identity.linkId,
+          targetSystem: vehicle.identity.systemId, targetComponent: vehicle.identity.componentId,
+          command: 42425, params: [session.compassMask], signal: session.abortController.signal,
+        });
+        if (session.state === 'AwaitingVerification') {
+          if (result.accepted) this.completeSession(session, { acceptedMask: session.compassMask, reports: session.compassReports });
+          else this.failSession(session, result.resultName);
+        }
+      } catch (err) {
+        if (this.isActiveState(session.state)) this.failSession(session, (err as Error).message);
+      }
       return this.toView(session);
     }
 
@@ -312,15 +370,21 @@ export class CalibrationService implements ManagedService {
       session.operatorPrompt = null;
       session.pendingOperatorAction = null;
       this.armSessionTimeout(session);
-      await this.msCommands.execute({
-        vehicleKey: session.vehicleKey,
-        linkId: vehicle.identity.linkId,
-        targetSystem: vehicle.identity.systemId,
-        targetComponent: vehicle.identity.componentId,
-        command: 42429, // MAV_CMD_ACCELCAL_VEHICLE_POS
-        params: [pos],
-        timeoutMs: 3000,
-      });
+      try {
+        const response = await this.msCommands.execute({
+          vehicleKey: session.vehicleKey,
+          linkId: vehicle.identity.linkId,
+          targetSystem: vehicle.identity.systemId,
+          targetComponent: vehicle.identity.componentId,
+          command: 42429, // MAV_CMD_ACCELCAL_VEHICLE_POS
+          params: [pos],
+          timeoutMs: 3000,
+          signal: session.abortController.signal,
+        });
+        if (!response.accepted && this.isActiveState(session.state)) this.failSession(session, response.resultName);
+      } catch (error) {
+        if (this.isActiveState(session.state)) this.failSession(session, (error as Error).message);
+      }
     }
 
     return this.toView(session);
@@ -338,22 +402,29 @@ export class CalibrationService implements ManagedService {
       session.timer = null;
     }
     session.state = 'Cancelled';
+    session.operatorPrompt = null;
+    session.pendingOperatorAction = null;
     session.cancellable = false;
     session.endedAtMs = Date.now();
     session.abortController.abort();
 
     const vehicle = this.vehicles.findSession(session.vehicleKey);
-    if (vehicle && session.type === 'compass' && vehicle.adapter.family === 'ardupilot') {
+    if (vehicle && session.type !== 'radio' && (session.family === 'px4' ||
+        (session.type === 'compass' && session.family === 'ardupilot'))) {
       await this.msCommands
         .execute({
           vehicleKey: session.vehicleKey,
           linkId: vehicle.identity.linkId,
           targetSystem: vehicle.identity.systemId,
           targetComponent: vehicle.identity.componentId,
-          command: 42426, // MAV_CMD_DO_CANCEL_MAG_CAL
+          command: session.family === 'px4' ? 241 : 42426,
+          params: session.family === 'px4' ? [0,0,0,0,0,0,0] : [session.compassMask],
           timeoutMs: 1500,
         })
-        .catch(() => {});
+        .then(result => session.acknowledgements.push('Cancel: ' + result.resultName))
+        .catch(() => session.acknowledgements.push('Firmware cancellation unconfirmed'));
+    } else if (session.type !== 'radio') {
+      session.acknowledgements.push('Local cancellation only, check firmware state');
     }
 
     this.persistSession(session);
@@ -367,16 +438,50 @@ export class CalibrationService implements ManagedService {
     );
     if (!active) return;
 
+    if (pkt.msgName === 'HEARTBEAT' && (Number(pkt.fields.base_mode) & 128)) {
+      this.failSession(active, 'Vehicle armed during calibration');
+      return;
+    }
+    if (active.type === 'radio' && pkt.msgName === 'RC_CHANNELS') {
+      const count = Math.min(18, Number(pkt.fields.chancount));
+      for (let channel = 1; channel <= count; channel++) {
+        const value = Number(pkt.fields['chan' + channel + '_raw']);
+        if (!Number.isFinite(value) || value <= 0 || value >= 65535) continue;
+        const r = active.radioEndpoints[channel] ??= { min: value, max: value, latest: value, samples: 0 };
+        r.min = Math.min(value, r.min);
+        r.max = Math.max(value, r.max);
+        r.latest = value;
+        r.samples++;
+      }
+      return;
+    }
     if (pkt.msgName === 'STATUSTEXT') {
+      if (active.type === 'radio') return;
       const text = String(pkt.fields.text ?? '');
+      const px4Result = /^\[cal\] calibration done:\s*(\w+)/i.exec(text);
+      const expected: Partial<Record<CalibrationType, string[]>> = {
+        accelerometer: ['accel'], gyroscope: ['gyro'], level_horizon: ['level'],
+        compass: ['mag'], barometer: ['baro', 'pressure'], airspeed: ['airspeed'],
+      };
+      if (px4Result && !expected[active.type]?.includes(px4Result[1]!.toLowerCase())) return;
       active.firmwareMessages.push(text);
-      if (/calibration failed/i.test(text)) {
+      if (active.firmwareMessages.length > 100) active.firmwareMessages.shift();
+      if (px4Result && active.family === 'px4') {
+        this.completeSession(active, { firmwareResult: text });
+      } else if (active.family === 'px4' && /^\[cal\] /i.test(text)) {
+        if (/calibration (failed|cancelled)/i.test(text)) return void this.failSession(active, text);
+        const progress = /progress.*?(\d+)%?/i.exec(text);
+        if (progress) active.progressPct = Math.min(99, Number(progress[1]));
+        active.operatorPrompt = text.slice(6);
+        this.armSessionTimeout(active);
+        this.emitProgress(active, active.operatorPrompt);
+      } else if (/calibration failed/i.test(text)) {
         this.failSession(active, text);
       }
       return;
     }
 
-    if (pkt.msgName === 'COMMAND_LONG' && Number(pkt.fields.command) === 42429 && active.type === 'accelerometer') {
+    if (active.family === 'ardupilot' && pkt.msgName === 'COMMAND_LONG' && Number(pkt.fields.command) === 42429 && active.type === 'accelerometer') {
       const pos = Number(pkt.fields.param1 ?? 0);
       if (pos === 16777215) {
         active.state = 'AwaitingVerification';
@@ -395,27 +500,38 @@ export class CalibrationService implements ManagedService {
       return;
     }
 
-    if (pkt.msgName === 'MAG_CAL_PROGRESS' && active.type === 'compass') {
+    if (active.family !== 'ardupilot' || active.type !== 'compass' || !['MAG_CAL_PROGRESS','MAG_CAL_REPORT'].includes(pkt.msgName) ||
+        active.state === 'WaitingForOperatorConfirmation' || active.state === 'AwaitingVerification') return;
+    const id = Number(pkt.fields.compass_id);
+    if (!Number.isInteger(id) || id < 0 || id > 7) return;
+    const bit = 1 << id;
+    if (!active.compassMask) active.compassMask = Number(pkt.fields.cal_mask) || bit;
+    if (!(active.compassMask & bit)) return;
+    this.armSessionTimeout(active);
+    if (pkt.msgName === 'MAG_CAL_PROGRESS') {
       active.state = 'InProgress';
-      active.progressPct = Number(pkt.fields.completion_pct ?? active.progressPct);
-      this.armSessionTimeout(active);
-      this.emitProgress(active, `Compass calibration ${active.progressPct}%`);
+      active.progressPct = Math.min(99, Number(pkt.fields.completion_pct));
+      this.emitProgress(active, 'Compass ' + id + ' progress ' + active.progressPct + '%');
       return;
     }
-
-    if (pkt.msgName === 'MAG_CAL_REPORT' && active.type === 'compass') {
-      const calStatus = Number(pkt.fields.cal_status ?? 5);
-      const fitness = Number(pkt.fields.fitness ?? 0);
-      if (calStatus === 4) {
-        active.state = 'AwaitingVerification';
-        this.completeSession(active, {
-          calStatus,
-          fitness,
-          offsets: [pkt.fields.ofs_x, pkt.fields.ofs_y, pkt.fields.ofs_z],
-        });
-      } else {
-        this.failSession(active, `Compass calibration failed with status ${calStatus}`);
-      }
+    const status = Number(pkt.fields.cal_status);
+    if (status !== 4) return void this.failSession(active, 'Compass ' + id + ' failed with status ' + status);
+    const f = pkt.fields;
+    active.compassReports[id] = {
+      fitness: Number(f.fitness), offsets: [Number(f.ofs_x), Number(f.ofs_y), Number(f.ofs_z)],
+      saved: Number(f.autosaved) === 1,
+    };
+    const reported = Object.keys(active.compassReports).reduce((bits, n) => bits | (1 << Number(n)), 0);
+    if (reported !== active.compassMask) return;
+    if (active.reviewCompass) {
+      active.state = 'WaitingForOperatorConfirmation';
+      active.pendingOperatorAction = 'accept_compass';
+      active.operatorPrompt = 'Review each compass report before accepting offsets';
+      this.emitProgress(active, active.operatorPrompt);
+    } else if (Object.values(active.compassReports).every(r => r.saved)) {
+      this.completeSession(active, { reports: active.compassReports });
+    } else {
+      this.failSession(active, 'Firmware did not confirm saving every compass');
     }
   }
 
@@ -457,6 +573,9 @@ export class CalibrationService implements ManagedService {
       session.timer = null;
     }
     session.state = 'Failed';
+    session.abortController.abort();
+    session.operatorPrompt = null;
+    session.pendingOperatorAction = null;
     session.cancellable = false;
     session.failureReason = reason;
     session.endedAtMs = Date.now();
@@ -483,7 +602,7 @@ export class CalibrationService implements ManagedService {
       result: {
         progressPct: s.progressPct,
         failureReason: s.failureReason,
-        verificationResult: s.verificationResult,
+        verificationResult: structuredClone(s.verificationResult),
         acknowledgements: s.acknowledgements,
       },
     });
@@ -528,7 +647,11 @@ export class CalibrationService implements ManagedService {
       failureReason: s.failureReason,
       cancellable: s.cancellable,
       requiresControlledHardwareValidation: s.requiresControlledHardwareValidation,
-      verificationResult: s.verificationResult,
+      verificationResult: structuredClone(s.verificationResult),
+      compassMask: s.compassMask,
+      reviewCompass: s.reviewCompass,
+      compassReports: structuredClone(s.compassReports),
+      radioEndpoints: structuredClone(s.radioEndpoints),
       startedAtMs: s.startedAtMs,
       endedAtMs: s.endedAtMs,
     };

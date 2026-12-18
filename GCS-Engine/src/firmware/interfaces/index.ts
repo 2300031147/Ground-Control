@@ -55,8 +55,8 @@ export interface FirmwareAdapter {
     customSubmode: number;
   } | null;
 
-  encodeParamWireValue(logicalValue: number, mavParamType: number): number;
-  decodeParamWireValue(wireValue: number, mavParamType: number): number;
+  encodeParamWireValue(logicalValue: number, mavParamType: number): number | Uint8Array;
+  decodeParamWireValue(wireValue: number, mavParamType: number, rawValue?: Uint8Array): number;
   getParameterMetadata(paramName: string): ParameterMetadata | undefined;
 
   getCalibrationStrategy(type: CalibrationType): CalibrationStrategyInfo;

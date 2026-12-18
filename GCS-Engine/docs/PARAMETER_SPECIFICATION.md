@@ -11,5 +11,5 @@
 
 ## 3. Metadata, Safety & Verified Writes
 - Metadata model: `{ name, type, defaultValue, min, max, step, units, enumValues, bitmaskFlags, readOnly, rebootRequired, safetyCritical, description }`.
-- Writes require explicit authorization (`authorized: true`), reject `readOnly` parameters, validate min/max/enum constraints, snapshot previous value into SQLite parameter history, send `PARAM_SET`, and confirm returned `PARAM_VALUE` matches target value within tolerance before declaring success.
+- Writes require explicit authorization (`authorized: true`), reject `readOnly` parameters, validate min/max/enum constraints, snapshot previous value into SQLite parameter history, send `PARAM_SET`, and confirm returned `PARAM_VALUE` matches the encoded target type and value before declaring success.
 - Backups & Restore: Full parameter snapshots stored in SQLite; `compareParameters` diffs live vs backup or two backups; `restoreBackup` skips read-only params and verifies every restored parameter.

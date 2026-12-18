@@ -107,19 +107,21 @@ export class PX4Adapter implements FirmwareAdapter {
 
   // PX4 supports integer types via IEEE-754 float bits or numeric value depending on PARAM_UNION capability;
   // in standard MAVLink JS/numeric representation we keep numeric value for REAL32 and int32 bit-preserving when INT32.
-  encodeParamWireValue(logicalValue: number, mavParamType: number): number {
-    if (mavParamType === 6 || mavParamType === 5) {
-      // Preserve integer value directly when using numeric float32 slot or int32
-      return Math.trunc(logicalValue);
-    }
-    return logicalValue;
+  encodeParamWireValue(value: number, type: number): number | Uint8Array {
+    if (type < 1 || type > 6) return value;
+    const slot = Buffer.alloc(4);
+    if (type % 2) slot.writeUIntLE(value, 0, 1 << ((type - 1) >> 1));
+    else slot.writeIntLE(value, 0, 1 << ((type - 1) >> 1));
+    return slot;
   }
 
-  decodeParamWireValue(wireValue: number, mavParamType: number): number {
-    if (mavParamType === 6 || mavParamType === 5) {
-      return Math.trunc(wireValue);
-    }
-    return wireValue;
+  decodeParamWireValue(value: number, type: number, raw?: Uint8Array): number {
+    if (type < 1 || type > 6) return value;
+    const slot = Buffer.alloc(4);
+    if (raw) slot.set(raw);
+    else slot.writeFloatLE(value);
+    const bytes = 1 << ((type - 1) >> 1);
+    return type % 2 ? slot.readUIntLE(0, bytes) : slot.readIntLE(0, bytes);
   }
 
   getParameterMetadata(paramName: string): ParameterMetadata | undefined {
@@ -128,6 +130,8 @@ export class PX4Adapter implements FirmwareAdapter {
 
   getCalibrationStrategy(type: CalibrationType): CalibrationStrategyInfo {
     switch (type) {
+      case 'simple_accelerometer':
+        return { type, supported: false, requiresControlledHardwareValidation: true, reason: 'Use full accelerometer calibration on PX4' };
       case 'accelerometer':
       case 'compass':
       case 'airspeed':
