@@ -6,6 +6,7 @@ import {
   Save,
   Settings,
   HelpCircle,
+  SlidersHorizontal,
   Wifi,
   WifiOff,
   Bell,
@@ -22,6 +23,7 @@ const NAV_ITEMS = [
   { id: 'recordings', label: 'Recordings & Logs', icon: Save },
   { id: 'settings', label: 'Engine & Parameters', icon: Settings },
   { id: 'help', label: 'Diagnostics & Guide', icon: HelpCircle },
+  { id: 'calibration', label: 'Calibration & Setup', icon: SlidersHorizontal },
 ];
 
 export default function TopNavbar({

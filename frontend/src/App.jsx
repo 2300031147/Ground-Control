@@ -8,6 +8,7 @@ import SpeedAltitudeChart from './components/SpeedAltitudeChart.jsx';
 import MapControls from './components/MapControls.jsx';
 import ConnectionDrawer from './components/ConnectionDrawer.jsx';
 import SecondaryViews from './components/SecondaryViews.jsx';
+import CalibrationDashboard from './components/CalibrationDashboard.jsx';
 import { connectGcsEvents, gcsApi } from './api/gcsClient.js';
 import {
   INITIAL_GRAPH_SERIES,
@@ -57,6 +58,8 @@ export default function App() {
   const [recordings, setRecordings] = useState([]);
   const [diagnostics, setDiagnostics] = useState([]);
   const [videoStream, setVideoStream] = useState(null);
+  const [liveTelemetry, setLiveTelemetry] = useState(null);
+  const [calibrationEvent, setCalibrationEvent] = useState(null);
   const [alerts, setAlerts] = useState([]);
   const [toast, setToast] = useState(null);
 
@@ -113,6 +116,7 @@ export default function App() {
         if (evt.type === 'TelemetryUpdated' && evt.payload?.snapshot) {
           const snap = evt.payload.snapshot;
           if (snap.vehicleKey === activeVehicleKey || !activeVehicleKey) {
+            setLiveTelemetry(snap);
             const gPos = snap.flight?.globalPosition?.value;
             const hud = snap.flight?.vfrHud?.value;
             const bat = Object.values(snap.batteries || {})[0]?.value;
@@ -149,6 +153,16 @@ export default function App() {
             setLiveVehicles(v.vehicles || []);
             setActiveVehicleKey(v.activeVehicleKey || null);
           }).catch(() => {});
+        } else if (
+          evt.type === 'CalibrationProgress' ||
+          evt.type === 'CalibrationCompleted' ||
+          evt.type === 'CalibrationFailed'
+        ) {
+          if (evt.payload?.session) {
+            setCalibrationEvent(evt.payload.session);
+          } else if (evt.payload) {
+            setCalibrationEvent(evt.payload);
+          }
         } else if (evt.type === 'DiagnosticRaised') {
           setAlerts((prev) => [
             {
@@ -397,6 +411,25 @@ export default function App() {
             <SpeedAltitudeChart series={graphSeries} />
           </main>
         </div>
+      ) : activeTab === 'calibration' ? (
+        <CalibrationDashboard
+          backendStatus={backendStatus}
+          activeVehicleKey={activeVehicleKey}
+          drone={selectedStation.drone}
+          liveTelemetry={liveTelemetry}
+          calibrationEvent={calibrationEvent}
+          onShowToast={showToast}
+          onBackToMission={() => setActiveTab('mission')}
+          onUpdateBatteryCapacity={(cap) => {
+            setStations((prev) =>
+              prev.map((st) =>
+                st.id === selectedStationId
+                  ? { ...st, drone: { ...st.drone, mahTotal: cap, packTotalMah: cap } }
+                  : st,
+              ),
+            );
+          }}
+        />
       ) : (
         <SecondaryViews
           tab={activeTab}

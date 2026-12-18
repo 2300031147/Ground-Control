@@ -160,4 +160,28 @@ export const gcsApi = {
       method: 'POST',
       body: JSON.stringify({ pitchDeg, yawDeg, auth: { authorized: true, actor } }),
     }),
+
+  supportedCalibrations: (key) =>
+    apiFetch(`/api/vehicles/${encodeURIComponent(key)}/calibration/supported`),
+  startCalibration: (key, type, actor = 'operator') =>
+    apiFetch(`/api/vehicles/${encodeURIComponent(key)}/calibration/start`, {
+      method: 'POST',
+      body: JSON.stringify({ type, auth: { authorized: true, actor } }),
+    }),
+  getCalibrationSession: (sessionId) =>
+    apiFetch(`/api/calibration/${encodeURIComponent(sessionId)}`),
+  confirmCalibration: (sessionId, action) =>
+    apiFetch(`/api/calibration/${encodeURIComponent(sessionId)}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify(action ? { action } : {}),
+    }),
+  cancelCalibration: (sessionId) =>
+    apiFetch(`/api/calibration/${encodeURIComponent(sessionId)}/cancel`, {
+      method: 'POST',
+    }),
+  sendCommand: (key, command, params = [], actor = 'operator') =>
+    apiFetch(`/api/vehicles/${encodeURIComponent(key)}/commands`, {
+      method: 'POST',
+      body: JSON.stringify({ command, params, authorized: true, actor }),
+    }),
 };
