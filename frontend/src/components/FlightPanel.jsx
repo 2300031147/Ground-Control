@@ -38,6 +38,7 @@ export default function FlightPanel({ controller, snap, online, warnings, prefs,
   const id = controller?.identity.vehicleKey;
   const ready = online && controller?.identity.trusted && snap && controller.heartbeatAgeMs < 3000;
   const armed = controller?.armed;
+  const pxQuad = controller?.identity.firmwareFamily === 'px4' && controller.identity.mavType === 2;
   function action(label, path, body = {}, valid = true) {
     if(path.startsWith('camera/'))body={...body,targetCompId:cameraTarget};
     if(path.startsWith('gimbal/'))body={...body,targetCompId:manager};
@@ -54,7 +55,7 @@ export default function FlightPanel({ controller, snap, online, warnings, prefs,
               !latest?.identity.trusted ||
               latest.connectionStatus !== 'connected' ||
               !(latest.heartbeatAgeMs < 3000) ||
-              latest.armed !== armed
+              latest.firstSeenAtMs !== controller.firstSeenAtMs || latest.armed !== armed
             )
               throw Error('Vehicle state changed. Review before sending.');
             return vehicle(id, path, { ...body, auth });
@@ -174,10 +175,10 @@ export default function FlightPanel({ controller, snap, online, warnings, prefs,
         {action('Set mode', 'flight/mode', { mode }, !!mode.trim())}
         <Fields values={target} change={setTarget} />
         {action(
-          'Take off',
+          pxQuad ? 'Take off · metres above launch' : 'Take off · firmware altitude',
           'flight/takeoff',
-          { altitudeM: target.altM },
-          armed === true && !!fix && target.altM > 0,
+          { altitudeM: target.altM, ...(pxQuad ? {reference:"above-launch"} : {}) },
+          armed === true && !!fix && target.altM > 0 && (!pxQuad || snap?.flight?.landedState===1),
         )}
         {action(
           'Go to',

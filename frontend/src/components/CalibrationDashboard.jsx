@@ -1,11 +1,14 @@
-const Bench = React.lazy(()=>import('./Bench.jsx').then(m=>({default:m.Bench})));
+import {CompassControls,CompassGraph} from './CompassCalibration.jsx';
+import React, { useEffect, useState } from 'react';
+import { SetupSummary, setupGroups, warningGroup } from './SetupSummary.jsx';
+import { Stick } from './Station.jsx';
+import './setup-navigation.css';
 import {RadioMapping, MotorMapper, SensorChecks} from './Commissioning.jsx';
 import {rotations as orientations} from '../planning/rotations.js';
 import {Maintenance} from './VehicleLab.jsx';
 import { CalibrationChoices } from './FirmwareSetup.jsx';
 import { copter } from '../planning/firmware.js';
 import { extraSections, Overview, Firmware } from './SetupTools.jsx';
-import React, { useEffect, useState } from 'react';
 import {
   Compass,
   Cpu,
@@ -22,12 +25,15 @@ import {
   ShieldAlert,
   ArrowLeft,
 } from 'lucide-react';
+const Bench = React.lazy(()=>import('./Bench.jsx').then(m=>({default:m.Bench})));
 const ParameterWorkspace = React.lazy(() => import('./ParameterWorkspace.jsx'));
 import { current } from '../api/useFlightData.js';
 import { gcsApi, vehicleRequest, loadSetup } from '../api/gcsClient.js';
 
 const CALIBRATION_SECTIONS = [
   ...extraSections.slice(0, 3),
+  {id:'joystick', label:'Joystick', icon:Radio},
+  {id:'diagnostics',label:'Diagnostics',icon:Gauge},
   { id: 'firmwareSetup', label: 'Firmware Setup', sub: 'Mode, output & tuning groups', icon: Cpu, scope: /.*/ },
   {id:'maintenance',label:'Maintenance',sub:'Bind, monitor, reboot & reset',icon:Cpu},
   { id:'bench', label:'Bench Setup', sub:'Battery meter, switches & ESCs', icon:Gauge },
@@ -97,6 +103,7 @@ const fmt = (n, digits = 2) => (Number.isFinite(n) ? n.toFixed(digits) : '—');
 
 export default function CalibrationDashboard({
   section,
+  joystickSettings,
   setSection,
   activeVehicleKey: key,
   vehicle,
@@ -114,7 +121,10 @@ export default function CalibrationDashboard({
   const sections = CALIBRATION_SECTIONS.map((c) =>
     specific[c.id] ? { ...c, scope: specific[c.id], sub: 'Firmware parameters' } : c,
   );
-  const category = sections.find((c) => c.id === section && c.scope);
+  const groups = setupGroups(px4);
+  const group = groups.find(g=>g.ids.includes(section)) ?? groups[0];
+  const byId = Object.fromEntries(sections.map(item=>[item.id,item]));
+  const category = sections.find((c) => c.id === section && c.scope && section !== "gps");
   const parametersOpen = section === 'parameters' || Boolean(category?.scope) || section === 'firmware';
   const [setup, setSetup] = useState(null);
   const [session, setSession] = useState(null);
@@ -370,14 +380,14 @@ export default function CalibrationDashboard({
     ),
   ].slice(-4);
   return (
-    <div className="cal-dashboard">
+    <div className="cal-dashboard setup-dashboard">
       {/* Left Calibration Menu Sidebar */}
       <aside className="cal-sidebar" aria-label="Calibration Sections">
         <div className="cal-sidebar-header">
           <div>
             <div style={{ fontSize: 13, fontWeight: 700 }}>Calibration &amp; Setup</div>
             <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 2 }}>
-              {isLive ? key : 'No live controller'}
+              {isLive ? (px4 ? 'PX4' : vehicle.identity.firmwareFamily === 'ardupilot' ? 'ArduPilot' : vehicle.identity.firmwareFamily) + ' · System ' + vehicle.identity.systemId : 'No live controller'}
             </div>
           </div>
           <button
@@ -391,31 +401,25 @@ export default function CalibrationDashboard({
           </button>
         </div>
 
-        <div className="cal-nav-list">
-          {sections.map((item) => {
-            const Icon = item.icon;
-            const active = section === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className={`cal-nav-item ${active ? 'active' : ''}`}
-                aria-pressed={active}
-                onClick={() => setSection(item.id)}
-              >
-                <div className="cal-nav-icon">
-                  <Icon size={15} />
-                </div>
-                <div style={{ textAlign: 'left', minWidth: 0 }}>
-                  <div className="cal-nav-title">{item.label}</div>
-                  <div className="cal-nav-sub">{item.sub}</div>
-                </div>
-              </button>
-            );
+        <nav className="cal-nav-list" aria-label="Vehicle setup">
+          {groups.map(item=>{
+            const id=item.ids[0], Icon=byId[id].icon;
+            const selected=group===item;
+            const issue=isLive && warnings.some(w=>warningGroup(w)===id);
+            return <button type="button" key={id} className={'cal-nav-item'+(selected?' active':'')}
+              aria-pressed={selected} onClick={()=>setSection(id)}>
+              <span className="cal-nav-icon"><Icon size={15}/></span>
+              <span className="cal-nav-title">{item.label}</span>
+              {issue&&<span className="setup-dot" aria-label="Check warnings" />}
+            </button>;
           })}
-        </div>
+        </nav>
       </aside>
-
+      <div className="setup-body">
+        {group.ids.length>1&&<nav className="setup-choices" aria-label={group.label+' options'}>
+          {group.ids.map(id=><button key={id} type="button" aria-pressed={section===id}
+            onClick={()=>setSection(id)}>{byId[id].label}</button>)}
+        </nav>}
       {section === 'firmware' ? (
         <main className="cal-workspace">
           <Firmware />
@@ -423,8 +427,8 @@ export default function CalibrationDashboard({
       ) : parametersOpen ? (
         <React.Suspense fallback={<main className="cal-workspace">Loading parameter controls…</main>}>
         <ParameterWorkspace
-          key={section}
-          category={category}
+          key={section + ':' + vehicle?.firstSeenAtMs}
+          category={category} openParameters={()=>setSection('parameters')}
           vehicleKey={key}
           online={isLive}
           trusted={Boolean(trusted)}
@@ -434,21 +438,11 @@ export default function CalibrationDashboard({
         </React.Suspense>
       ) : (
         <main className="cal-workspace">
-          <div className="strip-card" style={{ padding: 14, gap: 9, flexShrink: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-              <strong>
-                {isLive
-                  ? vehicle.identity.firmwareFamily +
-                    ' · ' +
-                    snap.flight.modeName +
-                    ' · ' +
-                    (snap.flight.armed ? 'ARMED' : 'Disarmed')
-                  : 'Connect a flight controller to view live readings'}
-              </strong>
-              <span>
-                {syncing ? 'Downloading parameters…' : setup?.indexed ? setup.total + ' parameters' : 'Not synced'}
-              </span>
-              <span>{imu?.sourceMessage ?? 'Waiting for scaled IMU'}</span>
+          <div className="setup-status">
+            <div className="setup-actions">
+              {section==='overview'&&<h2 className="cal-title">Summary</h2>}
+              <span title={isLive?key:undefined}>{!isLive?'Connect a flight controller':syncing?'Syncing…':setup?.indexed?setup.total+' parameters':'Not synced'}</span>
+              {isLive&&!trusted&&<span>Read only</span>}
               <button
                 className="btn-ghost"
                 disabled={!isLive || busy || syncing || active}
@@ -470,14 +464,10 @@ export default function CalibrationDashboard({
                 {trusted ? 'Revoke trust' : 'Trust controller'}
               </button>
             </div>
-            {!trusted && isLive && (
-              <small>Read only · Trust the controller to enable calibration and configuration.</small>
-            )}
-            {warnings.map((w) => (
-              <div key={w} style={{ color: '#F59E0B' }}>
-                {w}
-              </div>
-            ))}
+            {isLive && warnings.length>0&&<div className="setup-warnings" role="status">
+              <AlertTriangle size={15} aria-label="Controller warnings"/>
+              {warnings.map(w=><span key={w}>{w.replace(/^PreArm:\s*/i,'')}</span>)}
+            </div>}
             {error && (
               <div role="alert" style={{ color: '#ef6666' }}>
                 {error}
@@ -486,7 +476,7 @@ export default function CalibrationDashboard({
           </div>
           {isLive && (
             <>
-              {session && (
+              {session && (active || section!=='overview') && (
                 <div className="strip-card cal-session-banner">
                   <div
                     style={{
@@ -546,6 +536,7 @@ export default function CalibrationDashboard({
                   {session.firmwareMessages?.length>0&&<details><summary>Firmware calibration messages</summary>
                     {session.firmwareMessages.map((m,i)=><p key={i}>{m}</p>)}
                   </details>}
+                  <CompassGraph session={session}/>
                   {Object.entries(session.compassReports ?? {}).map(([id, report]) => (
                     <div key={id}>
                       Compass {Number(id) + 1} · Fitness {fmt(report.fitness)} · Offsets{' '}
@@ -560,23 +551,21 @@ export default function CalibrationDashboard({
 
               {/* 1. ACCELEROMETER */}
               {section==='bench'&&isLive&&setup?.vehicle.identity.vehicleKey===key&&<React.Suspense fallback={<p>Loading bench controls…</p>}><Bench key={key+vehicle.firstSeenAtMs} id={key} setup={setup} snap={snap} enabled={ready&&!active&&setup.indexed} apply={apply}/></React.Suspense>}
-              {section==='radio'&&<RadioMapping id={key} enabled={ready&&!active&&setup?.indexed} apply={apply}/>}
               {section==='motors'&&setup&&<MotorMapper id={key} data={setup} enabled={ready&&!active&&setup.indexed} review={apply}/>}
-              {['overview','calibrationOptions'].includes(section)&&<SensorChecks id={key} setup={setup} snap={snap} enabled={ready&&!active&&setup?.indexed} apply={apply}/>}
+              {section==='diagnostics'&&<SensorChecks id={key} setup={setup} snap={snap} enabled={ready&&!active&&setup?.indexed} apply={apply}/>}
               {section==='maintenance'&&<Maintenance controller={vehicle} snap={snap} ready={ready&&!active} setup={setup}/>}
               {section === 'calibrationOptions' && (
                 <CalibrationChoices key={key+vehicle.firstSeenAtMs} setup={setup} disabled={!ready || active} start={startCalibrationWorkflow} />
               )}
-              {section === 'overview' && <Overview snap={snap} vehicle={vehicle} setup={setup} />}
+              {section==='overview'&&<SetupSummary vehicle={vehicle} snap={snap} setup={setup} px4={px4} select={setSection} warnings={warnings}/>}
+              {section==='joystick'&&<div className="tools"><Stick id={key} settings={joystickSettings}/></div>}
+              {section === 'diagnostics' && <Overview snap={snap} vehicle={vehicle} setup={setup} />}
               {section === 'accelerometer' && (
                 <div className="cal-panel-stack">
                   <div className="cal-header-row">
                     <div>
-                      <h2 className="cal-title">Accelerometer Calibration</h2>
-                      <p className="cal-desc">
-                        6-axis orientation capture (`MAV_CMD_PREFLIGHT_CALIBRATION`) and quick level horizon trim.
-                        Ensure the vehicle is disarmed before calibrating.
-                      </p>
+                      <h2 className="cal-title">Accelerometer</h2>
+                      <p className="cal-desc">Keep the vehicle disarmed. Follow each position prompt and hold still.</p>
                     </div>
                     <div style={{ display: 'flex', gap: 8 }}>
                       <button
@@ -598,6 +587,11 @@ export default function CalibrationDashboard({
                     </div>
                   </div>
 
+                  <div className="position-strip">
+                    {ACCEL_POSITIONS.map((pos,i)=><span key={pos.id} title={pos.desc}
+                      aria-current={active&&session?.type==='accelerometer'&&targetIndex===i?'step':undefined}>{pos.title}</span>)}
+                  </div>
+                  <details><summary>Live acceleration</summary>
                   <div className="cal-grid-3 tabular">
                     <div className="strip-card cal-metric-box">
                       <span className="spec-label">ACCEL X</span>
@@ -612,41 +606,7 @@ export default function CalibrationDashboard({
                       <span className="cal-metric-val">{fmt(accelDisplay[2], 2)} m/s²</span>
                     </div>
                   </div>
-
-                  <div className="cal-grid-3">
-                    {ACCEL_POSITIONS.map((pos, idx) => {
-                      const isTarget = session?.type === 'accelerometer' && targetIndex === idx;
-                      const isDone =
-                        session?.type === 'accelerometer' && (session.state === 'Completed' || idx < targetIndex);
-                      return (
-                        <div
-                          key={pos.id}
-                          className="strip-card"
-                          style={{
-                            padding: 14,
-                            borderColor: isTarget
-                              ? 'var(--accent-blue)'
-                              : isDone
-                                ? 'rgba(74, 222, 128, 0.55)'
-                                : undefined,
-                          }}
-                        >
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <span style={{ fontWeight: 600, fontSize: 12.5 }}>{pos.title}</span>
-                            {isDone && <CheckCircle2 size={14} color="#4ADE80" />}
-                            {isTarget && (
-                              <span className="status-chip" style={{ color: '#60A5FA' }}>
-                                ACTIVE
-                              </span>
-                            )}
-                          </div>
-                          <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 6 }}>
-                            {pos.desc}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                  </details>
                 </div>
               )}
 
@@ -655,35 +615,21 @@ export default function CalibrationDashboard({
                 <div className="cal-panel-stack">
                   <div className="cal-header-row">
                     <div>
-                      <h2 className="cal-title">Flight Modes Configuration</h2>
-                      <p className="cal-desc">
-                        Map RC transmitter switch PWM bands on `FLTMODE_CH` to 6 autopilot flight modes
-                        (`FLTMODE1`–`FLTMODE6`).
-                      </p>
+                      <h2 className="cal-title">Flight Modes</h2>
+                      <p className="cal-desc">Assign flight modes to the positions of your radio switch.</p>
                     </div>
                     <button
                       type="button"
                       className="btn-primary"
-                      disabled={!ready || active || !setup?.indexed}
+                      disabled={!ready || active || !setup?.indexed || modeChannel==='' || flightModes.length!==6 || flightModes.some(m=>m.modeCode==='')}
                       onClick={handleSaveFlightModes}
                     >
                       <Save size={13} /> Save Flight Modes
                     </button>
                   </div>
 
-                  <div
-                    className="strip-card"
-                    style={{
-                      padding: 14,
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 16,
-                      flexWrap: 'wrap',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                      <span style={{ fontWeight: 600 }}>Mode Switch Channel</span>
+                  <div className="setup-form">
+                    <label className="setup-line"><span>Switch channel</span>
                       <select
                         className="site-select"
                         value={modeChannel}
@@ -697,48 +643,12 @@ export default function CalibrationDashboard({
                           </option>
                         ))}
                       </select>
-                    </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                      <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Live PWM:</span>
-                      <span className="status-chip tabular" style={{ fontWeight: 600 }}>
-                        {modePwm ?? '—'} µs → Slot {activeModeSlot}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="cal-grid-2">
-                    {flightModes.map((slot) => {
-                      const isActive = slot.slot === activeModeSlot;
-                      return (
-                        <div
-                          key={slot.slot}
-                          className="strip-card"
-                          style={{
-                            padding: 13,
-                            borderColor: isActive ? 'var(--accent-blue)' : undefined,
-                            gap: 10,
-                          }}
-                        >
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <div>
-                              <span style={{ fontWeight: 600, fontSize: 12.5 }}>Flight Mode {slot.slot}</span>
-                              <span
-                                style={{ marginLeft: 8, fontSize: 10.5, color: 'var(--text-muted)' }}
-                                className="tabular"
-                              >
-                                ({slot.range})
-                              </span>
-                            </div>
-                            {isActive && (
-                              <span className="status-chip" style={{ color: '#60A5FA', fontWeight: 600 }}>
-                                CURRENT
-                              </span>
-                            )}
-                          </div>
-
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                            <select
+                    </label>
+                    <p className="cal-desc">{modeChannel===0?'Switch disabled':modePwm==null?'No switch signal':modePwm+' µs · Position '+activeModeSlot}</p>
+                    {flightModes.map(slot=>(
+                      <div key={slot.slot} className="setup-line" aria-current={slot.slot===activeModeSlot}>
+                        <span>Position {slot.slot} <small>{slot.range}</small></span>
+                            <select aria-label={"Position "+slot.slot}
                               className="site-select"
                               style={{ flex: 1 }}
                               value={slot.modeCode}
@@ -759,16 +669,7 @@ export default function CalibrationDashboard({
                               ))}
                             </select>
 
-                            <label
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: 5,
-                                fontSize: 11,
-                                color: 'var(--text-secondary)',
-                                cursor: 'pointer',
-                              }}
-                            >
+                        <label>
                               <input
                                 type="checkbox"
                                 disabled={p('SIMPLE') == null}
@@ -783,35 +684,25 @@ export default function CalibrationDashboard({
                               />
                               Simple
                             </label>
-                          </div>
-                        </div>
-                      );
-                    })}
+                      </div>
+                    ))}
                   </div>
                 </div>
               )}
 
+              {section==='gps'&&<CompassControls gpsPage receivers={[current(snap.gps?.[0]),current(snap.gps?.[1])]} key={'gps'+key+vehicle.firstSeenAtMs} setup={setup} gps={current(snap.gps?.[0])} disabled={!ready||active} start={startCalibrationWorkflow} save={save}/>}
               {/* 3. COMPASS */}
               {section === 'compass' && (
                 <div className="cal-panel-stack">
                   <div className="cal-header-row">
                     <div>
-                      <h2 className="cal-title">Compass (Magnetometer) Calibration</h2>
-                      <p className="cal-desc">
-                        Onboard magnetometer calibration (`MAV_CMD_DO_START_MAG_CAL`) and orientation/declination
-                        setup away from ferrous interference.
-                      </p>
+                      <h2 className="cal-title">Compass</h2>
+                      <p className="cal-desc">Calibrate away from metal and magnetic interference.</p>
                     </div>
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      disabled={!ready || active}
-                      onClick={() => startCalibrationWorkflow('compass')}
-                    >
-                      <Compass size={13} /> Start Compass Calibration
-                    </button>
                   </div>
+                  <CompassControls gps={current(snap.gps?.[0])} key={key+vehicle.firstSeenAtMs} setup={setup} disabled={!ready||active} start={startCalibrationWorkflow}/>
 
+                  <details><summary>Orientation and magnetic field</summary>
                   <div className="cal-grid-2">
                     <div className="strip-card" style={{ padding: 16, gap: 12 }}>
                       <div style={{ fontWeight: 600, fontSize: 12.5 }}>Sensor Orientation &amp; Declination</div>
@@ -894,6 +785,7 @@ export default function CalibrationDashboard({
                       </div>
                     </div>
                   </div>
+                  </details>
                 </div>
               )}
 
@@ -902,11 +794,8 @@ export default function CalibrationDashboard({
                 <div className="cal-panel-stack">
                   <div className="cal-header-row">
                     <div>
-                      <h2 className="cal-title">Gyroscope Calibration</h2>
-                      <p className="cal-desc">
-                        Zero-bias stationary calibration (`MAV_CMD_PREFLIGHT_CALIBRATION(p1=1)`). Keep the aircraft
-                        completely still during sampling.
-                      </p>
+                      <h2 className="cal-title">Gyroscope</h2>
+                      <p className="cal-desc">Keep the vehicle completely still during calibration.</p>
                     </div>
                     <button
                       type="button"
@@ -918,6 +807,7 @@ export default function CalibrationDashboard({
                     </button>
                   </div>
 
+                  <details><summary>Live rotation rates</summary>
                   <div className="cal-grid-3 tabular">
                     <div className="strip-card cal-metric-box">
                       <span className="spec-label">GYRO X (ROLL RATE)</span>
@@ -932,16 +822,7 @@ export default function CalibrationDashboard({
                       <span className="cal-metric-val">{fmt(gyroDisplay[2], 4)} rad/s</span>
                     </div>
                   </div>
-
-                  <div
-                    className="strip-card"
-                    style={{ padding: 14, flexDirection: 'row', alignItems: 'center', gap: 10 }}
-                  >
-                    <CheckCircle2 size={16} color="#4ADE80" />
-                    <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                      Place airframe on stable surface away from wind gusts before pressing Calibrate Gyroscope.
-                    </span>
-                  </div>
+                  </details>
                 </div>
               )}
 
@@ -951,10 +832,7 @@ export default function CalibrationDashboard({
                   <div className="cal-header-row">
                     <div>
                       <h2 className="cal-title">Power Setup &amp; ESC Calibration</h2>
-                      <p className="cal-desc">
-                        Configure battery capacity (`BATT_CAPACITY`), voltage failsafe thresholds, and perform ESC
-                        throttle-range calibration.
-                      </p>
+                      <p className="cal-desc">Set battery limits and calibrate the ESCs.</p>
                     </div>
                     <button
                       type="button"
@@ -1075,10 +953,7 @@ export default function CalibrationDashboard({
                   <div className="cal-header-row">
                     <div>
                       <h2 className="cal-title">Motors Setup &amp; Spin Test</h2>
-                      <p className="cal-desc">
-                        Verify motor order, spin direction, and ESC response (`MAV_CMD_DO_MOTOR_TEST`). Never test
-                        motors with propellers attached.
-                      </p>
+                      <p className="cal-desc">Remove all propellers before testing motor order and direction.</p>
                     </div>
                     <span>
                       Frame class {p('FRAME_CLASS') ?? '—'} · Type {p('FRAME_TYPE') ?? '—'}
@@ -1285,11 +1160,8 @@ export default function CalibrationDashboard({
                 <div className="cal-panel-stack">
                   <div className="cal-header-row">
                     <div>
-                      <h2 className="cal-title">Radio (Remote Control) Calibration</h2>
-                      <p className="cal-desc">
-                        Inspect live RC stick/channel PWM values (`RC_CHANNELS`) and capture minimum and maximum
-                        stick positions. Existing trims are preserved.
-                      </p>
+                      <h2 className="cal-title">Radio</h2>
+                      <p className="cal-desc">Move the sticks through their full range. Existing trims are preserved.</p>
                     </div>
                     <div style={{ display: 'flex', gap: 8 }}>
                       {session?.type === 'radio' && session.state === 'Completed' && (
@@ -1321,42 +1193,18 @@ export default function CalibrationDashboard({
                       </button>
                     </div>
                   </div>
-
-                  {/* Primary Flight Stick Channels (CH1 - CH4) */}
-                  <div className="cal-grid-2">
-                    <div
-                      className="strip-card"
-                      style={{ padding: 16, gap: 14, borderColor: 'rgba(59, 130, 246, 0.35)' }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <span style={{ fontWeight: 700, fontSize: 13 }}>Primary Controls (CH1 – CH4)</span>
-                        <span className="status-chip" style={{ color: '#60A5FA', fontWeight: 600 }}>
-                          {rc?.chancount ? rc.chancount + ' channels' : 'No RC signal'}
-                        </span>
+                  <div className="setup-form">
+                    {!rcChannels.some(c=>c.pwm!=null)&&<p className="cal-desc">No RC signal</p>}
+                    {['ROLL','PITCH','THROTTLE','YAW'].map(axis=>{
+                      const channel=rcChannels.find(c=>c.name===axis);
+                      return <div className="setup-line" key={axis}>
+                        <span>{axis[0]+axis.slice(1).toLowerCase()} {channel&&' · CH'+channel.ch}</span>
+                        <div className="cal-rc-track">{channel?.pwm!=null&&<div className="cal-rc-fill" style={{width:Math.min(100,Math.max(0,(channel.pwm-900)/12))+'%'}}/>}</div>
+                        <span>{channel?.pwm!=null?channel.pwm+' µs':channel?'—':'Unmapped'}</span>
                       </div>
-
-                      {rcChannels.slice(0, 4).map((ch) => {
-                        const pct = Math.min(100, Math.max(0, ((ch.pwm - 900) / 1200) * 100));
-                        return (
-                          <div key={ch.ch} style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                              <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
-                                CH{ch.ch} · {ch.name}
-                              </span>
-                              <span className="tabular" style={{ color: 'var(--text-secondary)' }}>
-                                {ch.min} /{' '}
-                                <strong style={{ color: 'var(--text-primary)' }}>{ch.pwm ?? '—'}</strong> /{' '}
-                                {ch.max} µs
-                              </span>
-                            </div>
-                            <div className="cal-rc-track" style={{ height: 11 }}>
-                              <div className="cal-rc-fill" style={{ width: `${pct}%` }} />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-
+                    })}
+                  </div>
+                  {mapped&&<details><summary>Stick monitor</summary>
                     <div
                       className="strip-card"
                       style={{ padding: 16, alignItems: 'center', justifyContent: 'center', gap: 16 }}
@@ -1399,73 +1247,20 @@ export default function CalibrationDashboard({
                         Mode 2 Stick Map · Roll, Pitch, Throttle, Yaw
                       </div>
                     </div>
-                  </div>
-
-                  {/* Auxiliary Channels (CH5 - CH16) separated by gap & subdued */}
-                  <div
-                    className="strip-card"
-                    style={{
-                      marginTop: 14,
-                      padding: '12px 14px',
-                      gap: 10,
-                      opacity: 0.72,
-                      background: 'var(--bg-surface)',
-                    }}
-                  >
-                    <div
-                      style={{
-                        fontSize: 11,
-                        fontWeight: 600,
-                        color: 'var(--text-muted)',
-                        letterSpacing: '0.03em',
-                      }}
-                    >
-                      AUXILIARY CHANNELS (CH5 – CH16)
-                    </div>
-                    <div
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-                        gap: '8px 16px',
-                      }}
-                    >
-                      {rcChannels.slice(4, 16).map((ch) => {
-                        const pct = Math.min(100, Math.max(0, ((ch.pwm - 900) / 1200) * 100));
-                        return (
-                          <div key={ch.ch} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                            <div
-                              style={{
-                                display: 'flex',
-                                justifyContent: 'space-between',
-                                fontSize: 10,
-                                color: 'var(--text-muted)',
-                              }}
-                            >
-                              <span>
-                                CH{ch.ch} · {ch.name}
-                              </span>
-                              <span className="tabular">{ch.pwm ?? '—'} µs</span>
-                            </div>
-                            <div className="cal-rc-track" style={{ height: 4 }}>
-                              <div
-                                className="cal-rc-fill"
-                                style={{
-                                  width: `${pct}%`,
-                                  background: 'var(--text-muted)',
-                                }}
-                              />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
+                  </details>}
+                  <details><summary>All channels and ranges</summary>
+                    {rcChannels.map(c=><div className="setup-line" key={c.ch}>
+                      <span>CH{c.ch} · {c.name}</span><span>{c.pwm??'—'} µs</span><span>{c.min} – {c.max}</span>
+                    </div>)}
+                  </details>
+              {section==='radio'&&<RadioMapping id={key} enabled={ready&&!active&&setup?.indexed} apply={apply}/>}
                 </div>
               )}
             </>
           )}
         </main>
       )}
+      </div>
     </div>
   );
 }

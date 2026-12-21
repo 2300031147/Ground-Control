@@ -6,13 +6,14 @@ import {gcsApi} from '../api/gcsClient.js';
 
 export function FirmwareLibrary({boardId}){
  const [catalog,load]=useState(null),[file,select]=useState('');
+ const [legacy,edit]=useState({file:'',sha256:''});
  const [model,set]=useState({family:'Copter',board:''});
  const [version,setVersion]=useState(''),[release,setRelease]=useState('');
  const {run,busy,feedback}=useTask();
  return <Section title="Firmware downloads">
  <p>Use the board ID from your hardware documentation. Downloading checks the image ID. Verify the digest independently before selecting the file for USB inspection.</p>
  <label>ArduPilot stable version (blank for latest)<input placeholder="4.6.2" value={version} onChange={e=>setVersion(e.target.value.trim())}/></label>
- <Fields values={model} change={set} options={{family:['Copter','Plane','Rover','Sub']}} titles={{board:'ArduPilot board directory (for example CubeOrangePlus)'}}/>
+ <Fields values={model} change={set} options={{family:['Copter','Plane','Rover','Sub','Helicopter','AntennaTracker']}} titles={{board:'ArduPilot board directory (for example CubeOrangePlus)'}}/>
  <button disabled={busy||!(boardId>0)||!model.board} onClick={()=>run(async()=>{
  const image=await station('firmware/stable',{...model,boardId,version:version||undefined});
  if(image.boardId!==boardId)throw Error('Wrong board ID');
@@ -20,7 +21,7 @@ export function FirmwareLibrary({boardId}){
  return {source:image.url,boardId,sha256:image.sha256}
  })}>Download stable ArduPilot image for ID {boardId||'—'}</button>
  <h3>PX4 stable firmware</h3>
- <label>Stable release tag (blank for latest)<input disabled={busy} value={release} placeholder="v1.17.0" onChange={e=>{load(null);select('');setRelease(e.target.value.trim())}}/></label>
+ <label>Stable release tag (blank for latest)<input disabled={busy} value={release} placeholder="v1.17.0" onChange={e=>{load(null);select('');edit({file:'',sha256:''});setRelease(e.target.value.trim())}}/></label>
  <button disabled={busy} onClick={()=>run(async()=>{
  const next=await station('firmware/px4',release?{release}:{});load(next);select('');
  return next.release+' · '+next.images.length+' default board builds';
@@ -39,6 +40,17 @@ export function FirmwareLibrary({boardId}){
  return {source:image.url,boardId,sha256:image.sha256};
  })}>Verify and download PX4</button>
  </>}
+ <details><summary>Older PX4 release with independent checksum</summary>
+ <p>Enter the stable release tag above, exact asset filename and SHA-256 from a trusted independent source. Set the board ID below.</p>
+ <Fields values={legacy} change={edit} titles={{file:'Filename ending in _default.px4',sha256:'Expected SHA-256'}}/>
+ <button disabled={busy||!/^v\d+\.\d+\.\d+$/.test(release)||!/^\w[\w-]*_default\.px4$/i.test(legacy.file)||!/^[a-f0-9]{64}$/i.test(legacy.sha256)||!(boardId>0)}
+ onClick={()=>run(async()=>{
+ const sha256=legacy.sha256.toLowerCase()
+ const image=await station('firmware/px4',{file:legacy.file,release,boardId,sha256})
+ if(image.boardId!==boardId||image.sha256!==sha256)throw Error('Board or checksum mismatch.')
+ download(release+'-'+legacy.file,image.base64,true)
+ return {source:image.url,boardId,sha256}
+ })}>Verify pinned image and download</button></details>
  <a href="https://github.com/PX4/PX4-Autopilot/releases"  target="_blank" rel="noreferrer" style={{color:'inherit'}}>Browse official PX4 release assets ↗</a>{feedback}</Section>
 }
 export function Maintenance({controller,snap,ready,setup}){

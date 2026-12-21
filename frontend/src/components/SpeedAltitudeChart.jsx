@@ -55,7 +55,7 @@ export default function SpeedAltitudeChart({ series }) {
         {yLabelsLeft.map((lbl, idx) => {
           const y = padTop + plotH - (idx / 3) * plotH;
           return (
-            <g key={lbl}>
+            <g key={idx}>
               <line
                 x1={padLeft}
                 y1={y}
@@ -78,7 +78,7 @@ export default function SpeedAltitudeChart({ series }) {
         {xTicks.map((lbl, idx) => {
           const x = padLeft + (idx / (xTicks.length - 1)) * plotW;
           return (
-            <g key={lbl}>
+            <g key={idx}>
               <line
                 x1={x}
                 y1={padTop}

@@ -190,6 +190,9 @@ describe('End-to-End Backend Services Integration', () => {
     const review = await gcs.calibration.startCalibration('ap:1:1', 'compass', auth, { compassMask: 3, reviewCompass: true });
     await new Promise(r => setTimeout(r, 60));
     expect(gcs.calibration.getCalibrationSession(review.sessionId).state).toBe('InProgress');
+    simAp.sendMessage('MAG_CAL_PROGRESS', { compass_id: 1, cal_mask: 3, completion_pct: 52 });
+    await new Promise(r => setTimeout(r, 40));
+    expect(gcs.calibration.getCalibrationSession(review.sessionId).compassProgress).toMatchObject({ 0: 100, 1: 52 });
     simAp.sendMessage('MAG_CAL_REPORT', { compass_id: 1, cal_mask: 3, cal_status: 4, fitness: 3, autosaved: 0 });
     await new Promise(r => setTimeout(r, 40));
     expect(gcs.calibration.getCalibrationSession(review.sessionId).pendingOperatorAction).toBe('accept_compass');

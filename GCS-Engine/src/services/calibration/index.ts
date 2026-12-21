@@ -44,6 +44,7 @@ export interface CalibrationSessionView {
   verificationResult: Record<string, unknown> | null;
   compassMask: number;
   reviewCompass: boolean;
+  compassProgress: Record<number, number>;
   compassReports: Record<number, { fitness: number; offsets: number[]; saved: boolean }>;
   radioEndpoints: Record<number, { min: number; max: number; latest: number; samples: number }>;
   startedAtMs: number;
@@ -212,6 +213,7 @@ export class CalibrationService implements ManagedService {
       accelPosRequested: null,
       compassMask: mask,
       reviewCompass: options?.reviewCompass ?? false,
+      compassProgress: {},
       compassReports: {},
       radioEndpoints: {},
     };
@@ -557,12 +559,14 @@ export class CalibrationService implements ManagedService {
     if (pkt.msgName === 'MAG_CAL_PROGRESS') {
       active.state = 'InProgress';
       active.progressPct = Math.min(99, Number(pkt.fields.completion_pct));
+      active.compassProgress[id] = Math.min(100, Number(pkt.fields.completion_pct));
       this.emitProgress(active, 'Compass ' + id + ' progress ' + active.progressPct + '%');
       return;
     }
     const status = Number(pkt.fields.cal_status);
     if (status !== 4) return void this.failSession(active, 'Compass ' + id + ' failed with status ' + status);
     const f = pkt.fields;
+    active.compassProgress[id] = 100;
     active.compassReports[id] = {
       fitness: Number(f.fitness), offsets: [Number(f.ofs_x), Number(f.ofs_y), Number(f.ofs_z)],
       saved: Number(f.autosaved) === 1,
@@ -696,6 +700,7 @@ export class CalibrationService implements ManagedService {
       verificationResult: structuredClone(s.verificationResult),
       compassMask: s.compassMask,
       reviewCompass: s.reviewCompass,
+      compassProgress: { ...s.compassProgress },
       compassReports: structuredClone(s.compassReports),
       radioEndpoints: structuredClone(s.radioEndpoints),
       startedAtMs: s.startedAtMs,

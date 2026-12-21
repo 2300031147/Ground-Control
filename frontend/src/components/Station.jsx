@@ -193,7 +193,7 @@ function Video({ settings, source, setSource }) {
     </Section>
   );
 }
-function Stick({ id, settings }) {
+export function Stick({ id, settings = defaults.joystick }) {
   const { data, error } = useRead(endpoint(id, 'joystick'), 1000),
     { run, feedback } = useTask();
   const [config, set] = useState(() => ({

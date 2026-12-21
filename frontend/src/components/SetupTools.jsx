@@ -64,7 +64,7 @@ export const extraSections = [
   ['logging', 'Logging', 'Onboard log options', Database, /^(LOG|SDLOG|BRD_SD)/],
   ['scripting', 'Scripting', 'Runtime settings', Code, /^SCR_/],
   ['receiver', 'RC Mapping', 'Channels & switches', Radio, /^(RC|RSSI|FLTMODE|COM_FLTMODE|SIMPLE|SUPER_SIMPLE)/],
-  ['sensorParams', 'Sensor Parameters', 'Offsets & priorities', Cpu, /^(INS_|COMPASS|BARO|CAL_|TCAL|SENS_)/],
+  ['sensorParams', 'Sensor Settings', 'Offsets & priorities', Cpu, /^(INS_|COMPASS|BARO|CAL_|TCAL|SENS_)/],
   ['battery', 'Battery Monitors', 'Voltage, current & scaling', Cpu, /^(BATT|BAT\d|ESC_|BAT_)/],
 ].map(([id, label, sub, icon, scope]) => ({ id, label, sub, icon, scope }));
 
@@ -170,7 +170,7 @@ export function Firmware() {
       <Section title="USB bootloader recovery">
         <p>
           Back up parameters, remove propellers, disconnect flight links and use a direct USB bootloader
-          connection. Supply the board ID and independently verified SHA-256 of the firmware file. Inspection does
+          connection. The engine rechecks board revision and flash capacity before erase. Supply the board ID and independently verified SHA-256 of the firmware file. Inspection does
           not erase flash. Use the separate DfuSe panel for supported application images. Clear the serial board ID before inspecting a DFU package.
         </p>
         <fieldset disabled={busy}>
@@ -209,6 +209,7 @@ export function Firmware() {
                 return {
                   board: r.boardId,
                   revision: r.boardRev,
+                  flashCapacityBytes: r.flashSize,
                   description: r.description,
                   bytes: r.imageSize,
                   sha256: r.sha256,
@@ -270,30 +271,27 @@ export function Firmware() {
   );
 }
 
-export function FramePicker({ apply, enabled }) {
-  const [preset, set] = useState('');
-  return (
-    <div className="tool-row">
-      <select
-        aria-label="Airframe preset"
-        className="site-select"
-        value={preset}
-        onChange={(e) => set(e.target.value)}
-      >
-        <option value="">ArduCopter preset</option>
-        {['quadX', 'quadPlus', 'hexaPlus', 'octaPlus', 'octaQuadPlus', 'hexaX', 'octaX', 'octaQuadX'].map((p) => (
-          <option key={p}>{p}</option>
-        ))}
-      </select>
-      <button
-        className="btn-ghost"
-        disabled={!enabled || !preset}
-        onClick={() => apply({ kind: 'airframe', preset })}
-      >
-        Preview frame
-      </button>
-    </div>
-  );
+export function FramePicker({ apply, enabled, parameters }) {
+  const layouts = ['quad','hexa','octa','octaQuad'];
+  const [preset,set]=useState('');
+  const family=layouts[parameters.FRAME_CLASS?.value-1];
+  const shape=['Plus','X'][parameters.FRAME_TYPE?.value];
+  const current=family&&shape?family+shape:null;
+  return <div className="frame-options">
+    {layouts.map((key,i)=><div className="setup-line" key={key}>
+      <strong>{['Quad','Hexa','Octa','Octa Quad'][i]}</strong>
+      {['X','Plus'].map(type=>{
+        const code=key+type;
+        return <button className="btn-ghost" key={code} disabled={!enabled}
+          aria-pressed={(preset||current)===code} onClick={()=>set(code)}>
+          {type}{current===code?' · Current':''}
+        </button>
+      })}
+    </div>)}
+    {!current&&<p>Current layout is outside these presets or unavailable.</p>}
+    {preset&&preset!==current&&<button className="btn-primary" disabled={!enabled}
+      onClick={()=>apply({kind:'airframe',preset})}>Review frame</button>}
+  </div>;
 }
 
 export function Px4FramePicker({id,parameters,enabled,apply}){

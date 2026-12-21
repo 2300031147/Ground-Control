@@ -1,3 +1,5 @@
+import SetupFields from './SetupFields.jsx';
+import AircraftSettings from './AircraftSettings.jsx';
 import {base64} from './Tools.jsx';
 import {MotorMapper} from './Commissioning.jsx';
 import {AutoTuneReview} from './AutoTuneReview.jsx';
@@ -23,7 +25,7 @@ const views = [
 ];
 const pageSize = 75;
 
-function ParameterWorkspace({ vehicleKey, online, trusted, disarmed, onRefresh, category }) {
+function ParameterWorkspace({ vehicleKey, online, trusted, disarmed, onRefresh, category, openParameters }) {
   if (!online || !vehicleKey)
     return (
       <main className="view-panel">
@@ -32,11 +34,11 @@ function ParameterWorkspace({ vehicleKey, online, trusted, disarmed, onRefresh, 
       </main>
     );
   return (
-    <Workspace key={vehicleKey} category={category} id={vehicleKey} trusted={trusted} disarmed={disarmed} onRefresh={onRefresh} />
+    <Workspace openParameters={openParameters} key={vehicleKey} category={category} id={vehicleKey} trusted={trusted} disarmed={disarmed} onRefresh={onRefresh} />
   );
 }
 
-function Workspace({ category, id, trusted, disarmed, onRefresh }) {
+function Workspace({ openParameters, category, id, trusted, disarmed, onRefresh }) {
   const [data, setData] = useState(null);
   const [reference, setReference] = useState(null);
   const [view, setView] = useState(0);
@@ -274,12 +276,13 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
       <header>
         <div>
           <h2>{category?.label || 'Vehicle parameters'}</h2>
-          <small>
+          {!category&&<small>
             {id} · {data?.vehicle.identity.firmwareFamily} · {params.length} parameters ·{' '}
             {data?.indexed ? 'Complete snapshot' : 'Not synced'}
-          </small>
+          </small>}
         </div>
         <div className="param-actions">
+          {!category&&<details className="param-tools"><summary className="btn-ghost">Tools ▾</summary><div>
           {!category && data?.vehicle.identity.firmwareFamily==='px4' && (
             <button disabled={!canApply||!!review||!!Object.keys(pending).length} className="btn-ghost"
               onClick={()=>run('Reading PX4 metadata via MAVFTP…',async()=>{
@@ -315,16 +318,8 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
               />
             </label>
           )}
-          {category?.id==='airframe'&&data?.vehicle.identity.firmwareFamily==='px4'&&(
-            <Px4FramePicker key={id+data.vehicle.firstSeenAtMs} id={id} parameters={data.parameters} enabled={canApply&&!review}
-              apply={(body)=>run('Reviewing PX4 settings…',async()=>preview(await request('setup/preview',body)))}/>
-          )}
-          {category?.id === 'airframe' && copter(data?.vehicle.identity) && (
-            <FramePicker
-              enabled={!busy}
-              apply={(body) => run('Previewing…', async () => preview(await request('setup/preview', body)))}
-            />
-          )}
+          </div></details>}
+          {category&&<button className="btn-ghost" onClick={openParameters}>Parameters</button>}
           {!!Object.keys(pending).length && (
             <>
               <button className="btn-ghost" disabled={!!busy} onClick={() => stage({})}>
@@ -341,32 +336,47 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
               </button>
             </>
           )}
-          <button className="btn-ghost" disabled={!!busy || !data?.indexed} onClick={download}>
+          {!category&&<button className="btn-ghost" disabled={!!busy || !data?.indexed} onClick={download}>
             <Download size={14} />
             Export
-          </button>
-          <button className="btn-primary" disabled={!!busy} onClick={sync}>
+          </button>}
+          {(!category||!data?.indexed)&&<button className="btn-primary" disabled={!!busy} onClick={sync}>
             <RefreshCw size={14} />
             Sync Parameters
-          </button>
+          </button>}
         </div>
       </header>
-      <nav aria-label="Parameter views">
+      {!category&&<nav aria-label="Parameter views">
         {views.map(([label, Icon], i) => (
           <button key={label} disabled={!!busy} aria-pressed={view === i} onClick={() => open(i)}>
             <Icon size={15} />
             {label}
           </button>
         ))}
-      </nav>
+      </nav>}
       <div role="status" className={error ? 'param-error' : ''}>
         {busy ||
           error ||
           notice ||
-          'Values reflect the last controller read. Select a row to inspect or refresh it.'}
+          (category&&!trusted?'Read only · Trust the controller in Summary to edit.':'')}
       </div>
+      {data&&category&&!review&&<>
+          {category?.id==='airframe'&&data?.vehicle.identity.firmwareFamily==='px4'&&(
+            <Px4FramePicker key={id+data.vehicle.firstSeenAtMs} id={id} parameters={data.parameters} enabled={canApply&&!review}
+              apply={(body)=>run('Reviewing PX4 settings…',async()=>preview(await request('setup/preview',body)))}/>
+          )}
+          {category?.id === 'airframe' && copter(data?.vehicle.identity) && (
+            <FramePicker parameters={data.parameters}
+              enabled={canApply}
+              apply={(body) => run('Previewing…', async () => preview(await request('setup/preview', body)))}
+            />
+          )}
+        <SetupFields section={category.id} parameters={data.parameters} choices={choices} enabled={canApply}
+          review={values=>run('Checking settings…',async()=>preview(await request('settings/preview',{values})))}/>
+      </>}
+      {data&&view===0&&!review&&category?.id==='airframe' &&<AircraftSettings key={id+':'+data.vehicle.firstSeenAtMs+':'+data.total} id={id} session={data.vehicle.firstSeenAtMs} enabled={canApply} preview={preview}/>}
       {data&&view===0&&!review&&['motors','outputs'].includes(category?.id)&&<MotorMapper id={id} data={data} enabled={canApply} review={preview}/>}
-      {data&&view===0&&!review&&category?.id==='autotune'&&<AutoTuneReview data={data} canApply={canApply} review={async values=>preview(await request('settings/preview',{values}))} key={id} id={id} run={run} disabled={!!busy||!disarmed||data.sessions.some(s=>s.endedAtMs===null)} setData={setData}/>}
+      {data&&view===0&&!review&&category?.id==='autotune'&&<AutoTuneReview data={data} canApply={canApply} review={async values=>preview(await request('settings/preview',{values}))} key={id+':'+data.vehicle.firstSeenAtMs} id={id} run={run} disabled={!!busy||!disarmed||data.sessions.some(s=>s.endedAtMs===null)} setData={setData}/>}
       {data&&view===0&&!review&&category?.id==='pid'&&<TuningLab key={id} id={id} params={params} busy={!!busy} review={values=>run('Checking gains…',async()=>preview(await request('settings/preview',{values})))}/>}
       {data && view === 0 && !review && category?.id === 'firmwareSetup' && (
         <FirmwareSetup
@@ -423,7 +433,7 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
           </table>
         </section>
       ) : (
-        view === 0 && (
+        !category && view === 0 && (
           <>
             <div className="param-actions">
               <label className="search-box">
@@ -439,8 +449,9 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
                   }}
                 />
               </label>
+              <button className="btn-ghost" onClick={()=>{setQuery('');setGroup('');setDifferent(false);setPage(0);select('')}}>Clear</button>
               <select
-                className="site-select"
+                className="site-select group-picker"
                 aria-label="Parameter group"
                 value={group}
                 onChange={(e) => {
@@ -474,15 +485,21 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
               </small>
             </div>
             <div className="param-layout">
+              <div className="group-rail" aria-label="Parameter groups">
+                {[{id:'',names:params},...(data?.groups??[]).filter(g=>g.names.length)].map(g=>
+                  <button key={g.id} aria-pressed={group===g.id} onClick={()=>{setGroup(g.id);setPage(0);select('')}}>
+                    {g.id.toUpperCase()||'All'} <small>{g.names.length}</small>
+                  </button>)}
+              </div>
               <section className="param-list">
                 <div className="param-scroll" key={page + group + query}>
                   <table>
                     <thead>
                       <tr>
                         <th>Name</th>
-                        <th>Controller value</th>
+                        <th>Value</th>
                         <th>Unit</th>
-                        <th>Type</th>
+                        <th>Description</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -496,7 +513,7 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
                             {Object.hasOwn(pending, p.name) && <small> → {displayValue(choices[p.name],pending[p.name])}</small>}
                           </td>
                           <td>{p.metadata?.units || '—'}</td>
-                          <td>{types[p.wireType] ?? p.wireType}</td>
+                          <td className="param-description" title={p.metadata?.description}>{choices[p.name].title || p.metadata?.description || '—'}</td>
                         </tr>
                       ))}
                     </tbody>

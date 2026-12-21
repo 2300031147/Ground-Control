@@ -4,7 +4,10 @@ import { endpoint, useRead, download, auth, vehicle, useTask } from './Tools.jsx
 import { gainSnapshot, compareGains, reviewedGains } from '../planning/gainReview.js';
 const snapshots = new Map();
 export function AutoTuneReview({ id, run, disabled, setData, data, review, canApply }) {
-  const [baseline, setBaseline] = useState(() => snapshots.get(id));
+  const [baseline, setBaseline] = useState(() => {
+    const saved = snapshots.get(id);
+    return saved?.firstSeen === data.vehicle.firstSeenAtMs ? saved : null;
+  });
   const [changes, setChanges] = useState(null);
   const [candidate, record] = useState(null);
   const { data: live, error } = useRead(endpoint(id, 'telemetry'), 1000);
@@ -13,6 +16,41 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
   const ack = live?.autoTuneAck;
   const [policy, selectPolicy] = useState('');
   const sent = baseline?.requested === true;
+  const session = baseline?.session;
+  const saveSession = (base, result) => {
+    if (
+      !result?.runId ||
+      result.session !== base.firstSeen ||
+      (base.session && base.session.runId !== result.runId)
+    )
+      throw Error('Unexpected tuning session. Check controller status.');
+    const next = { ...base, session: result };
+    snapshots.set(id, next);
+    setBaseline(next);
+  };
+  const follow = (action) =>
+    start.run(async () => {
+      if (!session || session.session !== data.vehicle.firstSeenAtMs) throw Error('Controller changed.');
+      const accepting = action === 'accept';
+      if (
+        accepting &&
+        !confirm(
+          'Record acceptance of the displayed PX4 gains after a second readback? This does not write gains.',
+        )
+      )
+        return;
+      const result = await vehicle(id, 'tuning/' + action, {
+        auth,
+        firstSeenAtMs: baseline.firstSeen,
+        pilotConfirmed: true,
+        runId: session.runId,
+        ...(accepting ? { review: session.review, confirmGains: true } : {}),
+      });
+      saveSession(baseline, result);
+      if (accepting && result.phase === 'accepted')
+        download('px4-gain-review.json', JSON.stringify({ id, ...result }, null, 2));
+      return result.phase === 'awaiting-disarm' ? 'PX4 is waiting for the pilot to land and disarm.' : undefined;
+    });
   const launch = () =>
     start.run(async () => {
       if (
@@ -39,6 +77,7 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
         firstSeenAtMs: baseline.firstSeen,
         pilotConfirmed: true,
       });
+      if (px) saveSession(next, result);
       return result.message;
     });
   const messages =
@@ -164,8 +203,8 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
       {baseline && copter && (
         <div>
           <p>
-            One request per baseline. Monitor the aircraft and use the pilot override to stop. Acknowledgement
-            alone does not verify a successful tune.
+            One start request per baseline. Monitor the aircraft and use the pilot override to stop.
+            Acknowledgement alone does not verify a successful tune.
           </p>
           <button
             disabled={
@@ -174,7 +213,7 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
               !data.vehicle.identity.trusted ||
               flight?.armed !== true ||
               flight?.landedState !== 2 ||
-              error
+              !!error
             }
             onClick={launch}
           >
@@ -182,6 +221,78 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
           </button>
           {start.feedback}
         </div>
+      )}
+      {session && (
+        <section className="tools">
+          <strong role="status">
+            PX4 · {session.phase.replaceAll('-', ' ')} · {session.progress ?? '—'}%
+          </strong>
+          {session.phase === 'running' && (
+            <>
+              <p>
+                Only while tuning is active, press about once per second. Each press resends the AutoTune command.
+                Stop after any interruption or pilot override. Stopping requests does not stop tuning.
+              </p>
+              <button
+                disabled={
+                  start.busy ||
+                  !!error ||
+                  !flight?.armed ||
+                  flight.landedState !== 2 ||
+                  !['POSCTL', 'ALTCTL'].includes(flight.modeName)
+                }
+                onClick={() => follow('poll')}
+              >
+                Continue AutoTune and check progress
+              </button>
+            </>
+          )}
+          {['complete', 'awaiting-disarm', 'running', 'review', 'interrupted', 'unknown'].includes(
+            session.phase,
+          ) && (
+            <button
+              disabled={start.busy || disabled || !!error || flight?.armed !== false || flight.landedState !== 1}
+              onClick={() => follow('verify')}
+            >
+              Verify PX4 gains after disarm
+            </button>
+          )}
+          {session.phase === 'test-only' && <p>Test only · no gain changes detected.</p>}
+          {session.changes?.length > 0 && (
+            <table>
+              <thead>
+                <tr>
+                  <th>Gain</th>
+                  <th>Before</th>
+                  <th>Controller</th>
+                </tr>
+              </thead>
+              <tbody>
+                {session.changes.map((c) => (
+                  <tr key={c.name}>
+                    <td>{c.name}</td>
+                    <td>{c.before}</td>
+                    <td>{c.after}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {session.phase === 'review' && (
+            <>
+              <p>Review expires after 60 seconds. Verify again if expired. PX4 controls gain application.</p>
+              <button
+                disabled={start.busy || disabled || !!error || flight?.armed !== false || flight.landedState !== 1}
+                onClick={() => follow('accept')}
+              >
+                Recheck, accept and export PX4 gains
+              </button>
+            </>
+          )}
+          {session.phase === 'accepted' && (
+            <p>Backend acceptance recorded. Flight stability remains unverified.</p>
+          )}
+        </section>
       )}
       {messages.map((m, i) => (
         <p key={i}>
@@ -196,13 +307,13 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
           : 'Capture a baseline while disarmed. Keep this tab open and the same controller connected.'}{' '}
         Both steps read parameters only.
       </p>
-      <button className="btn-ghost" disabled={disabled} onClick={capture}>
+      <button className="btn-ghost" disabled={disabled || start.busy} onClick={capture}>
         {baseline ? 'Compare current gains' : 'Capture baseline'}
       </button>
       {baseline && (
         <button
           className="btn-ghost"
-          disabled={disabled}
+          disabled={disabled || start.busy}
           onClick={() => {
             snapshots.delete(id);
             setBaseline(null);
@@ -233,10 +344,12 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
                 ))}
               </tbody>
             </table>
-            <button disabled={disabled} onClick={() => decide(false)}>
-              Accept current gains and export record
-            </button>
-            <button disabled={disabled || !canApply} onClick={() => decide(true)}>
+            {!(px && sent) && (
+              <button disabled={disabled} onClick={() => decide(false)}>
+                Accept current gains and export record
+              </button>
+            )}
+            <button disabled={disabled || start.busy || !canApply} onClick={() => decide(true)}>
               Review restoring baseline
             </button>
           </div>

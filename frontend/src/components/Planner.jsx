@@ -1,4 +1,4 @@
-import { checkFinal, transition, fixedWingFinal } from '../planning/vtol.js';
+import { landingPlan, checkFinal, transition, fixedWingFinal } from '../planning/vtol.js';
 import { checkBuildings } from '../planning/obstacles.js';
 import { packProject, unpackProject } from '../planning/project.js';
 import {
@@ -323,7 +323,13 @@ export default function Planner({
     setActiveTool('pattern');
   };
 
-  const validate = async () => {
+  const [envelope, setEnvelope] = useState(null);
+  const envelopeKey = JSON.stringify([id, controller?.firstSeenAtMs, family]);
+  const wingLanding = landing && (items.at(-1)?.command === 85 ||
+    (items.at(-1)?.command === 21 && controller?.identity.mavType === 1));
+  const limits = wingLanding && envelope?.key === envelopeKey ? envelope.values : null;
+  const transferPlan = () => landing ? landingPlan(draft.mission, family, advanced, limits) : draft[type];
+  const validate = async (plan = transferPlan()) => {
     if (editing) throw Error('Finish or cancel pattern editing before transfer.');
     if (!items.length) throw Error('Add points first');
     if (
@@ -341,7 +347,11 @@ export default function Planner({
     await station('plans/export', { format: 'plan', data: bundle() });
     if (landing) {
       if (!id) throw Error('Connect an aircraft and sync parameters to validate landing limits.');
-      const report = (await vehicle(id, 'landing/preview', draft.mission)).report;
+      const env = plan.landingEnvelope;
+      const report = (await vehicle(id, 'landing/preview', plan)).report + (env
+        ? ' Tailwind ' + fmt(env.tailwindMps,2) + '/' + env.maxTailwindMps + ' m/s · crosswind ' +
+          fmt(env.crosswindMps,2) + '/' + env.maxCrosswindMps + ' m/s · reserve ' + env.reserveM + ' m.'
+        : wingLanding ? ' Optional aircraft wind limits are off.' : '');
       if (items.at(-1)?.command === 21 && controller?.identity.mavType === 1) {
         const cfg = await vehicle(id, 'landing/config');
         const final = fixedWingFinal(items, family, cfg.limits, advanced);
@@ -435,7 +445,8 @@ export default function Planner({
 
   const upload = () =>
     run(async () => {
-      const report = await validate();
+      const plan = transferPlan();
+      const report = await validate(plan);
       if (
         type === 'mission' &&
         terrain.buildings &&
@@ -478,13 +489,13 @@ export default function Planner({
         return;
       const v = (await gcsApi.vehicles()).vehicles.find((v) => v.identity.vehicleKey === id);
       if (
-        !v?.identity.trusted ||
+        !v?.identity.trusted || v.firstSeenAtMs !== controller?.firstSeenAtMs ||
         v.connectionStatus !== 'connected' ||
         v.armed !== false ||
         !(v.heartbeatAgeMs < 3000)
       )
         throw Error('Fresh trusted disarmed controller required');
-      await gcsApi.uploadMission(id, draft[type]);
+      await gcsApi.uploadMission(id, plan);
       return 'Controller acknowledged transfer. Download to inspect.';
     });
 
@@ -1131,6 +1142,17 @@ export default function Planner({
         </div>
 
         <div className="qgc-command-list">
+          {wingLanding && <div className="qgc-cmd-card tools" style={{padding:10}}>
+            <label><input type="checkbox" checked={!!limits} onChange={e=>setEnvelope(e.target.checked?
+              {key:envelopeKey,values:{maxTailwindMps:NaN,maxCrosswindMps:NaN,reserveM:0}}:null)}/> Check aircraft landing limits</label>
+            {limits && <>
+              <Fields values={{windMS:advanced.windMS,windFromDeg:advanced.windFromDeg}}
+                titles={{windMS:'Wind speed (m/s)',windFromDeg:'Wind from (°)'}} change={v=>adjust({...advanced,...v})}/>
+              <Fields values={limits} titles={{maxTailwindMps:'Max tailwind (m/s)',maxCrosswindMps:'Max crosswind (m/s)',reserveM:'Reserve (m)'}}
+                change={values=>setEnvelope({key:envelopeKey,values})}/>
+              <small>Use the aircraft manual. Limits apply to validation and upload in this tab only.</small>
+            </>}
+          </div>}
           {/* Planned Home / Mission Start Row */}
           {type === 'mission' && (
             <div className={`qgc-cmd-card ${homeExpanded ? 'selected' : ''}`}>

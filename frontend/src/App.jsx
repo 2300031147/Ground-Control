@@ -487,7 +487,8 @@ export default function App() {
         <CalibrationDashboard
           section={setupSection}
           setSection={setSetupSection}
-          key={activeVehicleKey || 'offline'}
+          key={(activeVehicleKey || 'offline') + ':' + activeVehicle?.firstSeenAtMs}
+          joystickSettings={prefs.joystick}
           vehicle={activeVehicle}
           onRefresh={bootstrapBackend}
           activeVehicleKey={activeVehicleKey}

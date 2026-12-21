@@ -24,7 +24,7 @@ export default function MapControls({
   onToggleSurveyOverlay,
   headingDeg,
 }) {
-  const normalized = Math.round(((headingDeg % 360) + 360) % 360);
+  const normalized = Number.isFinite(headingDeg) ? Math.round(((headingDeg % 360) + 360) % 360) % 360 : 0;
   const cardinal = getCardinal(normalized);
 
   return (
@@ -78,7 +78,7 @@ export default function MapControls({
         className="glass-panel compass-widget tabular"
         title={`Heading ${normalized}° ${cardinal}`}
         onClick={onResetCenter}
-        style={{ cursor: 'pointer', visibility: headingDeg == null ? 'hidden' : 'visible' }}
+        style={{ cursor: 'pointer', visibility: !Number.isFinite(headingDeg) ? 'hidden' : 'visible' }}
       >
         <svg
           width="54"

@@ -82,3 +82,44 @@ export function fixedWingFinal(items, family, limits, settings) {
   if (flare >= drop) throw Error('Approach begins inside the estimated flare zone.');
   return { ground, cross, tail, sink, flare: flare > 0 ? flare : null };
 }
+
+// Local limits are supplied only with this transfer. The controller stores mission commands.
+export function landingPlan(plan, family, wind, limits) {
+  const { landingEnvelope: ignored, ...clean } = plan;
+  if (!limits) return clean;
+  const a = plan.items.at(-2),
+    b = plan.items.at(-1);
+  if (!a || ![21, 85].includes(b?.command)) throw Error('Finish the landing approach first.');
+  const { windMS, windFromDeg } = wind;
+  const { maxTailwindMps, maxCrosswindMps, reserveM } = limits;
+  if (
+    ![windMS, windFromDeg, maxTailwindMps, maxCrosswindMps, reserveM].every(Number.isFinite) ||
+    windMS < 0 ||
+    windFromDeg < 0 ||
+    windFromDeg > 360 ||
+    reserveM < 0 ||
+    reserveM > 10000 ||
+    [maxTailwindMps, maxCrosswindMps].some((n) => n < 0 || n > 100)
+  )
+    throw Error('Check wind, aircraft limits and reserve distance.');
+  const north = (b.latDeg - a.latDeg) * 111195;
+  const lat = b.command === 85 ? (a.latDeg + b.latDeg) / 2 : a.latDeg;
+  const east = (b.lonDeg - a.lonDeg) * 111195 * Math.cos((lat * Math.PI) / 180);
+  const distance = Math.hypot(east, north);
+  const radius = family === 'px4' && b.command === 21 ? a.param2 : 0;
+  if (!(distance > Math.abs(radius))) throw Error('Check the final approach length and turn radius.');
+  const angle = (windFromDeg * Math.PI) / 180 - Math.atan2(east, north) - Math.asin(radius / distance);
+  const crosswindMps = Math.abs(windMS * Math.sin(angle));
+  const tailwindMps = Math.max(0, -windMS * Math.cos(angle));
+  const cleanZero = (n) => (n < 1e-10 ? 0 : n);
+  return {
+    ...clean,
+    landingEnvelope: {
+      maxTailwindMps,
+      maxCrosswindMps,
+      reserveM,
+      crosswindMps: cleanZero(crosswindMps),
+      tailwindMps: cleanZero(tailwindMps),
+    },
+  };
+}
