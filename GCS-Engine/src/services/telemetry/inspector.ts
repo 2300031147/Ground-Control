@@ -15,6 +15,11 @@ const privateMessages = new Set(['SETUP_SIGNING','AUTH_KEY','WIFI_CONFIG_AP','FI
 
 export class MessageInspector implements ManagedService {
   readonly name = 'message-inspector';
+  private serial=0;
+  private readonly traces=new Map<VehicleKey,Array<{seq:number;t:number;actual:Record<string,unknown>;target?:Record<string,unknown>}>>();
+  tuning(key:VehicleKey){
+    return this.traces.get(key)?.filter(row=>Date.now()-row.t<3000)??[];
+  }
   private readonly entries = new Map<string,Entry>();
   private readonly cleanup: Array<() => void> = [];
   constructor(private readonly router: MavlinkRouter, private readonly events: TypedEventBus) {}
@@ -26,6 +31,16 @@ export class MessageInspector implements ManagedService {
       const vehicleKey: VehicleKey = `${linkId}:${p.sysId}:${p.compId}`;
       const k = vehicleKey + ':' + p.msgId;
       const entry = this.entries.get(k) ?? { vehicleKey, id: p.msgId, name: p.msgName, count: 0, times: [] as number[], fields: {} };
+      if(p.msgName==='ATTITUDE'){
+        const target=this.entries.get(vehicleKey+':83');
+        const rows=this.traces.get(vehicleKey)??[];
+        const valid=target&&Math.abs(p.receivedAtMs-target.times.at(-1)!)<=150&&
+          Math.abs(Number(p.fields.time_boot_ms)-Number(target.fields.time_boot_ms))<=150;
+        rows.push({seq:++this.serial,t:p.receivedAtMs,actual:p.fields,target:valid?target.fields:undefined});
+        if(rows.length>128)rows.shift();
+        if(!this.traces.has(vehicleKey)&&this.traces.size>=64)this.traces.delete(this.traces.keys().next().value!);
+        this.traces.set(vehicleKey,rows);
+      }
       entry.count++;
       entry.times.push(p.receivedAtMs);
       if (entry.times.length > 64) entry.times.shift();
@@ -48,11 +63,12 @@ export class MessageInspector implements ManagedService {
   }
 
   clear(key: VehicleKey) {
+    this.traces.delete(key);
     for (const [k,e] of this.entries) if (e.vehicleKey === key) this.entries.delete(k);
   }
   stop() {
     for (const fn of this.cleanup.splice(0)) fn();
-    this.entries.clear();
+    this.entries.clear();this.traces.clear();
   }
   getHealth() { return { name: this.name, healthy: true, status: this.entries.size + ' messages', lastUpdatedAtMs: Date.now() }; }
 }

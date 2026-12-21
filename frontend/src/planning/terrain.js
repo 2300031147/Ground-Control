@@ -36,6 +36,53 @@ export function elevation(tiles, lat, lon) {
 export function terrainProfile(items, tiles, config, speed) {
   const { homeM, clearanceM, intervalM, climbMS, descentMS } = config;
   if (items.length < 2) throw Error('Place at least two waypoints.');
+  // Preserve camera trigger boundaries on the original waypoint when resampling.
+  const actions=new Map(),nav=[];
+  for(const item of items){
+    if(item.command!==206){nav.push(item);continue;}
+    const i=nav.length-1;
+    if(nav[i]?.command!==16)throw Error('Attach camera triggers to a waypoint.');
+    if(!actions.has(i))actions.set(i,[]);
+    actions.get(i).push(item);
+  }
+  items=nav;
+  if(items.length<2)throw Error('Place at least two navigation points.');
+  const vertical=items.at(-1)?.command===85;
+  const landing=vertical||items.at(-1)?.command===21;
+  if(landing){
+    const approach=items.at(-2),end=items.at(-1);
+    const prefix=items.slice(0,-2);
+    if(prefix.at(-1)?.command===189)prefix.pop();
+    // Exclude the vertical climb and ArduPlane's reserved home record.
+    if(vertical&&prefix[0]?.command===16&&prefix[1]?.command===84&&[0,5].includes(prefix[0].frame))prefix.shift();
+    if(vertical&&prefix[0]?.command===84)prefix[0]={...prefix[0],command:16};
+    const path=[];
+    if(vertical&&config.orbitRadiusM){
+      const r=config.orbitRadiusM;
+      const count=Math.max(48,Math.ceil(2*Math.PI*r/intervalM));
+      if(!(r>0&&count<4000&&approach.altM>end.altM&&end.altM>0&&[3,6].includes(end.frame)))throw Error('Check QuadPlane loiter height, radius and sample interval.');
+      const lat=111195,lon=lat*Math.cos(end.latDeg*Math.PI/180);
+      const bearing=Math.atan2((approach.latDeg-end.latDeg)*lat,(approach.lonDeg-end.lonDeg)*lon);
+      // Screen the complete commanded orbit and inbound leg at the lower altitude.
+      path.push({...approach,altM:end.altM});
+      for(let j=0;j<=count;j++){
+       const angle=bearing+2*Math.PI*j/count;
+       path.push({...approach,latDeg:end.latDeg+r*Math.sin(angle)/lat,lonDeg:end.lonDeg+r*Math.cos(angle)/lon,altM:end.altM});
+      }
+    }else if(approach.command===31){
+      const r=Math.abs(approach.param2),sign=Math.sign(approach.param2);
+      const north=111195,east=north*Math.cos(approach.latDeg*Math.PI/180);
+      const x=(end.lonDeg-approach.lonDeg)*east,y=(end.latDeg-approach.latDeg)*north;
+      const exit=Math.atan2(y,x)+sign*Math.acos(r/Math.hypot(x,y));
+      const count=Math.max(36,Math.ceil(2*Math.PI*r/intervalM));
+      if(!(r>0&&count<4500&&Number.isFinite(exit)))throw Error('Check landing orbit and spacing');
+      for(let i=0;i<=count;i++){
+        const angle=exit-sign*2*Math.PI*i/count;
+        path.push({...approach,command:16,latDeg:approach.latDeg+r*Math.sin(angle)/north,lonDeg:approach.lonDeg+r*Math.cos(angle)/east});
+      }
+    }else path.push(approach);
+    items=[...prefix,...path,{...end,command:16,altM:vertical&&!config.orbitRadiusM?approach.altM:end.altM}];
+  }
   if (!Number.isFinite(homeM)) throw Error('Enter planned home elevation in metres AMSL.');
   if (
     ![speed, clearanceM, intervalM, climbMS, descentMS].every((x) => Number.isFinite(x) && x > 0) ||
@@ -82,7 +129,8 @@ export function terrainProfile(items, tiles, config, speed) {
         ground,
         planned,
         d: distance + length * f,
-        target: ground + clearanceM,
+        target: ground + clearanceM * (landing && !vertical && i===items.length-1 ? 1-f : 1),
+        actions: !landing && (k===0||k===count) ? actions.get(k===0?i-1:i) : undefined,
         original: k === 0 ? a : k === count ? b : null,
       });
     }
@@ -105,7 +153,9 @@ export function terrainProfile(items, tiles, config, speed) {
     const rate = (b.planned - a.planned) / dt;
     if (rate > climbMS + 1e-6 || rate < -descentMS - 1e-6) excess++;
   }
-  return { samples, min, excess, distance, pass: min >= clearanceM - 1e-6 && !excess };
+  const padHeight=vertical?(config.padHeightM??0):null;
+  if(vertical&&!Number.isFinite(padHeight))throw Error('Enter the surveyed landing elevation relative to home.');
+  return { samples, min, excess, distance, landing, pass: !excess && (landing ? samples.every(s=>s.planned>=s.target-1e-6) && Math.abs((vertical?homeM+padHeight:samples.at(-1).planned)-samples.at(-1).ground)<=0.5 : min >= clearanceM - 1e-6) };
 }
 export function waypoint(latDeg, lonDeg, altM) {
   return {
@@ -123,15 +173,16 @@ export function waypoint(latDeg, lonDeg, altM) {
   };
 }
 export function followTerrain(profile, homeM) {
-  return profile.samples.map(({ original, latDeg, lonDeg, target }, seq) => {
+  if(profile.landing)throw Error('Landing geometry cannot be resampled.');
+  return profile.samples.flatMap(({ original, latDeg, lonDeg, target, actions }, seq) => {
     const altM = target - homeM;
     if (altM <= 0 || altM > 50000)
       throw Error('Proposed relative altitude outside (0, 50000] m. Check home and clearance.');
-    return { ...(original ?? waypoint(latDeg, lonDeg, altM)), seq, altM };
-  });
+    return [{ ...(original ?? waypoint(latDeg, lonDeg, altM)), seq, altM },...(actions??[])];
+  }).map((item,seq)=>({...item,seq}));
 }
 export function patternRoute(preview) {
   if (!['survey', 'corridor'].includes(preview.kind))
     throw Error('Only survey and corridor legs can become waypoints.');
-  return preview.legs.flat().map(([lat, lon, alt], seq) => ({ ...waypoint(lat, lon, alt), seq }));
+  return preview.legs.flatMap((leg,i)=>[...(preview.connectors?.[i]??[]),...leg]).map(([lat, lon, alt], seq) => ({ ...waypoint(lat, lon, alt), seq }));
 }

@@ -1,7 +1,12 @@
+import {base64} from './Tools.jsx';
+import {MotorMapper} from './Commissioning.jsx';
+import {AutoTuneReview} from './AutoTuneReview.jsx';
+import { catalogFor, choicesFor, displayValue, toggleFlag, optionFor } from '../planning/parameterChoices.js';
+import {TuningLab} from './TuningLab.jsx';
 import {Geometry} from './VehicleLab.jsx';
 import { FirmwareSetup } from './FirmwareSetup.jsx';
 import { copter } from '../planning/firmware.js';
-import { FramePicker } from './SetupTools.jsx';
+import { FramePicker, Px4FramePicker } from './SetupTools.jsx';
 import React, { memo, useEffect, useMemo, useState } from 'react';
 import { Download, RefreshCw, Search, Database, History, ListFilter } from 'lucide-react';
 import { loadSetup, vehicleRequest } from '../api/gcsClient.js';
@@ -27,7 +32,7 @@ function ParameterWorkspace({ vehicleKey, online, trusted, disarmed, onRefresh, 
       </main>
     );
   return (
-    <Workspace category={category} id={vehicleKey} trusted={trusted} disarmed={disarmed} onRefresh={onRefresh} />
+    <Workspace key={vehicleKey} category={category} id={vehicleKey} trusted={trusted} disarmed={disarmed} onRefresh={onRefresh} />
   );
 }
 
@@ -52,6 +57,10 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
   const [review, setReview] = useState(null);
   const request = (route, body) => vehicleRequest(id, route, body);
   const params = useMemo(() => Object.values(data?.parameters ?? {}), [data]);
+  const choices = useMemo(() => {
+    const catalog = catalogFor(data?.vehicle.identity);
+    return Object.fromEntries(params.map(p => [p.name, choicesFor(p, catalog)]));
+  }, [data, params]);
   const filtered = useMemo(() => {
     const names = group ? new Set(data?.groups.find((g) => g.id === group)?.names) : null;
     const term = query.trim().toLowerCase();
@@ -62,17 +71,23 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
           (p.metadata?.defaultValue != null &&
             p.value !== (p.wireType === 9 ? Math.fround(p.metadata.defaultValue) : p.metadata.defaultValue))) &&
         (!names || names.has(p.name)) &&
-        [p.name, p.metadata?.description, p.metadata?.units].some((v) => v?.toLowerCase().includes(term)),
+        [p.name, p.metadata?.description, p.metadata?.units, choices[p.name].title, ...choices[p.name].options.map(x=>x[1])].some((v) => v?.toLowerCase().includes(term)),
     );
-  }, [params, query, group, data, category, different]);
+  }, [params, query, group, data, category, different, choices]);
   const rows = filtered.slice(page * pageSize, (page + 1) * pageSize);
   const param = rows.find((p) => p.name === selected) ?? rows[0];
   const meta = param?.metadata;
+  const choice = choices[param?.name];
+  const options = choice?.options ?? [];
+  const bits = choice?.bits ?? [];
+  const [raw, setRaw] = useState(false);
+  const selectedValue = draft || exact(param?.value);
+  const matchedOption = optionFor(choice,selectedValue);
   const documentation = reference?.entries.find((p) => p.name === param?.name);
   const loadReference = () => {
     const version = data.vehicle.identity.firmwareVersion;
     const release = prompt(
-      'Download a display-only ArduCopter release catalog from autotest.ardupilot.org? Enter major.minor.patch.',
+      'Download a display-only ArduPilot release catalog from autotest.ardupilot.org? Enter major.minor.patch.',
       version ? [version.major, version.minor, version.patch].join('.') : '',
     );
     if (release)
@@ -85,7 +100,7 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
 
   const canApply =
     trusted && disarmed && data?.indexed && !busy && !data.sessions.some((s) => s.endedAtMs === null);
-  const editable = canApply && !meta?.readOnly;
+  const editable = canApply && !choice?.readOnly;
   const preview = (plan) => {
     if (plan.errors.length) throw Error(plan.errors.slice(0, 5).join(' · '));
     if (!plan.changes.length) return setNotice('No changes');
@@ -97,7 +112,7 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
         !canApply ||
         !review ||
         !window.confirm(
-          'Write ' +
+          (review.resetsDefaults?'Reset PX4 defaults on restart? ':'')+'Write ' +
             review.changes.length +
             ' reviewed changes to ' +
             id +
@@ -122,7 +137,23 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
     e.target.value = '';
     if (!file) return;
     run('Reading file…', async () => {
+      if(file.size>10*1024*1024)throw Error('Choose a file below 10 MB.');
+      if(file.name.toLowerCase().endsWith('.xz')){
+        if(!confirm('Use matching PX4 parameter metadata from this compressed file?'))return;
+        const r=await request('parameters/component-json',{base64:await base64(file),auth});
+        setData(await request('setup'));
+        setNotice(r.matched+' parameters matched the compressed metadata');
+        return;
+      }
       const text = await file.text();
+      if(file.name.toLowerCase().endsWith('.json')){
+        if(data.vehicle.identity.firmwareFamily!=='px4')throw Error('Component parameter JSON requires PX4.');
+        if(!confirm('Use this PX4 parameter metadata for '+id+'? Verify the firmware build first.'))return;
+        const r=await request('parameters/component-json',{json:text,auth});
+        setData(await request('setup'));
+        setNotice(r.loaded+' PX4 metadata entries loaded');
+        return;
+      }
       if (file.name.toLowerCase().endsWith('.xml')) {
         if (!confirm('Use this XML as the active metadata for ' + id + '? Only use a matching firmware catalog.'))
           return;
@@ -136,6 +167,7 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
   };
   useEffect(() => {
     setDraft('');
+    setRaw(false);
   }, [param?.name, param?.value, view]);
   useEffect(() => {
     let disposed = false;
@@ -207,10 +239,10 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
         !window.confirm(
           [
             'Write to ' + id + '?',
-            param.name + '   ' + exact(change.previous) + ' → ' + exact(change.value),
-            change.rebootRequired ? 'Requires reboot' : '',
+            param.name + '   ' + displayValue(choice,change.previous) + ' → ' + displayValue(choice,change.value),
+            (change.rebootRequired || choice?.reboot) ? 'Requires reboot' : '',
             change.safetyCritical ? 'Safety-critical parameter' : '',
-            !meta ? 'No parameter metadata available. Check the firmware limits.' : '',
+            !meta ? 'No controller-supplied limits. Check the firmware limits before writing.' : '',
           ]
             .filter(Boolean)
             .join('\n'),
@@ -248,22 +280,44 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
           </small>
         </div>
         <div className="param-actions">
-          {!category && copter(data?.vehicle.identity) && (
+          {!category && data?.vehicle.identity.firmwareFamily==='px4' && (
+            <button disabled={!canApply||!!review||!!Object.keys(pending).length} className="btn-ghost"
+              onClick={()=>run('Reading PX4 metadata via MAVFTP…',async()=>{
+                const r=await request('parameters/component-json',{auth,onboard:true,firstSeenAtMs:data.vehicle.firstSeenAtMs});
+                setData(await request('setup'));
+                setNotice(r.matched+' matching PX4 parameters. Metadata loaded from this controller.');
+              })}>Read onboard metadata</button>
+          )}
+          {!category && data?.vehicle.identity.firmwareFamily==='ardupilot' && (
+            <button className="btn-ghost" disabled={!canApply||data.vehicle.identity.firmwareVersion?.releaseType!=='official'||!!review||!!Object.keys(pending).length}
+              onClick={()=>run('Checking firmware catalog…',async()=>{
+                if(!confirm('Load exact release metadata from autotest.ardupilot.org for '+id+'? This updates parameter choices and validation for this session.'))return;
+                const r=await request('parameters/matching-catalog',{auth,firstSeenAtMs:data.vehicle.firstSeenAtMs});
+                setData(await request('setup'));
+                setReference(null);
+                setNotice(r.family+' '+r.release+' · '+r.loaded+' catalog entries loaded');
+              })}>Load matching metadata</button>
+          )}
+          {!category && data?.vehicle.identity.firmwareFamily==='ardupilot' && (
             <button className="btn-ghost" disabled={!!busy} onClick={loadReference}>
-              Copter reference{reference ? ' ' + reference.release : ''}
+              Release reference{reference ? ' ' + reference.release : ''}
             </button>
           )}
           {!category && (
             <label className="btn-ghost" style={{ cursor: 'pointer' }}>
-              Import .param / XML
+              Import .param / XML / JSON / XZ
               <input
                 hidden
                 type="file"
                 disabled={!!busy || !data?.indexed}
-                accept=".param,.params,.txt,.xml"
+                accept=".param,.params,.txt,.xml,.json,.xz"
                 onChange={importFile}
               />
             </label>
+          )}
+          {category?.id==='airframe'&&data?.vehicle.identity.firmwareFamily==='px4'&&(
+            <Px4FramePicker key={id+data.vehicle.firstSeenAtMs} id={id} parameters={data.parameters} enabled={canApply&&!review}
+              apply={(body)=>run('Reviewing PX4 settings…',async()=>preview(await request('setup/preview',body)))}/>
           )}
           {category?.id === 'airframe' && copter(data?.vehicle.identity) && (
             <FramePicker
@@ -311,6 +365,9 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
           notice ||
           'Values reflect the last controller read. Select a row to inspect or refresh it.'}
       </div>
+      {data&&view===0&&!review&&['motors','outputs'].includes(category?.id)&&<MotorMapper id={id} data={data} enabled={canApply} review={preview}/>}
+      {data&&view===0&&!review&&category?.id==='autotune'&&<AutoTuneReview data={data} canApply={canApply} review={async values=>preview(await request('settings/preview',{values}))} key={id} id={id} run={run} disabled={!!busy||!disarmed||data.sessions.some(s=>s.endedAtMs===null)} setData={setData}/>}
+      {data&&view===0&&!review&&category?.id==='pid'&&<TuningLab key={id} id={id} params={params} busy={!!busy} review={values=>run('Checking gains…',async()=>preview(await request('settings/preview',{values})))}/>}
       {data && view === 0 && !review && category?.id === 'firmwareSetup' && (
         <FirmwareSetup
           data={data}
@@ -339,6 +396,7 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
               Apply reviewed changes
             </button>
           </footer>
+          {review.resetsDefaults && <p role="alert">PX4 will reset configuration defaults on restart. Verify airframe, motor mapping and calibration before use.</p>}
           {review.requiresRestart && <p>Restart required. Recheck configuration after restarting.</p>}
           <table>
             <thead>
@@ -353,8 +411,8 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
               {review.changes.map((c) => (
                 <tr key={c.name}>
                   <td>{c.name}</td>
-                  <td>{c.previous}</td>
-                  <td>{c.value}</td>
+                  <td>{displayValue(choices[c.name],c.previous)}</td>
+                  <td>{displayValue(choices[c.name],c.value)}</td>
                   <td>
                     {c.rebootRequired ? 'Reboot ' : ''}
                     {c.safetyCritical ? 'Safety-critical' : ''}
@@ -372,7 +430,7 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
                 <Search size={15} />
                 <input
                   aria-label="Search parameters"
-                  placeholder="Filter parameter name, unit or description"
+                  placeholder="Search names, labels, units or descriptions"
                   value={query}
                   onChange={(e) => {
                     setQuery(e.target.value);
@@ -434,8 +492,8 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
                             <button onClick={() => select(p.name)}>{p.name}</button>
                           </td>
                           <td>
-                            {exact(p.value)}
-                            {Object.hasOwn(pending, p.name) && <small> → {pending[p.name]}</small>}
+                            {displayValue(choices[p.name],p.value)}
+                            {Object.hasOwn(pending, p.name) && <small> → {displayValue(choices[p.name],pending[p.name])}</small>}
                           </td>
                           <td>{p.metadata?.units || '—'}</td>
                           <td>{types[p.wireType] ?? p.wireType}</td>
@@ -466,15 +524,15 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
                   <small>PARAMETER DETAILS</small>
                   <h3>{param.name}</h3>
                   <output>
-                    {exact(param.value)} {meta?.units}
+                    {displayValue(choice,param.value)} {meta?.units}
                   </output>
                   <p>
-                    {meta?.enumValues?.[param.value]}{' '}
-                    {meta?.description || 'No description supplied by the backend.'}
+                    {choice?.title && <strong>{choice.title} </strong>}
+                    {meta?.description || (choice?.title ? '' : 'No description supplied by the backend.')}
                   </p>
                   {reference && (
                     <div className="tools">
-                      <strong>Reference only · Copter {reference.release}</strong>
+                      <strong>Reference only · {reference.family} {reference.release}</strong>
                       <p>Connected release · {reference.connectedVersion || 'Unknown'}</p>
                       <p>{documentation?.description || 'No matching description in this release.'}</p>
                       {documentation && (
@@ -510,40 +568,36 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
                       ? 'Read only · Trust the controller to edit'
                       : !disarmed
                         ? 'Waiting for disarmed telemetry'
-                        : meta?.readOnly
+                        : choice?.readOnly
                           ? 'Read only'
                           : data?.indexed
                             ? 'Review changes before writing'
                             : 'Complete a full sync to edit'}
                   </small>
-                  {meta?.enumValues && (
-                    <select
-                      aria-label="Choose value"
-                      disabled={!editable}
-                      value={draft || String(param.value)}
-                      onChange={(e) => setDraft(e.target.value)}
-                    >
-                      {Object.entries(meta.enumValues).map(([v, label]) => (
-                        <option key={v} value={v}>
-                          {v} · {label}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  {Object.entries(meta?.bitmaskFlags || {}).map(([i, label]) => (
-                    <label key={i}>
-                      <input
-                        type="checkbox"
-                        disabled={!editable}
-                        checked={Boolean(Number(draft || param.value) & (1 << Number(i)))}
-                        onChange={() => {
-                          const v = Number(draft || param.value) ^ (1 << Number(i));
-                          setDraft(String(param.wireType === 5 ? v >>> 0 : v));
-                        }}
-                      />{' '}
-                      {label}
+                  {!!options.length && (
+                    <label className="param-choice">
+                      {bits.length ? 'Preset' : 'Choose value'}
+                      <select aria-label="Choose value" disabled={!editable}
+                        value={matchedOption?.[0] ?? selectedValue} onChange={e=>setDraft(e.target.value)}>
+                        {!matchedOption && <option disabled value={selectedValue}>{bits.length?'Custom mask':'Unlisted value'} ({selectedValue})</option>}
+                        {options.map(([code,label]) => (
+                          <option key={code} disabled={/\bremoved\b/i.test(label)} value={code}>{label} ({code})</option>
+                        ))}
+                      </select>
                     </label>
-                  ))}
+                  )}
+                  {!!bits.length && <fieldset className="param-flags" disabled={!editable}>
+                    <legend>Enabled options · {selectedValue}</legend>
+                    {bits.map(([index,label])=>(
+                      <label key={index}>
+                        <input type="checkbox" checked={!!(Number(selectedValue) & (1 << Number(index)))}
+                          onChange={()=>setDraft(String(toggleFlag(selectedValue,+index,param.wireType)))}/>
+                        {label}
+                      </label>
+                    ))}
+                  </fieldset>}
+                  {!!(bits.length || options.length) && <button className="btn-ghost"
+                    aria-expanded={raw} onClick={()=>setRaw(!raw)}>{raw?'Hide numeric input':'Advanced numeric input'}</button>}
                   {meta?.defaultValue != null && (
                     <button
                       className="btn-ghost"
@@ -553,13 +607,13 @@ function Workspace({ category, id, trusted, disarmed, onRefresh }) {
                       Use default
                     </button>
                   )}
-                  <input
+                  {(raw || (!options.length && !bits.length)) && <input
                     aria-label="New parameter value"
                     disabled={!editable}
                     value={draft}
                     placeholder={exact(param.value)}
                     onChange={(e) => setDraft(e.target.value)}
-                  />
+                  />}
                   <button
                     className="btn-ghost"
                     disabled={!editable || !draft.trim() || !Number.isFinite(Number(draft))}

@@ -37,7 +37,7 @@ export function importPlan(text: string) {
   const parsed = document.parse(JSON.parse(text));
   const { items, ...settings } = parsed.mission;
   const mission: MissionPlan = { type: 'mission', items: items.map((item,seq) => {
-    if (![0,3,5,6,10,11].includes(item.frame) || item.command === 177) {
+    if ((![0,3,5,6,10,11].includes(item.frame) && !(item.frame===2 && item.command===189)) || item.command === 177) {
       throw new GcsError('UNSUPPORTED','Unsupported coordinate frame or jump reference');
     }
     const [param1,param2,param3,param4,x,y,h] = item.params;

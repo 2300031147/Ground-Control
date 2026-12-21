@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { ManagedService, TaskScheduler, TypedEventBus } from '../../core/index.js';
 import type { ServiceHealth, VehicleKey } from '../../models/index.js';
 import type { MavlinkRouter } from '../../protocol/index.js';
@@ -34,8 +35,19 @@ interface ActiveSub {
 export class TelemetryService implements ManagedService {
   public readonly name = 'telemetry';
   private readonly subs = new Map<number, ActiveSub>();
-  private readonly rateRequests = new Map<string, { vehicleKey: VehicleKey; msgId: number; requestedHz: number; effectiveHz: number; priority: 'essential' | 'normal' }>();
+  private readonly rateRequests = new Map<
+    string,
+    {
+      vehicleKey: VehicleKey;
+      msgId: number;
+      requestedHz: number;
+      effectiveHz: number;
+      priority: 'essential' | 'normal';
+    }
+  >();
   private readonly rxTimestamps = new Map<string, number[]>();
+  private readonly startup = new Map<VehicleKey, AbortController>();
+  private unsubDisconnect?: () => void;
   private nextSubId = 1;
   private unsubPacket: (() => void) | null = null;
   private unsubDiscovered: (() => void) | null = null;
@@ -45,7 +57,12 @@ export class TelemetryService implements ManagedService {
     private readonly vehicles: VehicleRegistry,
     private readonly eventBus: TypedEventBus,
     private readonly scheduler: TaskScheduler,
-    private readonly options: { maxLinkBandwidthBps: number; staleThresholdMs: number },
+    private readonly options: {
+      maxLinkBandwidthBps: number;
+      staleThresholdMs: number;
+      isSerial: (id: string) => boolean;
+      requestVersion: (id: string, sys: number, comp: number) => Promise<void>;
+    },
   ) {}
 
   start(): void {
@@ -82,8 +99,25 @@ export class TelemetryService implements ManagedService {
 
     if (!this.unsubDiscovered) {
       this.unsubDiscovered = this.eventBus.on('VehicleDiscovered', ({ vehicleKey }) => {
-        // Restore previously requested telemetry rates upon vehicle discovery / reconnect
-        void this.restoreRates(vehicleKey);
+        const id = this.vehicles.findSession(vehicleKey)?.identity;
+        if (
+          !id ||
+          id.componentId !== 1 ||
+          ![3, 12].includes(id.autopilotCode) ||
+          !this.options.isSerial(id.linkId)
+        ) {
+          void this.restoreRates(vehicleKey);
+          return;
+        }
+        this.startup.get(vehicleKey)?.abort();
+        const controller = new AbortController();
+        this.startup.set(vehicleKey, controller);
+        void this.startMeasurements(vehicleKey, controller.signal).finally(() => {
+          if (this.startup.get(vehicleKey) === controller) this.startup.delete(vehicleKey);
+        });
+      });
+      this.unsubDisconnect = this.eventBus.on('VehicleDisconnected', ({ vehicleKey }) => {
+        this.startup.get(vehicleKey)?.abort();
       });
     }
 
@@ -111,6 +145,9 @@ export class TelemetryService implements ManagedService {
     this.unsubPacket = null;
     this.unsubDiscovered?.();
     this.unsubDiscovered = null;
+    this.unsubDisconnect?.();
+    for (const pending of this.startup.values()) pending.abort();
+    this.startup.clear();
     this.scheduler.cancel('telemetry-stale-check');
     for (const sub of this.subs.values()) sub.closed = true;
     this.subs.clear();
@@ -177,12 +214,12 @@ export class TelemetryService implements ManagedService {
     const effectiveHz = this.applyBandwidthBudget(vehicleKey, msgId, cappedHz, priority);
     const rk = `${vehicleKey}:${msgId}`;
     const prev = this.rateRequests.get(rk);
-    this.rateRequests.set(rk, { vehicleKey, msgId, requestedHz: cappedHz, effectiveHz, priority });
 
     if (!prev || prev.effectiveHz !== effectiveHz) {
       await this.sendRateCommand(vehicleKey, msgId, effectiveHz);
     }
 
+    this.rateRequests.set(rk, { vehicleKey, msgId, requestedHz: cappedHz, effectiveHz, priority });
     const def = this.router.dialects.getMessageById(msgId);
     return {
       msgId,
@@ -224,7 +261,7 @@ export class TelemetryService implements ManagedService {
 
   private applyBandwidthBudget(
     vehicleKey: VehicleKey,
-    _msgId: number,
+    msgId: number,
     requestedHz: number,
     priority: 'essential' | 'normal',
   ): number {
@@ -233,7 +270,7 @@ export class TelemetryService implements ManagedService {
     const usableBps = this.options.maxLinkBandwidthBps * 0.7;
     const maxMsgsPerSec = Math.max(10, Math.floor(usableBps / 60));
     const currentNonEssential = [...this.rateRequests.values()]
-      .filter((r) => r.vehicleKey === vehicleKey && r.priority === 'normal')
+      .filter((r) => r.vehicleKey === vehicleKey && r.msgId !== msgId && r.priority === 'normal')
       .reduce((sum, r) => sum + r.effectiveHz, 0);
     if (currentNonEssential + requestedHz > maxMsgsPerSec) {
       return Math.max(1, Math.min(requestedHz, Math.floor(maxMsgsPerSec / 4)));
@@ -255,6 +292,58 @@ export class TelemetryService implements ManagedService {
     }
     if (maxReq > 0) {
       await this.requestRate(vehicleKey, msgId, maxReq, priority).catch(() => {});
+    }
+  }
+
+  // Serial devices may start in heartbeat-only mode. Pace requests on narrow radio links.
+  private async startMeasurements(key: VehicleKey, signal: AbortSignal) {
+    const session = this.vehicles.findSession(key);
+    if (!session) return;
+    const id = session.identity;
+    const active = () =>
+      !signal.aborted && session.connectionStatus === 'connected' && Date.now() - session.lastHeartbeatAtMs < 3000;
+    const pause = (ms = 100) => sleep(ms, undefined, { signal, ref: false }).catch(() => {});
+    const defaults = new Map<number, number>([
+      [30, 4],
+      [1, 1],
+      [24, 1],
+      [33, 1],
+      [74, 2],
+      [147, 1],
+      [65, 2],
+      [116, 3],
+      [27, 2],
+      [29, 2],
+      [241, 1],
+      [id.autopilotCode === 3 ? 193 : 230, 1],
+      [245, 1],
+      [125, 1],
+      [83, 2],
+    ]);
+    for (const r of this.rateRequests.values()) if (r.vehicleKey === key) defaults.set(r.msgId, r.requestedHz);
+    if (!active()) return;
+    await this.options.requestVersion(id.linkId, id.systemId, id.componentId).catch(() => {});
+    for (const [msgId, hz] of defaults) {
+      await pause();
+      if (!active()) return;
+      const current = this.rateRequests.get(key + ':' + msgId);
+      if (!current) await this.requestRate(key, msgId, hz).catch(() => {});
+      else if (current.effectiveHz > 0)
+        await this.sendRateCommand(key, msgId, current.effectiveHz).catch(() => {});
+    }
+    // A successful serial write is not evidence of receipt. Retry missing core streams only.
+    for (const delay of [3500, 8000]) {
+      await pause(delay);
+      for (const msgId of [30, 1, 24, 33, 74, 147, 65]) {
+        if (!active()) return;
+        const rk = key + ':' + msgId;
+        if (Date.now() - (this.rxTimestamps.get(rk)?.at(-1) ?? 0) < 3000) continue;
+        const current = this.rateRequests.get(rk);
+        if (!current) await this.requestRate(key, msgId, defaults.get(msgId)!).catch(() => {});
+        else if (current.effectiveHz >= 1)
+          await this.sendRateCommand(key, msgId, current.effectiveHz).catch(() => {});
+        await pause();
+      }
     }
   }
 

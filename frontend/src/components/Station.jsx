@@ -1,3 +1,4 @@
+import { AreaMap, Broadcast, StickCalibration, VideoFrames } from './StationExtras.jsx';
 import React, { useState } from 'react';
 import {
   ToolPage,
@@ -103,7 +104,7 @@ function Maps({ pack, change }) {
             run(async () => {
               const entries = JSON.parse(await f.text());
               if (confirm('Import ' + entries.length + ' tiles and replace matching entries?'))
-                return station('maps/import', entries);
+                return station('maps/import', { tiles: entries });
             });
         }}
       />
@@ -147,15 +148,16 @@ function Video({ settings, source, setSource }) {
         UDP or RTSP for backend capture. Use a trusted HTTP(S) MP4, WebM or MJPEG source for browser playback.
         Never embed passwords.
       </p>
+      {/^(udp|rtsp):/.test(source) && <VideoFrames key={source} uri={source} />}
       <input value={uri} onChange={(e) => set(e.target.value)} aria-label="Video URL" />
       <div className="tool-row">
         <button
           onClick={() =>
             run(() => {
               const u = new URL(uri);
-              if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password)
-                throw Error('Flight playback requires HTTP(S). Use Probe, Snapshot or Record for UDP and RTSP.');
-              setSource(u.href);
+              if (!['http:', 'https:', 'udp:', 'rtsp:'].includes(u.protocol) || u.username || u.password)
+                throw Error('Use a supported URL without credentials.');
+              setSource(['udp:', 'rtsp:'].includes(u.protocol) ? uri : u.href);
               return 'Selected for flight view';
             })
           }
@@ -211,14 +213,35 @@ function Stick({ id, settings }) {
       </p>
       <Fields
         values={{ device: config.device, deadmanButton: config.deadmanButton }}
-        change={(x) => set({ ...config, ...x })}
+        change={(x) => {
+          const next = { ...config, ...x };
+          if (x.device !== config.device)
+            for (const key of ['roll', 'pitch', 'yaw', 'throttle'])
+              next[key] = { ...next[key], calibration: undefined };
+          set(next);
+        }}
       />
       {['roll', 'pitch', 'throttle', 'yaw'].map((name) => (
         <div key={name}>
           <strong>{name}</strong>
-          <Fields values={config[name]} change={(x) => set({ ...config, [name]: x })} />
+          <Fields
+            values={{ axis: config[name].axis, reverse: config[name].reverse, deadband: config[name].deadband }}
+            change={(x) =>
+              set({
+                ...config,
+                [name]: { ...x, calibration: x.axis === config[name].axis ? config[name].calibration : undefined },
+              })
+            }
+          />
         </div>
       ))}
+      <StickCalibration
+        key={config.device}
+        id={id}
+        config={config}
+        set={set}
+        available={data?.state === 'stopped' && data?.devices?.includes(config.device)}
+      />
       <p className="warning">
         Verify mapping and loss-of-input failsafe first. Axis and button numbers start at zero. Release then press
         the deadman with low throttle and centered axes. Releasing it stops transmission without disarming. Input
@@ -297,6 +320,7 @@ function Identity({ id }) {
   const [form, set] = useState({ targetComponent: 236, operatorId: '', description: '' });
   return (
     <Section title="Remote ID messages">
+      <Broadcast id={id} form={form} />
       <Fields values={form} change={set} />
       <p>
         Use a fresh browser location with ellipsoid altitude. Each send is one transmission. Over-air reception and
@@ -369,7 +393,20 @@ function Rates({ id }) {
     </Section>
   );
 }
-export default function Station({ id, prefs, setPrefs, pack, change, source, setSource, links }) {
+export default function Station({
+  logFolder,
+  selectLogFolder,
+  transferStatus,
+  family,
+  id,
+  prefs,
+  setPrefs,
+  pack,
+  change,
+  source,
+  setSource,
+  links,
+}) {
   return (
     <ToolPage title="Station settings" tabs={tabs}>
       {(tab) => {
@@ -377,9 +414,34 @@ export default function Station({ id, prefs, setPrefs, pack, change, source, set
         return (
           <>
             <Preferences tab={tab} prefs={prefs} setPrefs={setPrefs} />
+            {tab === 'px4Logs' && (
+              <Section title="Automatic PX4 log transfer">
+                <p>
+                  Enable auto download and save preferences. Select a local folder to copy missing logs now and
+                  after disarm. Folder access applies to this vehicle in this tab. Existing logs are retained.
+                </p>
+                <button
+                  disabled={!id || family !== 'px4'}
+                  onClick={async () => {
+                    try {
+                      selectLogFolder({ id, handle: await window.showDirectoryPicker({ mode: 'readwrite' }) });
+                    } catch (e) {
+                      if (e.name !== 'AbortError') alert(e.message);
+                    }
+                  }}
+                >
+                  Choose transfer folder
+                </button>
+                {logFolder && (
+                  <button onClick={() => selectLogFolder(null)}>Stop transfers to {logFolder.name}</button>
+                )}
+                {transferStatus}
+              </Section>
+            )}
             {tab === 'links' && <button onClick={links}>Manage links</button>}
             {tab === 'gnss' && <Receiver />}
             {tab === 'video' && <Video {...{ settings, source, setSource }} />}
+            {tab === 'maps' && <AreaMap />}
             {tab === 'maps' && <Maps {...{ pack, change }} />}
             {!id && ['telemetry', 'joystick', 'remoteId', 'rtk'].includes(tab) && (
               <p>Connect a controller for live operations.</p>

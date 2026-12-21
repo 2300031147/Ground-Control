@@ -4,6 +4,10 @@ import { GcsError } from '../../models/index.js';
 
 const mapping = z.strictObject({
   axis: z.int().min(0).max(31),
+  calibration: z
+    .strictObject({ low: z.number().min(-1), mid: z.number(), high: z.number().max(1) })
+    .refine((x) => x.mid - x.low > 0.1 && x.high - x.mid > 0.1)
+    .optional(),
   reverse: z.boolean(),
   deadband: z.number().min(0).max(0.3),
 });
@@ -59,14 +63,20 @@ export class StickState {
   sample() {
     const c = this.c;
     if (!this.held || ![c.pitch, c.roll, c.yaw, c.throttle].every((m) => this.values.has(m.axis))) return;
+    const calibrated = (m: z.infer<typeof mapping>) => {
+      const raw = this.values.get(m.axis)!;
+      const c = m.calibration;
+      const n = c ? (raw - c.mid) / (raw >= c.mid ? c.high - c.mid : c.mid - c.low) : raw;
+      return Math.min(1, Math.max(-1, n)) * (m.reverse ? -1 : 1);
+    };
     const normalized = (m: z.infer<typeof mapping>) => {
-      const n = this.values.get(m.axis)! * (m.reverse ? -1 : 1);
+      const n = calibrated(m);
       return (Math.sign(n) * Math.max(0, Math.abs(n) - m.deadband)) / (1 - m.deadband);
     };
     const pitch = normalized(c.pitch),
       roll = normalized(c.roll),
       yaw = normalized(c.yaw);
-    const throttle = (1 + this.values.get(c.throttle.axis)! * (c.throttle.reverse ? -1 : 1)) / 2;
+    const throttle = (1 + calibrated(c.throttle)) / 2;
     if (!this.engaged && (throttle > 0.05 || Math.max(Math.abs(pitch), Math.abs(roll), Math.abs(yaw)) > 0.1)) {
       this.held = false;
       return;
@@ -131,5 +141,38 @@ export class LinuxStick {
     clearInterval(this.timer);
     closeSync(this.fd);
     this.status.state = 'stopped';
+  }
+}
+
+// Read-only calibration sampling. A bounded capture closes its descriptor even on unplug.
+export async function captureAxes(body: unknown) {
+  const { device, seconds } = z.strictObject({ device: z.string(), seconds: z.int().min(1).max(12) }).parse(body);
+  if (!devices().includes(device)) throw new GcsError('PRECONDITION_FAILED', 'Joystick unavailable');
+  const fd = openSync(device, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+  const buf = Buffer.alloc(4096),
+    axes: Record<number, { low: number; high: number; last: number }> = {};
+  const until = performance.now() + seconds * 1000;
+  try {
+    while (performance.now() < until) {
+      try {
+        const n = readSync(fd, buf, 0, buf.length, null);
+        if (!n || n % 8) throw new GcsError('TRANSPORT_ERROR', 'Joystick disconnected');
+        for (let i = 0; i < n; i += 8)
+          if ((buf[i + 6]! & 127) === 2) {
+            const k = buf[i + 7]!,
+              v = Math.max(-1, buf.readInt16LE(i + 4) / 32767);
+            const a = (axes[k] ??= { low: v, high: v, last: v });
+            a.low = Math.min(v, a.low);
+            a.high = Math.max(v, a.high);
+            a.last = v;
+          }
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EAGAIN') throw e;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    return { axes };
+  } finally {
+    closeSync(fd);
   }
 }

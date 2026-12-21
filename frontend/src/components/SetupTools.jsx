@@ -1,3 +1,5 @@
+import DfuRecovery from './DfuRecovery.jsx';
+import {onboardFrames} from '../planning/firmware.js';
 import {FirmwareLibrary} from './VehicleLab.jsx';
 import React, { useState } from 'react';
 import {
@@ -54,7 +56,7 @@ export const extraSections = [
     'PID Tuning',
     'Attitude, rate & position',
     SlidersHorizontal,
-    /^(ATC|PSC|RATE_|MC_|MPC_|FW_|TUNE|ACRO_|INS_.*FILT)/,
+    /^(ATC|PSC|RATE_|MC_|MPC_|FW_|TUNE|ACRO_|INS_.*FILT|INS_HNTCH|Q_ATC|Q_PSC|RLL_RATE|PTCH_RATE|YAW_RATE|TECS_|IMU_GYRO)/,
   ],
   ['autotune', 'AutoTune', 'Axes & configuration', Activity, /^(AUTOTUNE|MC_AT_|FW_AT_|ATUN_)/],
   ['ports', 'Serial Ports', 'Protocols & baud rates', Usb, /^(SERIAL|MAV|SR\d|CAN_|GPS_.*CONFIG)/],
@@ -139,7 +141,7 @@ export function Overview({ snap, vehicle: v, setup }) {
         ))}
         <div className="tool-row">
           <button onClick={() => run(() => vehicle(id, 'version', {}))}>Request firmware version</button>
-          {['accelerometer', 'gyroscope', 'compass', 'barometer'].map((group) => (
+          {['accelerometer', 'gyroscope', 'compass', 'barometer','airspeed','level_horizon','radio'].map((group) => (
             <button
               key={group}
               onClick={() => run(async () => (await vehicle(id, 'calibration/readback', { group })).readings)}
@@ -164,11 +166,12 @@ export function Firmware() {
   return (
     <div className="tools">
       <FirmwareLibrary boardId={form.boardId}/>
+      <DfuRecovery/>
       <Section title="USB bootloader recovery">
         <p>
           Back up parameters, remove propellers, disconnect flight links and use a direct USB bootloader
           connection. Supply the board ID and independently verified SHA-256 of the firmware file. Inspection does
-          not erase flash.
+          not erase flash. Use the separate DfuSe panel for supported application images. Clear the serial board ID before inspecting a DFU package.
         </p>
         <fieldset disabled={busy}>
           <Fields
@@ -182,7 +185,7 @@ export function Firmware() {
           />
           <input
             type="file"
-            accept=".px4,.apj"
+            accept=".px4,.apj,.dfu"
             onChange={(e) => {
               review(null);
               pick(e.target.files[0]);
@@ -190,8 +193,14 @@ export function Firmware() {
           />
         </fieldset>
         <div className="tool-row">
+          <button disabled={!file||busy} onClick={()=>run(async()=>{
+            review(null);
+            if(file.size>8*1024*1024)throw Error('Choose an APJ, PX4 or DFU file under 8 MB.');
+            const report=await station('firmware/inspect',{base64:await base64(file),boardId:form.boardId||undefined,sha256:form.sha256||undefined});
+            return {file:file.name,...report,notice:'Offline inspection only. Compare the SHA-256 independently before recovery.'};
+          })}>Inspect package offline</button>
           <button
-            disabled={busy || !form.port || !file || !form.confirmBench}
+            disabled={busy || !form.port || !file || /[.]dfu$/i.test(file.name) || !form.confirmBench}
             onClick={() =>
               run(async () => {
                 review(null);
@@ -209,6 +218,12 @@ export function Firmware() {
           >
             Inspect firmware and board
           </button>
+          <button disabled={busy||!form.port||!file||!form.confirmBench||!form.sha256} onClick={()=>run(async()=>{
+            review(null);
+            const result=await station('recovery/inspect',{...form,verifyInstalled:true,base64:await base64(file)});
+            if(result.ticket)throw Error('Update the recovery service before comparing flash.');
+            return result.crcVerified?'Installed flash matches the selected image CRC. No erase or reboot.':'Installed CRC differs. Verify the image and board before considering recovery.';
+          })}>Compare installed flash CRC</button>
           {ticket && (
             <>
               <button
@@ -266,7 +281,7 @@ export function FramePicker({ apply, enabled }) {
         onChange={(e) => set(e.target.value)}
       >
         <option value="">ArduCopter preset</option>
-        {['quadX', 'quadPlus', 'hexaX', 'octaX', 'octaQuadX'].map((p) => (
+        {['quadX', 'quadPlus', 'hexaPlus', 'octaPlus', 'octaQuadPlus', 'hexaX', 'octaX', 'octaQuadX'].map((p) => (
           <option key={p}>{p}</option>
         ))}
       </select>
@@ -279,4 +294,29 @@ export function FramePicker({ apply, enabled }) {
       </button>
     </div>
   );
+}
+
+export function Px4FramePicker({id,parameters,enabled,apply}){
+ const [frames,setFrames]=useState([]),[selected,select]=useState('');
+ const {run,busy,feedback}=useTask();
+ const active=parameters.SYS_AUTOSTART?.value;
+ return <div className="tools">
+ <button disabled={!enabled||busy} onClick={()=>run(async()=>{
+ select('');setFrames([]);
+ const {entries}=await vehicle(id,'files?path='+encodeURIComponent('/etc/init.d/airframes'));
+ const list=onboardFrames(entries);
+ if(!list.length)throw Error('No unambiguous airframe profiles reported.');
+ if(!list.some(([n])=>n===active))throw Error('Current airframe is outside the onboard hardware catalog. Check firmware variant.');
+ setFrames(list);
+ })}>Read PX4 airframes</button>
+ {feedback}
+ {frames.length>0&&<>
+ <select value={selected} aria-label="Onboard PX4 airframe" onChange={e=>select(e.target.value)}>
+ <option value="">Choose an onboard airframe</option>
+ {frames.map(([n,label])=><option key={n} value={n} disabled={active===n}>{label} · {n}{active===n?' (current)':''}</option>)}
+ </select>
+ <button disabled={!enabled||!selected||!parameters.SYS_AUTOCONFIG} onClick={()=>apply({kind:'px4Airframe',autostart:Number(selected)})}>Review airframe reset</button>
+ <p>Changing airframe requests default settings on restart. Back up the controller and verify all outputs and calibration afterward.</p>
+ </>}
+ </div>
 }

@@ -52,7 +52,7 @@ export interface ParameterDiffEntry {
 
 export class ParameterService implements ManagedService {
   public readonly name = 'svc-parameters';
-  private readonly componentMetadataByVehicle = new Map<VehicleKey, ComponentParameterMetadataStore>();
+  private readonly componentMetadataByVehicle = new WeakMap<object, ComponentParameterMetadataStore>();
 
   constructor(
     private readonly vehicles: VehicleRegistry,
@@ -79,17 +79,17 @@ export class ParameterService implements ManagedService {
   }
 
   loadComponentMetadataBytes(vehicleKey: VehicleKey, rawJsonOrGzip: Uint8Array): number {
-    this.vehicles.getSession(vehicleKey);
-    const store = this.componentMetadataByVehicle.get(vehicleKey) ?? new ComponentParameterMetadataStore();
+    const session=this.vehicles.getSession(vehicleKey);
+    const store = new ComponentParameterMetadataStore();
     const count = store.loadFromBytes(rawJsonOrGzip);
-    this.componentMetadataByVehicle.set(vehicleKey, store);
+    this.componentMetadataByVehicle.set(session, store);
     return count;
   }
 
   loadParameterXmlCatalog(vehicleKey: VehicleKey, xmlText: string): number {
-    this.vehicles.getSession(vehicleKey);
+    const session=this.vehicles.getSession(vehicleKey);
     const entries = parseParameterXmlCatalog(xmlText);
-    const store = this.componentMetadataByVehicle.get(vehicleKey) ?? new ComponentParameterMetadataStore();
+    const store = new ComponentParameterMetadataStore();
     const compJson = Buffer.from(
       JSON.stringify({
         version: 3,
@@ -114,14 +114,14 @@ export class ParameterService implements ManagedService {
       'utf8',
     );
     store.loadFromBytes(compJson);
-    this.componentMetadataByVehicle.set(vehicleKey, store);
+    this.componentMetadataByVehicle.set(session, store);
     return entries.length;
   }
 
   private resolveMetadata(vehicleKey: VehicleKey, paramName: string): ParameterMetadata | undefined {
     const session = this.vehicles.getSession(vehicleKey);
     const builtin = session.adapter.getParameterMetadata(paramName);
-    const extra = this.componentMetadataByVehicle.get(vehicleKey)?.lookup(paramName);
+    const extra = this.componentMetadataByVehicle.get(session)?.lookup(paramName);
     if (!extra || !builtin) return extra ?? builtin;
     return {
       ...builtin, ...Object.fromEntries(Object.entries(extra).filter(([,v]) => v !== undefined)),

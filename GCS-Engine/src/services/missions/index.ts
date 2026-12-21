@@ -1,3 +1,4 @@
+import {landingCheck} from './landing.js';
 import { z } from 'zod';
 import type { ManagedService } from '../../core/index.js';
 import type { MavMissionItem, MissionMicroservice } from '../../microservices/index.js';
@@ -77,7 +78,10 @@ export class MissionDataService implements ManagedService {
     }
     for (let i = 0; i < plan.items.length; i++) {
       if (plan.items[i]!.seq !== i) {
-        throw new GcsError('VALIDATION_ERROR', `Mission item sequence mismatch at index ${i}: got ${plan.items[i]!.seq}`);
+        throw new GcsError(
+          'VALIDATION_ERROR',
+          `Mission item sequence mismatch at index ${i}: got ${plan.items[i]!.seq}`,
+        );
       }
     }
   }
@@ -86,11 +90,24 @@ export class MissionDataService implements ManagedService {
     return this.cache.get(`${vehicleKey}:${type}`) ?? null;
   }
 
+  checkLanding(key: VehicleKey, plan: MissionPlan) {
+    this.validatePlan(plan);
+    return landingCheck(plan, this.vehicles.getSession(key));
+  }
+
   async uploadMission(vehicleKey: VehicleKey, plan: MissionPlan, auth: AuthorizationContext): Promise<void> {
     this.security.assertAuthorized(auth, `mission_upload:${plan.type}`, vehicleKey);
     this.validatePlan(plan);
     const session = this.vehicles.getSession(vehicleKey);
 
+    if (
+      landingCheck(plan, session) &&
+      (!session.identity.trusted ||
+        session.state.armed !== false ||
+        session.connectionStatus !== 'connected' ||
+        Date.now() - session.lastHeartbeatAtMs > 3000)
+    )
+      throw new GcsError('PRECONDITION_FAILED', 'Landing upload requires a fresh trusted disarmed aircraft');
     const caps = session.identity.capabilities;
     if (plan.type === 'fence' && caps && !caps.missionFence && session.adapter.family !== 'ardupilot') {
       throw new GcsError('UNSUPPORTED', 'Vehicle does not advertise mission fence capability');
@@ -102,20 +119,50 @@ export class MissionDataService implements ManagedService {
     const mType = planTypeToMav(plan.type);
     const mavItems: MavMissionItem[] = plan.items.map((it) => ({
       seq: it.seq,
-      frame: it.frame,
+      frame: it.command === 189 && session.identity.firmwareFamily === 'px4' ? 2 : it.frame,
       command: it.command,
       current: it.current ? 1 : 0,
       autocontinue: it.autocontinue ? 1 : 0,
       param1: it.param1,
       param2: it.param2,
       param3: it.param3,
-      param4: it.param4 ?? Number.NaN,
+      param4:
+        it.param4 ??
+        (it.command === 189 || (session.identity.firmwareFamily === 'ardupilot' && [84, 85].includes(it.command))
+          ? 0
+          : Number.NaN),
       x: Math.round(it.latDeg * 1e7),
       y: Math.round(it.lonDeg * 1e7),
       z: it.altM,
       missionType: mType,
     }));
 
+    // ArduPlane reserves wire index zero for home. Do not drop the approach
+    // from a standalone pattern or the initial VTOL takeoff on transfer.
+    if (
+      plan.type === 'mission' &&
+      session.identity.firmwareFamily === 'ardupilot' &&
+      [1, 19, 20, 21, 22, 23, 24].includes(session.identity.mavType) &&
+      [21, 85].includes(mavItems.at(-1)?.command ?? 0) &&
+      (mavItems.length === 2 ||
+        mavItems[0]?.command === 84 ||
+        (mavItems.length === 3 && mavItems[0]?.command === 189))
+    ) {
+      if (mavItems.some((i) => i.command === 177))
+        throw new GcsError('VALIDATION_ERROR', 'Include an explicit home row before using jump indices');
+      mavItems.forEach((item) => item.seq++);
+      mavItems.unshift({
+        ...mavItems[0]!,
+        seq: 0,
+        command: 16,
+        frame: 0,
+        current: 0,
+        x: 0,
+        y: 0,
+        z: 0,
+        param4: 0,
+      });
+    }
     await this.msMissions.upload({
       vehicleKey,
       linkId: session.identity.linkId,
@@ -123,6 +170,7 @@ export class MissionDataService implements ManagedService {
       targetComponent: session.identity.componentId,
       missionType: mType,
       items: mavItems,
+      preferInt: caps?.missionInt || session.identity.firmwareFamily === 'px4',
     });
     this.cache.set(`${vehicleKey}:${plan.type}`, plan);
   }

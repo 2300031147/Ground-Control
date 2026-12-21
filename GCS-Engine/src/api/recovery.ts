@@ -1,3 +1,4 @@
+import {inspectDfu} from '../services/firmware-flash/dfu.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { GcsBackendApi } from './index.js';
@@ -6,6 +7,7 @@ import { parseFirmwareImage, type FlashProgress } from '../services/firmware-fla
 
 const port = z.string().min(1).max(256);
 const review = z.strictObject({
+  verifyInstalled:z.boolean().optional(),
   port,
   boardId: z.int().positive(),
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
@@ -77,9 +79,14 @@ export class Recovery {
         firmwareBytes: bytes,
         expectedBoardId: b?.boardId ?? previous!.boardId,
         inspectOnly: inspect,
+        verifyInstalled:b?.verifyInstalled===true,
         confirmErase: !inspect,
         onProgress: (p) => (this.progress = p),
       });
+      if(b?.verifyInstalled){
+        this.state=result.crcVerified?'matched':'mismatch';
+        return {...result,sha256:digest};
+      }
       if (!inspect) {
         this.state = 'verified';
         return result;
@@ -104,4 +111,20 @@ export class Recovery {
       this.busy = false;
     }
   }
+}
+
+// This route has no transport access and cannot issue a flash ticket.
+export function inspectPackage(body:unknown){
+ const {base64,boardId,sha256}=z.strictObject({base64:z.base64(),boardId:z.int().positive().optional(),sha256:z.string().regex(/^[0-9a-f]{64}$/i).optional()}).parse(body);
+ const bytes=Buffer.from(base64,'base64');
+ const digest=createHash('sha256').update(bytes).digest('hex');
+ if(sha256&&digest!==sha256.toLowerCase())throw new GcsError('VALIDATION_ERROR','Package digest mismatch');
+ if(bytes.subarray(-8,-5).toString('ascii')==='UFD'||bytes.subarray(0,5).toString('ascii')==='DfuSe'){
+   if(boardId)throw new GcsError('VALIDATION_ERROR','DFU uses USB identifiers. Clear the serial board ID for inspection.');
+   return {...inspectDfu(bytes),sha256:digest,digestChecked:!!sha256,boardChecked:false,hardwareInspected:false};
+ }
+ const image=parseFirmwareImage(bytes);
+ if(boardId&&image.boardId!==boardId)throw new GcsError('VALIDATION_ERROR','Package board ID differs from the requested board');
+ const {imageBytes,...manifest}=image;
+ return {...manifest,sha256:digest,digestChecked:!!sha256,boardChecked:!!boardId,hardwareInspected:false};
 }

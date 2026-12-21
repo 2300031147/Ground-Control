@@ -17,13 +17,11 @@ export default function MapCanvas({
   zoom,
   onZoomChange,
   mapStyle,
-  showSurveyOverlay,
-  route,
   dronePosition,
   headingDeg,
-  missionRunning,
   panOffset,
   onPanChange,
+  plannedHome,
   points = [],
   legs = [],
   traffic = [],
@@ -130,67 +128,6 @@ export default function MapCanvas({
       ctx.fillStyle = vig;
       ctx.fillRect(0, 0, w, h);
 
-      // 3. Survey Polygon & Flight Corridor Overlay
-      if (showSurveyOverlay && route?.polygon) {
-        const polyScale = Math.min(w, h) * 0.52 * Math.pow(1.12, zoom - 17);
-        const cx = w / 2 + panOffset.x * 0.85;
-        const cy = h / 2 + panOffset.y * 0.85;
-
-        const pts = route.polygon.map(([px, py]) => [cx + px * polyScale, cy + py * polyScale]);
-
-        // Survey area fill
-        ctx.beginPath();
-        pts.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
-        ctx.closePath();
-        ctx.fillStyle = 'rgba(59, 130, 246, 0.12)';
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(96, 165, 250, 0.72)';
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
-
-        // Lawnmower scan lines inside bounding box
-        const minX = Math.min(...pts.map((p) => p[0]));
-        const maxX = Math.max(...pts.map((p) => p[0]));
-        const minY = Math.min(...pts.map((p) => p[1]));
-        const maxY = Math.max(...pts.map((p) => p[1]));
-        const rows = Math.max(4, Math.min(14, Math.round(route.waypoints / 2)));
-
-        ctx.beginPath();
-        for (let i = 0; i < rows; i++) {
-          const y = minY + ((maxY - minY) * (i + 0.5)) / rows;
-          const xStart = minX + (maxX - minX) * 0.16;
-          const xEnd = maxX - (maxX - minX) * 0.16;
-          if (i % 2 === 0) {
-            ctx.moveTo(xStart, y);
-            ctx.lineTo(xEnd, y);
-          } else {
-            ctx.moveTo(xEnd, y);
-            ctx.lineTo(xStart, y);
-          }
-        }
-        ctx.strokeStyle = 'rgba(234, 88, 12, 0.78)';
-        ctx.lineWidth = 1.5;
-        ctx.setLineDash([5, 4]);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        // Waypoint markers
-        pts.forEach(([x, y], idx) => {
-          ctx.beginPath();
-          ctx.arc(x, y, 5, 0, Math.PI * 2);
-          ctx.fillStyle = '#111827';
-          ctx.fill();
-          ctx.strokeStyle = '#60A5FA';
-          ctx.lineWidth = 1.6;
-          ctx.stroke();
-
-          ctx.fillStyle = '#E5E7EB';
-          ctx.font = '600 9px Inter, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText(`W${idx + 1}`, x, y - 9);
-        });
-      }
-
       function pixel(lat, lon) {
         const p = lonLatToWorld(lon, lat, zoom);
         return [p.x - topLeftWorldX, p.y - topLeftWorldY];
@@ -217,6 +154,13 @@ export default function MapCanvas({
         ctx.fillStyle = '#09141e';
         ctx.fillText(String(i + 1), x, y + 4);
       });
+      if (plannedHome) {
+        const [x, y] = pixel(plannedHome[0], plannedHome[1]);
+        ctx.fillStyle = '#79edad';
+        ctx.fillRect(x - 10, y - 10, 20, 20);
+        ctx.fillStyle = '#152537';
+        ctx.fillText('H', x, y + 4);
+      }
       for (const a of traffic) {
         if (!(a.flags & 1)) continue;
         const [x, y] = pixel(a.latDeg, a.lonDeg);
@@ -249,7 +193,7 @@ export default function MapCanvas({
 
       // Camera FOV / Heading beam
       const coneGrad = ctx.createRadialGradient(0, 0, 2, 0, 0, 52);
-      coneGrad.addColorStop(0, missionRunning ? 'rgba(74, 222, 128, 0.42)' : 'rgba(59, 130, 246, 0.36)');
+      coneGrad.addColorStop(0, 'rgba(59, 130, 246, 0.36)');
       coneGrad.addColorStop(1, 'rgba(59, 130, 246, 0)');
       ctx.fillStyle = coneGrad;
       ctx.beginPath();
@@ -273,7 +217,7 @@ export default function MapCanvas({
       ctx.closePath();
       ctx.fillStyle = '#F9FAFB';
       ctx.fill();
-      ctx.strokeStyle = missionRunning ? '#4ADE80' : '#3B82F6';
+      ctx.strokeStyle = '#3B82F6';
       ctx.lineWidth = 2;
       ctx.stroke();
 
@@ -290,12 +234,10 @@ export default function MapCanvas({
     centerLon,
     zoom,
     mapStyle,
-    showSurveyOverlay,
-    route,
     dronePosition,
     headingDeg,
-    missionRunning,
     panOffset,
+    plannedHome,
     tileTick,
     points,
     legs,

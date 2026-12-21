@@ -125,6 +125,12 @@ export interface PowerStatusValue {
   flags: number;
 }
 
+export interface EscInfoValue {
+  count: number;
+  failureFlags: number|null;
+  errors: number|null;
+  temperatureC: number|null;
+}
 export interface EscChannelValue {
   index: number;
   temperatureC: number | null;
@@ -302,6 +308,7 @@ export interface VehicleTelemetrySnapshot {
   estimator: NormalizedMeasurement<EstimatorValue>;
   batteries: Record<number, NormalizedMeasurement<BatteryValue>>;
   powerStatus: NormalizedMeasurement<PowerStatusValue>;
+  escInfo?: Record<number, NormalizedMeasurement<EscInfoValue>>;
   escTelemetry: Record<number, NormalizedMeasurement<EscChannelValue>>;
   rpm: NormalizedMeasurement<RpmValue>;
   systemHealth: NormalizedMeasurement<SystemHealthValue>;
@@ -317,6 +324,7 @@ export interface VehicleTelemetrySnapshot {
   gimbalAttitude: NormalizedMeasurement<GimbalAttitudeValue>;
   adsbTraffic: Record<number, NormalizedMeasurement<AdsbVehicleValue>>;
   terrainReport: NormalizedMeasurement<TerrainReportValue>;
+  autoTuneAck?: { receivedAtMs:number; result:number; progress:number|null };
   recentStatusTexts: StatusTextEntry[];
 }
 
@@ -338,6 +346,8 @@ export class VehicleStateContainer {
   public modeName = 'UNKNOWN';
   public systemStatus = 0;
   public landedState: number | null = null;
+  public autoTuneAck: VehicleTelemetrySnapshot['autoTuneAck'];
+  public landedReceivedAtMs=0;
 
   public homePosition: NormalizedMeasurement<HomePositionValue>;
   public attitude: NormalizedMeasurement<AttitudeValue>;
@@ -364,6 +374,7 @@ export class VehicleStateContainer {
   public readonly imu = new Map<number, NormalizedMeasurement<ImuValue>>();
   public readonly pressure = new Map<number, NormalizedMeasurement<PressureValue>>();
   public readonly batteries = new Map<number, NormalizedMeasurement<BatteryValue>>();
+  public readonly escInfo = new Map<number, NormalizedMeasurement<EscInfoValue>>();
   public readonly escTelemetry = new Map<number, NormalizedMeasurement<EscChannelValue>>();
   public readonly videoStreams = new Map<number, NormalizedMeasurement<VideoStreamValue>>();
   public readonly storageInfo = new Map<number, NormalizedMeasurement<StorageInfoValue>>();
@@ -499,6 +510,7 @@ export class VehicleStateContainer {
       estimator: this.withFreshness(this.estimator, nowMs),
       batteries: mapRecord(this.batteries),
       powerStatus: this.withFreshness(this.powerStatus, nowMs),
+      escInfo:mapRecord(this.escInfo),
       escTelemetry: mapRecord(this.escTelemetry),
       rpm: this.withFreshness(this.rpm, nowMs),
       systemHealth: this.withFreshness(this.systemHealth, nowMs),
@@ -514,6 +526,7 @@ export class VehicleStateContainer {
       gimbalAttitude: this.withFreshness(this.gimbalAttitude, nowMs),
       adsbTraffic: mapRecord(this.adsbTraffic),
       terrainReport: this.withFreshness(this.terrainReport, nowMs),
+      autoTuneAck:this.autoTuneAck,
       recentStatusTexts: this.statusTexts.slice(-30),
     };
   }

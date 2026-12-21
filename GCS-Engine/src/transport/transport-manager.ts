@@ -1,3 +1,5 @@
+import {SerialIdentity} from './serial/identity.js';
+import type {ParsedMavlinkPacket} from '../protocol/parser/index.js';
 import type { TypedEventBus } from '../core/index.js';
 import type { ManagedService } from '../core/index.js';
 import {
@@ -106,16 +108,36 @@ export class TransportManager implements ManagedService {
   }
 
   async disconnect(linkId: string): Promise<void> {
+    const guard=this.autoPorts.get(linkId);
+    if(guard)guard.invalid=true;
     await this.getLink(linkId).disconnect();
   }
 
   async removeLink(linkId: string): Promise<void> {
     const link = this.getLink(linkId);
     await link.disconnect();
-    this.links.delete(linkId);
+    this.links.delete(linkId);this.autoPorts.delete(linkId);
+  }
+
+  private readonly autoPorts=new Map<string,SerialIdentity>();
+  identityConflict(id:string){return this.autoPorts.get(id)?.conflictingSource??false;}
+  identityChanged(id:string){return this.autoPorts.get(id)?.expire(Date.now())??false;}
+  acceptPacket(id:string,p:ParsedMavlinkPacket,gcs:number){
+    return this.autoPorts.get(id)?.accept(p,gcs)??true;
+  }
+  serialInUse(path:string){
+    return [...this.links.values()].some(l=>l.config.type==='serial'&&l.config.path===path);
+  }
+  async openUsb(path:string,id:string,baudRate=115200){
+    if(this.serialInUse(path))throw new GcsError('CONFLICT','Serial port already registered');
+    const link=this.addLink({id,type:'serial',path,baudRate,autoReconnect:false,timeoutMs:3500});
+    this.autoPorts.set(id,new SerialIdentity());
+    await link.connect();
   }
 
   async send(linkId: string, data: Uint8Array): Promise<void> {
+    const guard=this.autoPorts.get(linkId);
+    if(guard&&(!guard.confirmed||guard.expire(Date.now())))throw new GcsError('PRECONDITION_FAILED','Waiting for flight controller heartbeat');
     await this.getLink(linkId).send(data);
   }
 

@@ -16,16 +16,8 @@ function readPresets() {
     return [];
   }
 }
-export function PatternTools({ shape, options, load }) {
+export function PatternTools({ shape, options, load, camera, adjust }) {
   const [presets, set] = useState(readPresets);
-  const [camera, adjust] = useState({
-    sensorWidthMm: NaN,
-    sensorHeightMm: NaN,
-    focalLengthMm: NaN,
-    imageWidthPx: NaN,
-    sideOverlapPct: 70,
-    frontOverlapPct: 75,
-  });
   const [name, rename] = useState(''),
     [error, report] = useState('');
   function save(next) {

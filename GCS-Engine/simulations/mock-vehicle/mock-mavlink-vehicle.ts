@@ -353,8 +353,29 @@ export class MockMavlinkVehicle {
     }
   }
 
+  shellFlags=0; private shellLine="";
   private handlePacket(pkt: ParsedMavlinkPacket): void {
     switch (pkt.msgName) {
+      case 'SERIAL_CONTROL': {
+        if(this.firmware!=='px4'||pkt.fields.device!==10)return;
+        this.shellFlags=Number(pkt.fields.flags);
+        if(!this.shellFlags){this.shellLine='';return}
+        let echo='';
+        for(const byte of Buffer.from(pkt.fields.data as number[]).subarray(0,Number(pkt.fields.count))){
+          const ch=String.fromCharCode(byte);
+          if(ch==='\n'||byte===3){
+            echo+=byte===3?'^C':'';
+            echo+='\r\n'+(this.shellLine&&byte!==3?'simulated '+this.shellLine+'\r\n':'')+'nsh> ';
+            this.shellLine='';
+          }else{this.shellLine+=ch;echo+=ch}
+        }
+        const bytes=Buffer.from(echo);
+        for(let i=0;i<bytes.length;i+=70){
+          const data=Buffer.alloc(70),count=bytes.copy(data,0,i,i+70);
+          this.sendMessage('SERIAL_CONTROL',{device:10,flags:1,count,data:[...data],timeout:0,baudrate:0});
+        }
+        return;
+      }
       case 'PARAM_REQUEST_LIST':
         if (this.opts.broadcastUnindexedParam) {
           this.sendMessage('PARAM_VALUE', {
@@ -888,11 +909,11 @@ export class MockMavlinkVehicle {
     if (opcode === 5) {
       const fileData = this.openMavftpFiles.get(session);
       if (!fileData) {
-        sendFtp(makeReply(129, session, new Uint8Array([6]))); // InvalidSession
+        sendFtp(makeReply(129, session, new Uint8Array([4]))); // InvalidSession
         return;
       }
       if (offset >= fileData.length) {
-        sendFtp(makeReply(129, session, new Uint8Array([4]))); // EOF (4)
+        sendFtp(makeReply(129, session, new Uint8Array([6]))); // EOF (6)
         return;
       }
       const chunk = fileData.subarray(offset, Math.min(fileData.length, offset + Math.min(size || 239, 239)));
@@ -904,7 +925,7 @@ export class MockMavlinkVehicle {
     if (opcode === 3) {
       const dirPath = new TextDecoder().decode(buf.subarray(12, 12 + size)).replace(/\0+$/, '') || '/';
       if (offset > 0) {
-        sendFtp(makeReply(129, 0, new Uint8Array([4]))); // EOF
+        sendFtp(makeReply(129, 0, new Uint8Array([6]))); // EOF
         return;
       }
       const prefix = dirPath === '/' ? '/' : `${dirPath}/`;

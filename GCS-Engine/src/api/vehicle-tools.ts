@@ -1,4 +1,6 @@
-import { devices } from '../services/flight-control/linux-stick.js';
+import {identificationPlan,identifyMotor} from './motor-identification.js';
+import {radioStep,motorPlan} from './commissioning.js';
+import { devices,captureAxes } from '../services/flight-control/linux-stick.js';
 import { evidence } from './evidence.js';
 import { validateRtcm } from '../services/rtk/receiver.js';
 import { z } from 'zod';
@@ -26,9 +28,28 @@ export async function vehicleTools(g: GcsBackendApi, k: VehicleKey, method: stri
   query: URLSearchParams, readBody: () => Promise<unknown>): Promise<unknown> {
   const v = g.vehicles;
   switch (method + ' ' + route) {
+    case 'POST tuning/start': {
+      const b=z.strictObject({auth,firstSeenAtMs:z.int().positive(),pilotConfirmed:z.literal(true)}).parse(await readBody());
+      if(g.calibration.listSessions(k).some(c=>c.endedAtMs===null))throw new GcsError('CONFLICT','Calibration active');
+      return g.flightControl.startAutoTune(k,b.firstSeenAtMs,b.auth);
+    }
+    case 'GET landing/config': return {
+      limits:Object.fromEntries(["FW_T_SINK_MAX","TECS_SINK_MAX","FW_LND_FL_TIME","FW_LND_FLALT","LAND_FLARE_SEC","LAND_FLARE_ALT","Q_OPTIONS","Q_FW_LND_APR_RAD","WP_LOITER_RAD","Q_TRANS_DECEL","VT_B_DEC_MSS","FW_AIRSPD_TRIM","AIRSPEED_CRUISE","TRIM_ARSPD_CM","WP_RADIUS","NAV_ACC_RAD","VT_B_TRANS_DUR","MPC_XY_CRUISE"].map(n=>[n,g.parameters.getParameter(k,n)?.value??null])),
+      quadPlane:g.parameters.getParameter(k,'Q_ENABLE')?.value===1,
+      rtlAutoland:g.parameters.getParameter(k,'RTL_AUTOLAND')?.value??null,
+    };
+    case 'POST landing/preview': return {report:g.missions.checkLanding(k,await readBody() as import('../services/missions/index.js').MissionPlan)};
+    case 'POST console/session': return g.inputs.terminal(k,await readBody());
     case 'POST console/status': return g.inputs.px4Status(k,await readBody());
+    case 'POST calibration/radio/step': {const body=await readBody();return transfer(g,k,()=>radioStep(g,k,body));}
+    case 'GET setup/motor-identification': return identificationPlan(g,k);
+    case 'POST setup/motor-identification': {const body=await readBody();return transfer(g,k,()=>identifyMotor(g,k,body));}
+    case 'POST setup/motor-map': return motorPlan(g,k,await readBody());
     case 'POST calibration/readback': return evidence(g,k,await readBody());
     case 'GET joystick': return {devices:devices(),...g.inputs.stickStatus(k)};
+    case 'POST joystick/calibrate':
+      if(g.inputs.stickStatus(k).state!=='stopped'||g.vehicles.getVehicle(k).armed!==false)throw new GcsError('PRECONDITION_FAILED','Disarm and stop joystick input before calibration');
+      return transfer(g,k,async()=>captureAxes(await readBody()));
     case 'POST joystick/start': return g.inputs.startStick(k,await readBody());
     case 'POST joystick/stop': return g.inputs.stopStick(k);
     case 'POST joystick': return g.inputs.joystick(k,await readBody());
@@ -56,6 +77,7 @@ export async function vehicleTools(g: GcsBackendApi, k: VehicleKey, method: stri
       const frames = await g.rtkTerrain.injectRtcm(frame,{ vehicleKey:k });
       return { messageType, frames, linkId:vehicle.identity.linkId };
     }
+    case 'GET tuning': v.getVehicle(k);return {rows:g.inspector.tuning(k)};
     case 'GET inspector':
       v.getVehicle(k);
       return { messages: g.inspector.snapshot(k) };
@@ -118,6 +140,12 @@ export async function vehicleTools(g: GcsBackendApi, k: VehicleKey, method: stri
         else if (route === 'files/rmdir') await v.removeDirectory(k,b.path);
         return { complete: true };
       });
+    }
+    case 'POST camera/lens': {
+      const b=z.strictObject({auth,setting:z.enum(['zoom','focus','autofocus']),percent:z.number().min(0).max(100),targetCompId:byte.min(1).optional()}).parse(await readBody());
+      const v=g.vehicles.getVehicle(k);
+      if(v.connectionStatus!=='connected'||v.heartbeatAgeMs>3000)throw new GcsError('PRECONDITION_FAILED','Camera link stale');
+      return g.camera.setLens(k,b.auth,b.setting,b.percent,b.targetCompId);
     }
     case 'POST camera/request': {
       const b = z.strictObject({ info: z.enum(['camera','gimbal','storage','video']), index: byte.default(0),

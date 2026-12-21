@@ -5,32 +5,22 @@ import { getGcsConfig, saveGcsConfig } from '../api/gcsClient.js';
 const USERS_KEY = 'aerovhyn_operators';
 const SESSION_KEY = 'aerovhyn_session';
 
-const DEFAULT_OPERATORS = [
-  {
-    id: 'pilot-demo',
-    name: 'Alex Vance',
-    callsign: 'VANCE-01',
-    email: 'pilot@aerovhyn.aero',
-    password: 'aerovhyn',
-    role: 'Pilot-in-Command',
-  },
-];
-
 function loadOperators() {
   try {
     const raw = localStorage.getItem(USERS_KEY);
-    if (!raw) return DEFAULT_OPERATORS;
+    if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_OPERATORS;
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed.filter(u=>u.id!=='pilot-demo') : [];
   } catch {
-    return DEFAULT_OPERATORS;
+    return [];
   }
 }
 
 export function loadOperatorSession() {
   try {
     const raw = localStorage.getItem(SESSION_KEY);
-    return raw ? JSON.parse(raw) : null;
+    const session=raw?JSON.parse(raw):null;
+    return session?.id==='pilot-demo'?null:session;
   } catch {
     return null;
   }
@@ -103,7 +93,7 @@ export default function LoginModal({
         u.password === password,
     );
     if (!match) {
-      setError('Invalid credentials. Use pilot@aerovhyn.aero / aerovhyn or register a new operator.');
+      setError('Invalid credentials. Check your details or register a new operator.');
       return;
     }
     completeSignIn(match);
@@ -281,7 +271,7 @@ export default function LoginModal({
                         className="param-input"
                         value={name}
                         onChange={(e) => setName(e.target.value)}
-                        placeholder="Alex Vance"
+                        placeholder="Full name"
                       />
                     </div>
                   </div>
@@ -292,7 +282,7 @@ export default function LoginModal({
                         className="param-input"
                         value={callsign}
                         onChange={(e) => setCallsign(e.target.value)}
-                        placeholder="VANCE-01"
+                        placeholder="Callsign"
                       />
                     </div>
                   </div>
@@ -308,7 +298,7 @@ export default function LoginModal({
                     className="param-input"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="pilot@aerovhyn.aero"
+                    placeholder="operator@example.com"
                     autoFocus
                   />
                 </div>
@@ -385,15 +375,6 @@ export default function LoginModal({
                 {tab === 'signin' ? 'Log In' : 'Create & Log In'}
               </button>
 
-              {tab === 'signin' && (
-                <button
-                  type="button"
-                  className="btn-ghost"
-                  onClick={() => completeSignIn(DEFAULT_OPERATORS[0])}
-                >
-                  Quick Demo Login (pilot@aerovhyn.aero)
-                </button>
-              )}
             </form>
           </>
         )}

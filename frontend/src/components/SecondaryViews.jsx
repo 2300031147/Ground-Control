@@ -15,9 +15,9 @@ export default function SecondaryViews({
       <div className="view-panel">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
           <div>
-            <h2 style={{ fontSize: 18, fontWeight: 600 }}>Fleet &amp; Docking Overview</h2>
+            <h2 style={{ fontSize: 18, fontWeight: 600 }}>Fleet Overview</h2>
             <p style={{ color: '#9CA3AF', fontSize: 12, marginTop: 2 }}>
-              Autonomous dock status, battery readiness, and active mission telemetry
+              {stations.length?'Connected controller telemetry':'No controller selected'}
             </p>
           </div>
           <button type="button" className="btn-primary" onClick={onOpenMissionTab}>

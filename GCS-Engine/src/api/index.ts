@@ -98,6 +98,11 @@ export interface EngineService {
 }
 
 export interface ConnectionService {
+  serialInUse(path:string):boolean;
+  openUsb(path:string,id:string,baudRate?:number):Promise<void>;
+  identityConflict(id:string):boolean;
+  identityChanged(id:string):boolean;
+
   listSerialDevices(): Promise<SerialDeviceInfo[]>;
   addLink(config: LinkConfig): Promise<LinkStats>;
   connect(linkId: string): Promise<void>;
@@ -203,6 +208,7 @@ export interface PlaybackServiceApi {
 }
 
 export interface MissionDataServiceApi {
+  checkLanding(key: VehicleKey, plan: MissionPlan): string | null;
   getCachedMission(vehicleKey: VehicleKey, type?: MissionPlanType): MissionPlan | null;
   validatePlan(plan: MissionPlan): void;
   uploadMission(vehicleKey: VehicleKey, plan: MissionPlan, auth: AuthorizationContext): Promise<void>;
@@ -219,7 +225,7 @@ export interface GcsBackendApi {
   readonly engine: EngineService;
   readonly connections: ConnectionService;
   readonly vehicles: VehicleService;
-  readonly inspector: Pick<MessageInspector, 'snapshot' | 'clear'>;
+  readonly inspector: Pick<MessageInspector, 'tuning' | 'snapshot' | 'clear'>;
   readonly telemetry: TelemetryServiceApi;
   readonly parameters: ParameterServiceApi;
   readonly calibration: CalibrationServiceApi;
@@ -282,6 +288,8 @@ export function createGcsEngine(
 
   const telemetry = registry.register(
     new TelemetryService(router, vehicles, eventBus, scheduler, {
+      isSerial: id => transport.getLink(id).type === 'serial',
+      requestVersion: (id,sys,comp) => msHeartbeat.requestAutopilotVersion(id,sys,comp),
       maxLinkBandwidthBps: config.maxLinkBandwidthBps,
       staleThresholdMs: config.telemetryStaleMs,
     }),
@@ -343,6 +351,11 @@ export function createGcsEngine(
   };
 
   const connectionsApi: ConnectionService = {
+    serialInUse:path=>transport.serialInUse(path),
+    openUsb:(path,id,baud)=>transport.openUsb(path,id,baud),
+    identityConflict:id=>transport.identityConflict(id),
+    identityChanged:id=>transport.identityChanged(id),
+
     listSerialDevices: () => transport.listSerialDevices(),
     addLink: async (cfg) => transport.addLink(cfg).getStats(),
     connect: (id) => transport.connect(id),

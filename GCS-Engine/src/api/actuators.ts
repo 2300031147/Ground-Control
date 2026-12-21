@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { GcsError } from '../models/index.js';
 
-const presets = { quadX: [1, 1], quadPlus: [1, 0], hexaX: [2, 1], octaX: [3, 1], octaQuadX: [4, 1] } as const;
+const presets = { quadX: [1, 1], quadPlus: [1, 0], hexaPlus: [2, 0], octaPlus: [3, 0], octaQuadPlus: [4, 0], hexaX: [2, 1], octaX: [3, 1], octaQuadX: [4, 1] } as const;
 const vector = z.tuple([z.number(), z.number(), z.number()]);
 export const airframe = z.strictObject({
   kind: z.literal('airframe'),

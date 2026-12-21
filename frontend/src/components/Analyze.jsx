@@ -1,3 +1,6 @@
+import { Support } from './Support.jsx';
+import { transferLogs } from '../api/logTransfer.js';
+import { LinkedReplay } from './StationExtras.jsx';
 import React, { useState, useEffect } from 'react';
 import {
   ToolPage,
@@ -23,6 +26,7 @@ const tabs = {
   history: 'Command history',
   traffic: 'ADS-B traffic',
   geotag: 'Geotag images',
+  support: 'Remote support',
 };
 function Inspector({ id }) {
   const { data, error } = useRead(endpoint(id, 'inspector'), 500);
@@ -202,6 +206,18 @@ function Logs({ id }) {
       >
         Request onboard list
       </button>
+      <button
+        disabled={!logs.length}
+        onClick={() =>
+          run(async () => {
+            const folder = await window.showDirectoryPicker({ mode: 'readwrite' });
+            const saved = await transferLogs(id, folder, logs);
+            return saved + ' logs saved';
+          })
+        }
+      >
+        Download missing logs to folder
+      </button>
       {logs.map((l) => (
         <div className="tool-row" key={l.id}>
           Log {l.id} · {l.sizeBytes} bytes
@@ -259,6 +275,7 @@ function Replay({ records }) {
             onPointerUp={(e) => action('seek', { offsetMs: Number(e.currentTarget.value) })}
             onKeyUp={(e) => action('seek', { offsetMs: Number(e.currentTarget.value) })}
           />
+          <LinkedReplay key={s.recordingId} status={s} />
           <progress max={s.durationMs || 1} value={s.currentOffsetMs} />
           <div className="tool-row">
             <button onClick={() => action(s.playing ? 'pause' : 'play')}>{s.playing ? 'Pause' : 'Play'}</button>
@@ -316,7 +333,7 @@ function Report({ id, tab }) {
     </Section>
   );
 }
-export default function Analyze({ id, records, start, stop }) {
+export default function Analyze({ id, records, start, stop, controller, snapshot }) {
   return (
     <ToolPage title="Analyze" tabs={tabs}>
       {(tab) => {
@@ -341,6 +358,7 @@ export default function Analyze({ id, records, start, stop }) {
               )}
             </Section>
           );
+        if (tab === 'support') return <Support controller={controller} snapshot={snapshot} />;
         if (tab === 'playback') return <Replay records={records} />;
         if (tab === 'geotag') return <Geo />;
         if (!id) return <p>Connect a vehicle first.</p>;

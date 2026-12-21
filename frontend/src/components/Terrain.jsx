@@ -1,4 +1,4 @@
-import {Landscape,OnlineTiles} from './Landscape.jsx';
+import {Landscape,OnlineTiles,BuildingImport} from './Landscape.jsx';
 import {simplify} from '../planning/advanced.js';
 import React, { useState } from 'react';
 import { Fields, Section, fmt, download } from './Tools.jsx';
@@ -19,20 +19,20 @@ export function Terrain({ homeCoords, controllerHome, state, change, profile, it
   return (
     <Section title="Terrain profile">
       <OnlineTiles {...{items,homeCoords,tiles,change}}/>
-      <details><summary>3D terrain and waypoints</summary><Landscape tiles={tiles} items={items} homeM={config.homeM}/></details>
+      <details><summary>3D terrain and waypoints</summary>
+      <BuildingImport items={items} layer={state.buildings} change={change}/><Landscape buildings={state.buildings} tiles={tiles} items={items} homeM={config.homeM}/></details>
       <label>
         <span>
           <input
             type="checkbox"
-            checked={enabled}
+            disabled={!!state.buildings} checked={enabled||!!state.buildings}
             onChange={(e) => change({ ...state, enabled: e.target.checked })}
           />{' '}
           Require terrain checks for mission upload
         </span>
       </label>
       <p>
-        Load local SRTM .hgt tiles. Use the same vertical datum for planned home. Mixed heights convert to relative-home metres when applying. Checks cover straight lines
-        between waypoints only, excluding launch, return, turns, obstacles and elevation uncertainty.
+        Load local SRTM .hgt tiles. Use the same vertical datum for planned home. Mixed heights convert to relative-home metres when applying. Checks sample straight legs and the planned landing orbit. They exclude actual turn paths, launch, return, unmapped obstacles and elevation uncertainty. Fixed-wing clearance tapers on final. VTOL checks the level approach to the pad and excludes vertical takeoff and descent. Surveyed pad elevation must match terrain within 0.5 m. It is used for screening only. Direct QuadPlane commands retain zero altitude.
       </p>
       <input
         disabled={busy}
@@ -100,7 +100,7 @@ export function Terrain({ homeCoords, controllerHome, state, change, profile, it
       <Fields
         values={config}
         titles={{
-          homeM: 'Home AMSL (m)',
+          homeM: 'Home AMSL (m)',obstacleBufferM:'Obstacle buffer (m)',padHeightM:'Surveyed VTOL pad elevation relative to home (m)',
           clearanceM: 'Minimum clearance (m)',
           intervalM: 'Sample spacing (m)',
           climbMS: 'Max climb (m/s)',
@@ -110,6 +110,7 @@ export function Terrain({ homeCoords, controllerHome, state, change, profile, it
       />
       <p>Assumed speed {fmt(speed)} m/s · Adjust in Geometry preview</p>
       {error && <p role="alert">{error}</p>}
+      {state.buildings&&<p className="warning">{state.buildings.buildings.length} with heights · {state.buildings.unknown?.length??0} unknown · {state.buildings.skipped} skipped · {profile.hits?profile.hits.length+' clearance conflicts':'Check incomplete'}. Checks include the horizontal buffer and {state.buildings.obstacles?.length??0} point or line obstacles.</p>}
       {profile.error ? (
         <p className="warning">{profile.error}</p>
       ) : (
@@ -134,7 +135,7 @@ export function Terrain({ homeCoords, controllerHome, state, change, profile, it
               </text>
             </g>
           </svg>
-          <p>Orange ground · Blue draft · Green proposed</p>
+          <p>Orange ground · Blue draft · Green {profile.landing?"minimum on final":"proposed"}</p>
           <strong className={profile.pass ? '' : 'warning'}>
             Minimum sampled clearance {fmt(profile.min)} m · {profile.excess} rate violations
           </strong>
@@ -152,7 +153,7 @@ export function Terrain({ homeCoords, controllerHome, state, change, profile, it
             Export profile CSV
           </button>
           <button
-            disabled={busy}
+            disabled={busy||profile.landing}
             onClick={() => {
               try {
                 const next = followTerrain({...profile,samples:simplify(samples,config.toleranceM??0)}, config.homeM);

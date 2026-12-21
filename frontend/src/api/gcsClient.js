@@ -7,7 +7,7 @@ export function getActiveActor() {
     const raw = localStorage.getItem('aerovhyn_session');
     if (raw) {
       const s = JSON.parse(raw);
-      if (s?.callsign || s?.email) return `${s.callsign || s.name} (${s.email})`;
+      if (s?.id!=='pilot-demo'&&(s?.callsign || s?.email)) return `${s.callsign || s.name} (${s.email})`;
     }
   } catch {
     // ignore

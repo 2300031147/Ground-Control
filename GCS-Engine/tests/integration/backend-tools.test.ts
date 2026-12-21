@@ -84,6 +84,22 @@ describe('authenticated vehicle tools', () => {
     expect((await call('flight/mission/start',{auth})).status).toBe(403);
   });
 
+  it('shares concurrent parameter downloads and releases the completed transfer', async () => {
+    const sync = g.parameters.syncParameters.bind(g.parameters);
+    let calls = 0;
+    g.parameters.syncParameters = async (...args) => {
+      calls++;
+      await new Promise(resolve => setTimeout(resolve, 100));
+      return sync(...args);
+    };
+    const [a,b] = await Promise.all([call('parameters/sync',{}),call('parameters/sync',{})]);
+    expect(a.body.complete).toBe(true);
+    expect(a.body).toEqual(b.body);
+    expect(calls).toBe(1);
+    await call('parameters/sync',{});
+    expect(calls).toBe(2);
+  });
+
   it('previews power scaling and rejects duplicate axes without changes', async () => {
     await call('parameters/sync',{});
     const power=await call('setup/preview',{kind:'power',battery:1,measurement:'voltage',indicated:10,reference:11});
@@ -107,6 +123,10 @@ describe('authenticated vehicle tools', () => {
 
   it('handles onboard video controls with authorization', async () => {
     expect((await call('camera/video/start',{})).status).toBe(400);
+    expect((await call('camera/lens',{setting:'zoom',percent:101,auth})).status).toBe(400);
+    expect((await call('camera/lens',{setting:'focus',percent:50})).status).toBe(400);
+    for(const setting of ['zoom','focus','autofocus'])
+      expect((await call('camera/lens',{setting,percent:50,auth})).body.accepted).toBe(true);
     for(const route of ['camera/video/start','camera/video/stop','camera/stop']) {
       expect((await call(route,{auth})).body.accepted).toBe(true);
     }
@@ -122,4 +142,13 @@ describe('authenticated vehicle tools', () => {
     };
     await expect(g.missions.clearMission(key,'fence',auth)).rejects.toThrow(/rejected/);
   });
+});
+
+it('round trips a PX4 mission-frame landing marker but rejects mission-frame waypoints',()=>{
+  const bundle=importPlan(file);
+  const item=bundle.mission.items[0]!;
+  item.frame=2;
+  expect(()=>exportPlan(bundle)).toThrow(/coordinate frame/);
+  item.command=189;
+  expect(importPlan(exportPlan(bundle))).toEqual(bundle);
 });

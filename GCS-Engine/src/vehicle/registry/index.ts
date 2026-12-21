@@ -103,7 +103,9 @@ export class VehicleRegistry implements ManagedService {
           adapter,
         );
         this.sessions.set(key, session);
-        if (!this.activeVehicleKey) {
+        const active=this.activeVehicleKey?this.sessions.get(this.activeVehicleKey):undefined;
+        if (!active || (packet.compId===1&&autopilot!==8&&
+          (active.connectionStatus==='disconnected'||active.identity.componentId!==1||active.identity.autopilotCode===8))) {
           this.activeVehicleKey = key;
         }
         this.updateHeartbeatState(session, baseMode, customMode, sysStatus, now);

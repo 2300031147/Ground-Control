@@ -68,6 +68,7 @@ export class MavlinkRouter implements ManagedService {
       }
 
       for (const packet of packets) {
+        if(!this.transport.acceptPacket(linkId,packet,this.gcsSysId))continue;
         this.totalPacketsParsed++;
         for (const rawListener of this.rawListeners) {
           try {

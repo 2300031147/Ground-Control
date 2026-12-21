@@ -111,7 +111,11 @@ export class SerialTransportLink implements TransportLink {
       });
 
       port.open((err) => {
-        if (settled) return;
+        if (settled || this.manualDisconnect) {
+          if(port.isOpen)port.close(()=>{});
+          if(!settled){settled=true;clearTimeout(timer);reject(new GcsError('TRANSPORT_ERROR','Serial open cancelled'))}
+          return;
+        }
         settled = true;
         clearTimeout(timer);
         if (err) {

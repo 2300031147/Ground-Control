@@ -5,6 +5,28 @@ import { auth, fmt, vehicle, useTask, Fields } from './Tools.jsx';
 
 export default function FlightPanel({ controller, snap, online, warnings, prefs, fix }) {
   const { run, busy, feedback } = useTask();
+  const [camera, setCamera] = useState({ intervalS: 2, totalImages: 5 });
+  const [lens,setLens]=useState({zoom:50,focus:50});
+  const [cameraTarget,selectCamera]=useState(1);
+  const [manager,selectManager]=useState(1);
+  React.useEffect(()=>{selectCamera(1);selectManager(1)},[controller?.identity.vehicleKey]);
+  const shortcuts = {
+    Pause: ['flight/pause', {}],
+    Resume: ['flight/resume', {}],
+    RTL: ['flight/rtl', {}],
+    Photo: ['camera/capture', { totalImages: 1 }],
+    'Start video': ['camera/video/start', {}],
+    'Stop video': ['camera/video/stop', {}],
+  };
+  const [pinned, pin] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('flight.shortcuts') || '[]').filter((x) =>
+        Object.hasOwn(shortcuts, x),
+      );
+    } catch {
+      return [];
+    }
+  });
   const [mode, setMode] = useState('');
   const [target, setTarget] = useState({ latDeg: NaN, lonDeg: NaN, altM: NaN });
   const [angles, setAngles] = useState({ pitchDeg: 0, yawDeg: 0 });
@@ -17,9 +39,11 @@ export default function FlightPanel({ controller, snap, online, warnings, prefs,
   const ready = online && controller?.identity.trusted && snap && controller.heartbeatAgeMs < 3000;
   const armed = controller?.armed;
   function action(label, path, body = {}, valid = true) {
+    if(path.startsWith('camera/'))body={...body,targetCompId:cameraTarget};
+    if(path.startsWith('gimbal/'))body={...body,targetCompId:manager};
     return (
       <button
-        key={path}
+        key={path+label}
         disabled={!ready || busy || !valid}
         onClick={() =>
           run(async () => {
@@ -99,6 +123,30 @@ export default function FlightPanel({ controller, snap, online, warnings, prefs,
         ))}
       </details>
       {!ready && <p>Commands require a trusted controller and fresh telemetry.</p>}
+      <div className="tool-row">
+        {pinned.map((name) =>
+          action(name, ...shortcuts[name], !shortcuts[name][0].startsWith('flight/') || armed === true),
+        )}
+      </div>
+      <details>
+        <summary>Configure shortcuts</summary>
+        {Object.keys(shortcuts).map((name) => (
+          <label key={name}>
+            <span>
+              <input
+                type="checkbox"
+                checked={pinned.includes(name)}
+                onChange={(e) => {
+                  const next = e.target.checked ? [...pinned, name] : pinned.filter((x) => x !== name);
+                  pin(next);
+                  localStorage.setItem('flight.shortcuts', JSON.stringify(next));
+                }}
+              />{' '}
+              {name}
+            </span>
+          </label>
+        ))}
+      </details>
       <details>
         <summary>Flight controls</summary>
         <div className="tool-row">
@@ -144,11 +192,59 @@ export default function FlightPanel({ controller, snap, online, warnings, prefs,
       </details>
       <details>
         <summary>Camera &amp; gimbal</summary>
+        <label>Camera component<select value={cameraTarget} onChange={e=>selectCamera(+e.target.value)}>
+          <option value={1}>Autopilot · attached cameras</option>
+          {[100,101,102,103,104,105].map((v,i)=><option key={v} value={v}>Camera {i+1} · {v}</option>)}
+        </select></label>
+        <label>Gimbal manager<select value={manager} onChange={e=>selectManager(+e.target.value)}>
+        <option value={1}>Autopilot</option>
+        {[154,171,172,173,174,175].map(v=><option key={v} value={v}>Component {v}</option>)}
+        </select></label>
+        <p>Choose the assigned components. Unsupported targets may time out. Autopilot lens commands can affect all attached cameras.</p>
+        {['zoom','focus'].map(setting=><div key={setting}>
+          <label>{setting} · {lens[setting]}% <input type="range" min={0} max={100} value={lens[setting]} onChange={e=>setLens({...lens,[setting]:+e.target.value})}/></label>
+          {action('Set '+setting,'camera/lens',{setting,percent:lens[setting]})}
+        </div>)}
+        {action('Autofocus','camera/lens',{setting:'autofocus',percent:0})}
         <div className="tool-row">
           {action('Photo', 'camera/capture', { totalImages: 1 })}
           {action('Record', 'camera/video/start')}
           {action('Stop', 'camera/video/stop')}
         </div>
+        <Fields values={camera} change={setCamera} />
+        {action(
+          'Image sequence',
+          'camera/capture',
+          camera,
+          Number.isInteger(camera.totalImages) &&
+            camera.totalImages > 0 &&
+            camera.totalImages <= 1000 &&
+            camera.intervalS > 0,
+        )}
+        {action('Stop photos', 'camera/stop')}
+        <div className="tool-row">
+          {['camera', 'gimbal', 'storage', 'video'].map((info) => (
+            <button
+              key={info}
+              disabled={busy || !online}
+              onClick={() => run(() => vehicle(id, 'camera/request', { info,targetCompId:info==='gimbal'?manager:cameraTarget }))}
+            >
+              Read {info}
+            </button>
+          ))}
+        </div>
+        <pre>
+          {JSON.stringify(
+            {
+              camera: current(snap?.cameraInformation),
+              settings: current(snap?.cameraSettings),
+              capture: current(snap?.cameraCaptureStatus),
+              gimbal: current(snap?.gimbalDeviceInfo),
+            },
+            null,
+            2,
+          )}
+        </pre>
         <Fields values={angles} change={setAngles} />
         {action(
           'Aim gimbal',

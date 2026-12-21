@@ -114,7 +114,7 @@ export default function TopNavbar({
           type="button"
           className="nav-icon-pill"
           onClick={onOpenConnectionDrawer}
-          title={isConnected ? 'GCS-Engine Connected (Click to manage links)' : 'Simulation Mode — Click to connect GCS-Engine'}
+          title={isConnected ? 'GCS-Engine Connected (Click to manage links)' : 'Offline — Click to connect GCS-Engine'}
         >
           {isConnected ? <Wifi size={16} color="#4ADE80" /> : <WifiOff size={16} />}
           <span

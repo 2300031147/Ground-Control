@@ -119,6 +119,38 @@ export class FlightControlService implements ManagedService {
     return outcome;
   }
 
+  // Issue a single pilot-authorized request. Never resend a start command after
+  // losing telemetry or after an RC override.
+  async startAutoTune(key:VehicleKey,firstSeen:number,auth:AuthorizationContext){
+    this.assertFlightControlAllowed(key,'flight:autotune',auth);
+    const session=this.vehicles.getSession(key);
+    const {state,identity}=session;
+    const now=Date.now();
+    const px=identity.firmwareFamily==='px4';
+    if(!this.security.isVehicleTrusted(key)||this.vehicles.getActiveVehicleKey()!==key||session.firstSeenAtMs!==firstSeen)
+      throw new GcsError('UNAUTHORIZED','Select and trust this exact aircraft session');
+    if(![2,3,13,14,15,29,35].includes(identity.mavType)||(!px&&identity.firmwareFamily!=='ardupilot'))
+      throw new GcsError('UNSUPPORTED','In-flight start is limited to supported multicopters');
+    const ready=state.armed===true&&state.landedState===2&&now-state.landedReceivedAtMs<2500&&now-session.lastHeartbeatAtMs<2000;
+    const rc=state.snapshot(now).rcChannels;
+    if(!ready||rc.freshness!=='current'||rc.validity!=='valid'||!(rc.value&&rc.value.chancount>=4))
+      throw new GcsError('PRECONDITION_FAILED','Fresh airborne, armed and RC telemetry required');
+    if(!(px?['POSCTL','ALTCTL']:['ALT_HOLD','LOITER']).includes(state.modeName))
+      throw new GcsError('PRECONDITION_FAILED','Use a supported pilot-controlled hover mode');
+    if(!px){
+      const axes=session.parameterCache.get('AUTOTUNE_AXES')?.value;
+      if(!axes||!Number.isInteger(axes))throw new GcsError('PRECONDITION_FAILED','Sync and review AUTOTUNE_AXES');
+      return this.setFlightMode(key,'AUTOTUNE',auth);
+    }
+    const policy=session.parameterCache.get('MC_AT_APPLY')?.value;
+    if(policy!==0&&policy!==1)throw new GcsError('PRECONDITION_FAILED','Sync MC_AT_APPLY and select testing or application after disarm');
+    const result=await this.msCommands.execute({vehicleKey:key,linkId:identity.linkId,targetSystem:identity.systemId,
+      targetComponent:identity.componentId,command:212,params:[1,0],idempotent:false,returnOnProgress:true});
+    this.repos.appendAudit({action:'flight:autotune',vehicleKey:key,actor:auth.actor,authorized:true,outcome:result.resultName,details:{progress:result.progress},createdAtMs:Date.now()});
+    return {accepted:result.accepted||result.resultCode===5,message:result.resultCode===5?'Firmware reports tuning in progress':result.resultName,
+      progress:result.progress<=100?result.progress:null};
+  }
+
   async testMotor(key: VehicleKey, request: {
     motor: number; percent: number; durationMs: number; propellersRemoved: true;
   }, auth: AuthorizationContext) {

@@ -365,7 +365,8 @@ export function applyTelemetryPacket(session: VehicleSession, pkt: ParsedMavlink
     case 'BATTERY_STATUS': {
       const id = Number(f.id ?? 0);
       const rawVolts = Array.isArray(f.voltages) ? (f.voltages as number[]) : [];
-      const cells = rawVolts.filter((v) => v > 0 && v < 65535).map((v) => v * 1e-3);
+      const extra = Array.isArray(f.voltages_ext) ? (f.voltages_ext as number[]) : [];
+      const cells = [...rawVolts,...extra].filter((v) => v > 0 && v < 65535).map((v) => v * 1e-3);
       const totalV = cells.length > 0 ? cells.reduce((a, b) => a + b, 0) : null;
       const curRaw = validOrNull(f.current_battery, -1);
       const consumed = validOrNull(f.current_consumed, -1);
@@ -411,6 +412,37 @@ export function applyTelemetryPacket(session: VehicleSession, pkt: ParsedMavlink
       return 'powerStatus';
     }
 
+    case 'ESC_INFO':
+    case 'ESC_STATUS': {
+      const start=Number(f.index);
+      if(!Number.isInteger(start)||start<0||start>60||start%4!==0)return null;
+      const info=pkt.msgName==='ESC_INFO';
+      const known=s.escInfo.get(0);
+      const count=info?Number(f.count):known?.value?.count;
+      if(count!==undefined&&(!Number.isInteger(count)||count<1||count>64||count<=start))return null;
+      if(info){
+        for(const index of s.escInfo.keys())if(index>=count!)s.escInfo.delete(index);
+        for(const [index,m] of s.escTelemetry)if(index>=count!&&m.sourceMessage==='ESC_STATUS')s.escTelemetry.delete(index);
+      }
+      for(let i=0;i<4&&start+i<(count??64);i++){
+        const index=start+i;
+        const read=(name:string,sentinel?:number)=>validOrNull((f[name] as number[]|undefined)?.[i],sentinel);
+        const common={instance:index,sourceMessage:pkt.msgName,sourceTimestampMs:null,receivedAtMs:rxAt,quality:'raw' as const};
+        if(info){
+          const t=read('temperature',32767);
+          s.escInfo.set(index,s.makeMeasurement({...common,units:'flags,count,degC',value:{
+            count:count!,failureFlags:read('failure_flags'),errors:read('error_count'),temperatureC:t===null?null:t/100,
+          }}));
+        }else{
+          const rpm=read('rpm'),voltageV=read('voltage'),currentA=read('current');
+          if(count===undefined&&!rpm&&!voltageV&&!currentA)continue;
+          s.escTelemetry.set(index,s.makeMeasurement({...common,units:'rpm,V,A',value:{
+            index,rpm,voltageV,currentA,temperatureC:null,totalCurrentMah:null,
+          }}));
+        }
+      }
+      return info?'escInfo':'escTelemetry';
+    }
     case 'ESC_TELEMETRY_1_TO_4':
     case 'ESC_TELEMETRY_5_TO_8':
     case 'ESC_TELEMETRY_9_TO_12': {
@@ -481,6 +513,7 @@ export function applyTelemetryPacket(session: VehicleSession, pkt: ParsedMavlink
 
     case 'EXTENDED_SYS_STATE': {
       s.landedState = validOrNull(f.landed_state);
+      s.landedReceivedAtMs=rxAt;
       return 'extendedSysState';
     }
 
@@ -748,6 +781,15 @@ export function applyTelemetryPacket(session: VehicleSession, pkt: ParsedMavlink
       return 'terrainReport';
     }
 
+    case 'COMMAND_ACK': {
+      if (Number(f.command) !== 212 || pkt.compId !== 1) return null;
+      const result = Number(f.result);
+      const pct = Number(f.progress);
+      if (!Number.isInteger(result) || (s.autoTuneAck && rxAt < s.autoTuneAck.receivedAtMs)) return null;
+      s.autoTuneAck = {receivedAtMs:rxAt,result,
+        progress:result===5 && pkt.payload.length >= 4 && Number.isInteger(pct) && pct>=0 && pct<=100 ? pct : null};
+      return 'autoTuneAck';
+    }
     case 'STATUSTEXT': {
       s.addStatusText({
         severity: Number(f.severity ?? 6),

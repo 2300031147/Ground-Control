@@ -15,6 +15,24 @@ export function FirmwareSetup({ data, busy, review }) {
   return (
     <div className="tools" style={{ flexShrink: 0 }}>
       <Section title={family === 'px4' ? 'PX4 configuration' : 'ArduPilot configuration'}>
+        <div className="tool-row">
+          <small>
+            Workflow {Object.keys(groups).indexOf(title) + 1} of {Object.keys(groups).length}
+          </small>
+          {[-1, 1].map((step) => (
+            <button
+              key={step}
+              disabled={busy || !Object.keys(groups)[Object.keys(groups).indexOf(title) + step]}
+              onClick={() => {
+                if (Object.keys(changes).length && !confirm('Discard unreviewed changes?')) return;
+                set({});
+                select(Object.keys(groups)[Object.keys(groups).indexOf(title) + step]);
+              }}
+            >
+              {step === 1 ? 'Next group' : 'Previous group'}
+            </button>
+          ))}
+        </div>
         <select
           aria-label="Firmware workflow"
           value={title}
@@ -87,6 +105,7 @@ export function CalibrationChoices({ setup, disabled, start }) {
   const [yaw, set] = useState({ headingDeg: NaN, latitude: NaN, longitude: NaN });
   const [props, removed] = useState(false),
     [battery, disconnected] = useState(false);
+  const [mask,selectCompass] = useState(0);
   const px4 = setup?.vehicle.identity.firmwareFamily === 'px4';
   return (
     <div className="tools">
@@ -108,6 +127,13 @@ export function CalibrationChoices({ setup, disabled, start }) {
             );
           return (
             <div key={type}>
+              {supported && !px4 && (type==='compass'||fixed) && <label>Compass selection
+                <select value={mask} onChange={e=>selectCompass(+e.target.value)}>
+                  <option value={0}>All eligible compasses</option>
+                  {[1,2,3].map(n=>{const device=setup.parameters['COMPASS_DEV_ID'+(n===1?'':n)]?.value;
+                   return device>0?<option key={n} value={1<<(n-1)}>Compass {n} · device {device}</option>:null})}
+                </select>
+              </label>}
               {supported && fixed && (
                 <Fields
                   values={yaw}
@@ -142,7 +168,8 @@ export function CalibrationChoices({ setup, disabled, start }) {
                     removed(false);
                     disconnected(false);
                   }
-                  start(type, fixed ? yaw : esc ? { propellersRemoved: true, batteryDisconnected: true } : {});
+                  const compass=!px4&&(type==='compass'||fixed)?{compassMask:mask}:{};
+                  start(type, fixed ? {...yaw,...compass} : esc ? { propellersRemoved: true, batteryDisconnected: true } : compass);
                 }}
               >
                 {type.replaceAll('_', ' ')}

@@ -1,5 +1,7 @@
-import { Recovery } from './recovery.js';
-import { stableImage, terrainTile } from './downloads.js';
+import {px4Catalog} from '../services/parameters/px4-catalog.js';
+import {UsbDiscovery} from './usb.js';
+import { Recovery,inspectPackage } from './recovery.js';
+import { buildingWays, px4Stable, stableImage, terrainTile } from './downloads.js';
 import { media, source } from './media.js';
 import { decodeGga } from '../services/rtk/receiver.js';
 import { photoSidecars } from '../services/analytics/geotag.js';
@@ -9,7 +11,7 @@ import { convertPlan } from './plans.js';
 import { previewSetup } from './setup-preview.js';
 import { vehicleTools } from './vehicle-tools.js';
 import { setupOverview } from './setup.js';
-import { copterReference } from '../services/parameters/reference.js';
+import { catalogFamily,firmwareReference,catalogMatches,fetchCatalog } from '../services/parameters/reference.js';
 import { appSettings, previewRadio, previewSettings, vehicleSettings } from './settings.js';
 import crypto from 'node:crypto';
 import http from 'node:http';
@@ -87,6 +89,8 @@ function constantTimeEquals(a: string, b: string): boolean {
  * Defaults to 127.0.0.1 loopback only; rejects unauthenticated requests.
  */
 export class LocalApiServer {
+  private readonly downloads = new Map<VehicleKey, ReturnType<GcsBackendApi['parameters']['syncParameters']>>();
+  private readonly usb:UsbDiscovery;
   private readonly recovery=new Recovery();
   private server: http.Server | null = null;
   private readonly wsClients = new Set<stream.Duplex>();
@@ -103,6 +107,7 @@ export class LocalApiServer {
     if (!options.authToken || options.authToken.length < 16) {
       throw new GcsError('VALIDATION_ERROR', 'LocalApiServer requires authToken with length >= 16');
     }
+    this.usb=new UsbDiscovery(gcs);
     this.host = options.host ?? '127.0.0.1';
     this.port = options.port ?? 0;
     this.maxBodyBytes = options.maxBodyBytes ?? 524288;
@@ -186,10 +191,12 @@ export class LocalApiServer {
       });
     });
 
+    this.usb.start();
     return { host: this.host, port: this.boundPort! };
   }
 
   async stop(): Promise<void> {
+    await this.usb.stop();
     this.gcs.inputs.stop();
     this.unsubBus?.();
     this.unsubBus = null;
@@ -237,6 +244,12 @@ export class LocalApiServer {
     res.end(payload);
   }
 
+  private async recoveryRequest(method:string,p:string,body:unknown){
+    const exclusive=method==='POST'&&/\/(inspect|execute)$/.test(p);
+    if(exclusive)await this.usb.suspend();
+    try{return await this.recovery.handle(this.gcs,method+' '+p.slice('/api/recovery/'.length),body)}
+    finally{if(exclusive)this.usb.resume()}
+  }
   private async handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     if (req.method === 'OPTIONS') {
       this.applyCorsHeaders(res);
@@ -255,6 +268,13 @@ export class LocalApiServer {
       const url = new URL(req.url ?? '/', `http://${this.host}`);
       const p = url.pathname;
 
+      if(method==="POST"&&p==="/api/buildings"){this.sendJson(res,200,await buildingWays(await this.readJsonBody(req)));return;}
+      if(method==='POST'&&p==='/api/firmware/inspect'){
+        this.sendJson(res,200,inspectPackage(await this.readJsonBody(req,this.options.maxBodyBytes??12*1024*1024)));return;
+      }
+      if(method==='POST'&&p==='/api/firmware/px4'){
+        this.sendJson(res,200,await px4Stable(await this.readJsonBody(req)));return;
+      }
       if(method==='POST'&&(p==='/api/elevation'||p==='/api/firmware/stable')){
         const body=await this.readJsonBody(req);
         this.sendJson(res,200,await (p==='/api/elevation'?terrainTile(body):stableImage(body)));return;
@@ -268,6 +288,14 @@ export class LocalApiServer {
         proc.once('error',()=>res.destroy());
         proc.stdout.pipe(res);return;
       }
+      if(p==='/api/usb/switch'&&method==='POST'){
+        const {linkId}=z.strictObject({linkId:z.string().min(1)}).parse(await this.readJsonBody(req));
+        this.sendJson(res,200,await this.usb.switchController(linkId));return;
+      }
+      if(p==='/api/usb'&&(method==='GET'||method==='POST')){
+        const settings=method==='POST'?z.strictObject({enabled:z.boolean(),radios:z.boolean().optional()}).parse(await this.readJsonBody(req)):null;
+        this.sendJson(res,200,settings?await this.usb.configure(settings.enabled,settings.radios):this.usb.status());return;
+      }
       if (p === '/api/settings' && (method === 'GET' || method === 'POST')) {
         const patch = method === 'POST' ? await this.readJsonBody(req) : undefined;
         this.sendJson(res, 200, appSettings(this.gcs, patch));
@@ -278,7 +306,7 @@ export class LocalApiServer {
         const body=method==='POST'?await this.readJsonBody(req,
           p==='/api/recovery/inspect'||p==='/api/maps/import'?this.options.maxBodyBytes??12*1024*1024:this.maxBodyBytes):undefined;
         const result=p.startsWith('/api/recovery/')?
-          await this.recovery.handle(this.gcs,method+' '+p.slice('/api/recovery/'.length),body):
+          await this.recoveryRequest(method,p,body):
           await media(this.gcs,method+' '+p.slice(5),body);
         if(result!==undefined){this.sendJson(res,200,result);return;}
       }
@@ -325,11 +353,12 @@ export class LocalApiServer {
         const linkId = decodeURIComponent(linkAction[1]!);
         const action = linkAction[2]!;
         if (method === 'POST' && action === 'connect') {
-          await this.gcs.connections.connect(linkId);
+          await this.gcs.connections.connect(linkId);this.usb.manual(linkId,true);
           this.sendJson(res, 200, { link: this.gcs.connections.getLinkStats(linkId) });
           return;
         }
         if (method === 'POST' && action === 'disconnect') {
+          this.usb.manual(linkId);
           await this.gcs.connections.disconnect(linkId);
           this.sendJson(res, 200, { link: this.gcs.connections.getLinkStats(linkId) });
           return;
@@ -342,7 +371,7 @@ export class LocalApiServer {
 
       const linkDel = /^\/api\/links\/([^/]+)$/.exec(p);
       if (linkDel && method === 'DELETE') {
-        await this.gcs.connections.removeLink(decodeURIComponent(linkDel[1]!));
+        this.usb.manual(decodeURIComponent(linkDel[1]!));await this.gcs.connections.removeLink(decodeURIComponent(linkDel[1]!));
         this.sendJson(res, 200, { removed: true });
         return;
       }
@@ -460,7 +489,14 @@ export class LocalApiServer {
           return;
         }
         if (method === 'POST' && subPath === 'parameters/sync') {
-          this.sendJson(res, 200, await this.gcs.parameters.syncParameters(vKey, { timeoutMs: 120000 }));
+          // Concurrent tabs must not restart the same radio transfer.
+          let download = this.downloads.get(vKey);
+          if (!download) {
+            download = this.gcs.parameters.syncParameters(vKey, { timeoutMs: 120000 })
+              .finally(() => this.downloads.delete(vKey));
+            this.downloads.set(vKey, download);
+          }
+          this.sendJson(res, 200, await download);
           return;
         }
         if (method === 'GET' && subPath === 'parameters/backups') {
@@ -499,26 +535,65 @@ export class LocalApiServer {
           this.sendJson(res, 200, await this.gcs.parameters.refreshParameter(vKey, name));
           return;
         }
+        if(method==='POST'&&subPath==='parameters/matching-catalog'){
+          const {firstSeenAtMs}=z.strictObject({auth:AuthSchema,firstSeenAtMs:z.number()}).parse(await this.readJsonBody(req));
+          const target=()=>{
+            const v=this.gcs.vehicles.getVehicle(vKey);
+            const version=v.identity.firmwareVersion;
+            if(v.firstSeenAtMs!==firstSeenAtMs||v.connectionStatus!=='connected'||v.armed!==false||
+              !v.identity.trusted||v.identity.firmwareFamily!=='ardupilot'||version?.releaseType!=='official')
+              throw new GcsError('PRECONDITION_FAILED','Connect a trusted disarmed controller with an official ArduPilot release');
+            return {release:[version.major,version.minor,version.patch].join('.'),family:catalogFamily(v.identity.mavType)};
+          };
+          const {release,family}=target();
+          const {xml}=await fetchCatalog(release,family);
+          const current=target();
+          if(release!==current.release||family!==current.family)throw new GcsError('PRECONDITION_FAILED','Firmware changed during download');
+          const loaded=this.gcs.parameters.loadParameterXmlCatalog(vKey,xml);
+          this.sendJson(res,200,{release,family,loaded});return;
+        }
         if (method === 'POST' && subPath === 'parameters/reference') {
           const { release } = z.strictObject({ release: z.string() }).parse(await this.readJsonBody(req));
           const { identity } = this.gcs.vehicles.getVehicle(vKey);
-          if (identity.firmwareFamily !== 'ardupilot' || ![2,3,4,13,14,15,29,35].includes(identity.mavType)) {
-            throw new GcsError('UNSUPPORTED', 'The versioned reference is for ArduCopter');
+          if (identity.firmwareFamily !== 'ardupilot') {
+            throw new GcsError('UNSUPPORTED', 'The versioned reference is for ArduPilot');
           }
-          const reference = await copterReference(release, this.gcs.parameters.listParameters(vKey));
+          const reference = await firmwareReference(release,this.gcs.parameters.listParameters(vKey),catalogFamily(identity.mavType));
           this.sendJson(res, 200, { ...reference, connectedVersion: identity.firmwareVersion?.formatted ?? null });
           return;
+        }
+        if(method==='POST'&&subPath==='parameters/component-json'){
+          const body=z.union([
+            z.strictObject({json:z.string().min(1),auth:AuthSchema}),
+            z.strictObject({base64:z.base64(),auth:AuthSchema}),
+            z.strictObject({onboard:z.literal(true),firstSeenAtMs:z.number(),auth:AuthSchema})
+          ]).parse(await this.readJsonBody(req,this.options.maxBodyBytes??12*1024*1024));
+          const v=this.gcs.vehicles.getVehicle(vKey);
+          const checkSession=()=>{
+            const current=this.gcs.vehicles.getVehicle(vKey);
+            if(current.identity.firmwareFamily!=='px4'||current.armed!==false||current.connectionStatus!=='connected'||
+              current.firstSeenAtMs!==v.firstSeenAtMs||('onboard' in body&&(!current.identity.trusted||body.firstSeenAtMs!==v.firstSeenAtMs)))
+              throw new GcsError('PRECONDITION_FAILED','Review the disarmed PX4 controller and trust it for onboard transfer');
+          };
+          checkSession();
+          const bytes='onboard' in body?await this.gcs.vehicles.downloadFile(vKey,'/etc/extras/parameters.json.xz'):
+            'json' in body?Buffer.from(body.json):Buffer.from(body.base64,'base64');
+          const doc=await px4Catalog(bytes);
+          checkSession();
+          const names=new Set(this.gcs.parameters.listParameters(vKey).map(p=>p.name));
+          const matched=doc.parameters.filter(p=>names.has(p.name)).length;
+          if(!matched)throw new GcsError('VALIDATION_ERROR','No parameters match the current snapshot');
+          this.sendJson(res,200,{matched,loaded:this.gcs.parameters.loadComponentMetadataBytes(vKey,Buffer.from(JSON.stringify(doc)))});return;
         }
         if (method === 'POST' && subPath === 'parameters/catalog') {
           const body = z.strictObject({ xml: z.string().min(1), auth: AuthSchema }).parse(
             await this.readJsonBody(req, this.options.maxBodyBytes ?? 12 * 1024 * 1024));
-          const tag = /git tag Copter-(\d+\.\d+\.\d+)/.exec(body.xml);
-          const { identity } = this.gcs.vehicles.getVehicle(vKey);
-          const version = identity.firmwareVersion;
-          if (tag && (!version || identity.firmwareFamily !== 'ardupilot' ||
-              tag[1] !== [version.major, version.minor, version.patch].join('.'))) {
-            throw new GcsError('VALIDATION_ERROR', 'Copter release mismatch. Use parameters/reference for display only');
-          }
+          const tag = /git tag (?:Copter|Plane|Rover|ArduSub)-(\d+\.\d+\.\d+)/.exec(body.xml);
+          const {identity}=this.gcs.vehicles.getVehicle(vKey);
+          const version=identity.firmwareVersion;
+          if(tag&&(!version||identity.firmwareFamily!=='ardupilot'||version.releaseType!=='official'||
+            !catalogMatches(body.xml,catalogFamily(identity.mavType),[version.major,version.minor,version.patch].join('.'))))
+            throw new GcsError('VALIDATION_ERROR','Firmware release mismatch. Use the display-only reference.');
           const loaded = this.gcs.parameters.loadParameterXmlCatalog(vKey, body.xml);
           this.sendJson(res, 200, { loaded });
           return;
@@ -649,7 +724,7 @@ export class LocalApiServer {
         // Camera & Gimbal
         if (method === 'POST' && subPath === 'camera/capture') {
           const body = z
-            .object({ intervalS: z.number().optional(), totalImages: z.number().optional(), auth: AuthSchema })
+            .object({ intervalS: z.number().min(0).optional(), totalImages: z.int().min(1).max(1000).optional(), targetCompId:z.int().min(1).max(255).optional(), auth: AuthSchema })
             .parse(await this.readJsonBody(req));
           this.sendJson(
             res,
@@ -657,15 +732,16 @@ export class LocalApiServer {
             await this.gcs.camera.startImageCapture(vKey, body.auth, {
               intervalS: body.intervalS,
               totalImages: body.totalImages,
+              targetCompId: body.targetCompId,
             }),
           );
           return;
         }
         if (method === 'POST' && subPath === 'gimbal/pitch-yaw') {
           const body = z
-            .object({ pitchDeg: z.number(), yawDeg: z.number(), auth: AuthSchema })
+            .object({ pitchDeg: z.number().min(-90).max(90), yawDeg: z.number().min(-180).max(180), targetCompId:z.int().min(1).max(255).optional(), auth: AuthSchema })
             .parse(await this.readJsonBody(req));
-          this.sendJson(res, 200, await this.gcs.camera.setGimbalPitchYaw(vKey, body.pitchDeg, body.yawDeg, body.auth));
+          this.sendJson(res, 200, await this.gcs.camera.setGimbalPitchYaw(vKey, body.pitchDeg, body.yawDeg, body.auth, body.targetCompId));
           return;
         }
 

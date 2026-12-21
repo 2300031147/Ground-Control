@@ -31,7 +31,7 @@ test('Reject unknown elevation, voids and invalid inputs', async () => {
   assert.throws(() => terrainProfile(items, m, { ...config, homeM: NaN }, 5), /home/);
   assert.throws(() => terrainProfile(items, m, config, 0), /positive/);
   assert.throws(() => terrainProfile(items, m, { ...config, intervalM: 0.001 }, 5), /5000/);
-  assert.throws(() => terrainProfile([{ ...items[0], frame: 0 }, items[1]], m, config, 5), /relative/);
+  assert.throws(() => terrainProfile([{ ...items[0], frame: 2 }, items[1]], m, config, 5), /relative/);
   await assert.rejects(loadTiles([{ name: 'a.hgt', size: 1 }], new Map()), /Expected/);
 });
 test('Detect intermediate ridge and respect climb and descent rates after conversion', () => {
@@ -80,3 +80,162 @@ test('Firmware groups only use fields on this controller and enforce output boun
   assert.throws(() => checkChanges(params, { FAKE: 1 }));
   assert.equal(copter({ firmwareFamily: 'ardupilot', mavType: 1 }), false);
 });
+
+import {
+  survey,
+  offsetPolygon,
+  patternCommands,
+  performance,
+  simplify,
+  transitProfile,
+} from '../src/planning/advanced.js';
+test('concave survey splits disconnected transects and rejects crossed edges', () => {
+  const shape = {
+    polygon: [
+      [0, 0],
+      [0, 0.004],
+      [0.001, 0.004],
+      [0.001, 0.001],
+      [0.003, 0.001],
+      [0.003, 0.004],
+      [0.004, 0.004],
+      [0.004, 0],
+    ],
+    spacingM: 100,
+    altitudeM: 50,
+    headingDeg: 0,
+  };
+  const preview = survey(shape);
+  assert.equal(preview.legs.length, 9);
+  assert.ok(preview.connectors.flat().length>0);
+  const nav=patternRoute(preview);
+  for(const [i,b] of nav.slice(1).entries()){
+   const a=nav[i];
+   for(let j=1;j<10;j++){const y=a.latDeg+(b.latDeg-a.latDeg)*j/10,x=a.lonDeg+(b.lonDeg-a.lonDeg)*j/10;assert.ok(x<=.00100001||y<=.00100001||y>=.00299999)}
+  }
+  const route = patternCommands(preview, { triggerM: 10 });
+  assert.equal(route.filter((p) => p.command === 206).length, 18);
+  assert.equal(route.at(-1).param1, 0);
+  assert.throws(
+    () =>
+      survey({
+        ...shape,
+        polygon: [
+          [0, 0],
+          [1e-3, 1e-3],
+          [0, 1e-3],
+          [1e-3, 0],
+        ],
+      }),
+    /crosses/,
+  );
+  assert.ok(survey(shape, 5).horizontalLegDistanceM > preview.horizontalLegDistanceM);
+});
+test('structure offset, heading, landing limits and wind checks', () => {
+  const outer = offsetPolygon(
+    [
+      [0, 0],
+      [0, 0.001],
+      [0.001, 0.001],
+      [0.001, 0],
+    ],
+    10,
+  );
+  assert.ok(outer[0][0] < 0 && outer[0][1] < 0);
+  const scan = patternCommands(
+    { kind: 'structure', legs: [[...outer, outer[0]].map((p) => [...p, 20])] },
+    { triggerM: 0 },
+  );
+  assert.ok(scan[0].param4 > 44 && scan[0].param4 < 46);
+  const preview = {
+    kind: 'landing',
+    legs: [
+      [
+        [0, 0, 30],
+        [0.003, 0, 0],
+      ],
+    ],
+  };
+  const settings = { family:"px4", triggerM: 0, radiusM: 40, glideDeg: 10 };
+  assert.deepEqual(
+    patternCommands(preview, settings).map((p) => p.command),
+    [189, 31, 21],
+  );
+  assert.deepEqual(patternCommands(preview,{...settings,family:"ardupilot"}).map(x=>x.command),[189,16,21]);
+  assert.throws(() => patternCommands(preview, { ...settings, glideDeg: 1 }));
+  assert.ok(performance(items, 5, { windMS: 12, windFromDeg: 90, bankDeg: 20 }).blocked);
+});
+test('mixed altitude frames, outbound checks and conservative simplification', () => {
+  const m = tiles();
+  const mixed = [
+    { ...items[0], altM: 140, frame: 0 },
+    { ...items[1], frame: 10 },
+  ];
+  const p = terrainProfile(mixed, m, config, 5);
+  assert.equal(p.samples[0].planned, 140);
+  assert.equal(p.samples.at(-1).planned, 140);
+  const short = simplify(p.samples, 1);
+  assert.ok(short.length < p.samples.length);
+  const route = followTerrain({ ...p, samples: short }, 100);
+  assert.equal(route.length, short.length);
+  assert.ok(route.every((x) => x.frame === 3));
+  const legs = transitProfile(items, [0.5, 0.48], m, { ...config, transitM: 50 }, 5);
+  assert.equal(legs.length, 2);
+  assert.ok(legs[1].min < 0);
+});
+
+import {groups,tracking} from '../src/planning/tuning.js';
+test('Tracking respects masks, rate units, yaw wrap and missing targets',()=>{
+ const row={t:1,actual:{yaw:179*Math.PI/180,rollspeed:0.5},target:{q:[Math.cos(-179*Math.PI/360),0,0,Math.sin(-179*Math.PI/360)],body_roll_rate:1,type_mask:0}};
+ assert.ok(Math.abs(tracking(row,'yaw',false).error-2)<1e-6);
+ assert.equal(tracking(row,'roll',true).error,90/Math.PI);
+ row.target.type_mask=129;
+ assert.equal(tracking(row,'yaw',false).target,null);
+ assert.equal(tracking(row,'roll',true).target,null);
+ delete row.target;
+ assert.equal(tracking(row,'roll',true).error,null);
+ assert.deepEqual(Object.keys(groups(['MC_ROLLRATE_P','RLL_RATE_I','ATC_RAT_YAW_D','OTHER'].map(name=>({name})))),['MC_ROLLRATE','RLL_RATE','ATC_RAT_YAW']);
+});
+test('Landing samples include the orbit and tapered final, reject terrain conflicts and excessive descent',()=>{
+ const flat=tiles();const view=flat.get('N00E000').view;
+ for(let i=0;i<1201*1201;i++)view.setInt16(i*2,100);
+ for(const family of ['px4','ardupilot']){
+ const route=patternCommands({kind:'landing',legs:[[[.49,.49,40],[.495,.49,0]]]},{family,triggerM:0,radiusM:60,glideDeg:6});
+ const profile=terrainProfile(route,flat,config,10);
+ assert.ok(profile.pass);assert.equal(profile.min,0);
+ assert.ok(profile.distance>(family==='px4'?900:550));
+ assert.equal(terrainProfile(route,flat,config,20).pass,false);
+ assert.equal(terrainProfile(route,flat,{...config,homeM:98},10).pass,false);
+ }
+});
+test('VTOL keeps approach height over terrain until the landing pad',()=>{
+ const flat=tiles(),view=flat.get('N00E000').view;
+ for(let i=0;i<1201*1201;i++)view.setInt16(i*2,100);
+ for(const family of ['px4','ardupilot']){
+ const route=patternCommands({kind:'landing',legs:[[[.49,.49,60],[.495,.49,0]]]},{family,triggerM:0,vtol:true});
+ assert.deepEqual(route.map(i=>i.command),family==='px4'?[189,16,85]:[16,85]);
+ const profile=terrainProfile(route,flat,config,25);
+ assert.equal(profile.pass,true);assert.equal(profile.min,60);
+ assert.equal(terrainProfile(route,flat,{...config,homeM:102},25).pass,false);
+ }
+});
+test('QuadPlane approach screens orbit and surveyed pad height independently',()=>{
+ const flat=tiles(),view=flat.get('N00E000').view;
+ for(let i=0;i<1201*1201;i++)view.setInt16(i*2,110);
+ const route=patternCommands({kind:'landing',legs:[[[.49,.49,80],[.495,.49,0]]]},{family:'ardupilot',triggerM:0,vtol:true,loiterM:55});
+ const check=padHeightM=>terrainProfile(route,flat,{...config,padHeightM,orbitRadiusM:75},12);
+ assert.equal(route.at(-1).altM,55);
+ assert.ok(check(10).pass);
+ assert.ok(check(10).distance>900);
+ assert.equal(check(0).pass,false);
+});
+test('preserves survey trigger commands at original waypoint boundaries during terrain following',()=>{
+ const on={...items[0],command:206,param1:10},off={...items[1],command:206,param1:0}
+ const route=followTerrain(terrainProfile([items[0],on,items[1],off],tiles(),config,5),config.homeM)
+ assert.equal(route[1].command,206)
+ assert.equal(route.at(-1).command,206)
+ assert.equal(route.at(-1).param1,0)
+ assert.equal(route.filter(p=>p.command===206).length,2)
+ assert.ok(route.every((p,i)=>p.seq===i))
+ assert.throws(()=>terrainProfile([on,...items],tiles(),config,5),/Attach/)
+})

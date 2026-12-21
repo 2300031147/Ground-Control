@@ -1,0 +1,198 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { auth, vehicle, download } from './Tools.jsx';
+
+export function Px4Console({ id, ready }) {
+  const [active, toggle] = useState(false),
+    [status, setStatus] = useState('Closed'),
+    [text, print] = useState('');
+  const [line, edit] = useState(''),
+    queue = useRef([]),
+    screen = useRef(null),
+    history = useRef([]),
+    cursor = useRef(0);
+  function keyboard(e) {
+    if (!active || !ready || e.metaKey || e.altKey) return;
+    const keys = {
+      Enter: '\n',
+      Tab: '\t',
+      Backspace: '\x7f',
+      Escape: '\x1b',
+      ArrowUp: '\x1b[A',
+      ArrowDown: '\x1b[B',
+      ArrowRight: '\x1b[C',
+      ArrowLeft: '\x1b[D',
+      Home: '\x01',
+      End: '\x05',
+      Delete: '\x1b[3~',
+    };
+    const value =
+      e.ctrlKey && /^[a-z]$/i.test(e.key)
+        ? String.fromCharCode(e.key.toUpperCase().charCodeAt(0) - 64)
+        : (keys[e.key] ?? (e.key.length === 1 ? e.key : ''));
+    if (!value || (e.shiftKey && e.key === 'Tab')) return;
+    e.preventDefault();
+    if (value === '\x03') queue.current = [];
+    queue.current.push(value);
+  }
+  useEffect(() => {
+    if (!ready) {
+      toggle(false);
+      setStatus('Bench access unavailable');
+    }
+  }, [ready]);
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false,
+      token,
+      timer;
+    queue.current = [];
+    const call = (action, extra = {}) => vehicle(id, 'console/session', { action, auth, token, ...extra });
+    function release() {
+      if (token) {
+        void call('close').catch(() => {});
+        token = null;
+      }
+    }
+    async function pump() {
+      try {
+        const reply = token
+          ? await call('exchange', { input: queue.current.shift() ?? '' })
+          : await call('open', { confirmed: true });
+        token = reply.token ?? token;
+        if (cancelled) {
+          release();
+          return;
+        }
+        if (reply.output) {
+          setStatus('Receiving PX4 output');
+          print((old) =>
+            (old + reply.output)
+              .replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '')
+              .replace(/[^\n]\x08/g, '')
+              .slice(-65536),
+          );
+        }
+        timer = setTimeout(pump, queue.current.length ? 0 : 180);
+      } catch (e) {
+        if (!cancelled) {
+          setStatus(e.message);
+          toggle(false);
+        }
+      }
+    }
+    setStatus('Waiting for PX4 shell…');
+    pump();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      release();
+    };
+  }, [active, id]);
+  useEffect(() => {
+    if (screen.current) screen.current.scrollTop = screen.current.scrollHeight;
+  }, [text]);
+  function send(key) {
+    if (!active || !ready) return;
+    if (line && key === '\n') {
+      history.current = [...history.current.slice(-99), line];
+      cursor.current = history.current.length;
+    }
+    if (key === '\x03') queue.current = [];
+    queue.current.push((key === '\x03' ? '' : line) + key);
+    edit('');
+  }
+  return (
+    <section className="lab-panel">
+      <h3>PX4 MAVLink shell</h3>
+      <p>
+        NSH can change configuration, start motors or reboot the aircraft. Use only on a secured bench with
+        propulsion disconnected. Commands bypass parameter review.
+      </p>
+      <button
+        disabled={!active && !ready}
+        onClick={() => {
+          if (active) {
+            toggle(false);
+            setStatus('Closed');
+            return;
+          }
+          if (
+            confirm(
+              'Open unrestricted PX4 shell? Confirm propulsion is disconnected and this is a dedicated bench link.',
+            )
+          ) {
+            print('');
+            toggle(true);
+          }
+        }}
+      >
+        {active ? 'Disconnect shell' : 'Connect shell'}
+      </button>{' '}
+      <small role="status">{status}</small>
+      <p>
+        Click the transcript for direct keystrokes. Shift+Tab leaves it. The command field below supports local
+        history.
+      </p>
+      <pre
+        tabIndex={active ? 0 : -1}
+        onKeyDown={keyboard}
+        aria-label="PX4 terminal"
+        ref={screen}
+        aria-live="off"
+        style={{
+          height: 240,
+          overflow: 'auto',
+          background: '#09111b',
+          color: '#a3f6ce',
+          whiteSpace: 'pre-wrap',
+          padding: 12,
+        }}
+      >
+        {text}
+      </pre>
+      <fieldset disabled={!active || !ready}>
+        <input
+          aria-label="NSH command"
+          placeholder="Enter NSH command"
+          style={{ width: '60%' }}
+          value={line}
+          maxLength={2047}
+          onChange={(e) => edit(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              send('\n');
+            } else if (e.ctrlKey && /^[a-z]$/i.test(e.key)) {
+              e.preventDefault();
+              send(String.fromCharCode(e.key.toUpperCase().charCodeAt(0) - 64));
+            } else if (['ArrowUp', 'ArrowDown'].includes(e.key)) {
+              e.preventDefault();
+              cursor.current = Math.max(
+                0,
+                Math.min(history.current.length, cursor.current + (e.key === 'ArrowUp' ? -1 : 1)),
+              );
+              edit(history.current[cursor.current] ?? '');
+            }
+          }}
+        />
+        <button onClick={() => send('\n')}>Send</button>
+        {Object.entries({
+          Interrupt: '\x03',
+          Tab: '\t',
+          Backspace: '\x7f',
+          Esc: '\x1b',
+          '↑': '\x1b[A',
+          '↓': '\x1b[B',
+          '←': '\x1b[D',
+          '→': '\x1b[C',
+        }).map(([label, key]) => (
+          <button key={label} onClick={() => send(key)}>
+            {label}
+          </button>
+        ))}
+      </fieldset>
+      <button onClick={() => print('')}>Clear</button>
+      <button onClick={() => download('px4-shell.txt', text)}>Save transcript</button>
+    </section>
+  );
+}

@@ -68,7 +68,7 @@ export class FileTransferMicroservice implements ManagedService {
     while (true) {
       const resp = await this.sendFtpRequest(opts, OPCODE_LIST_DIRECTORY, 0, pathBytes.length, offset, pathBytes);
       if (resp.opcode === OPCODE_NAK) {
-        if (resp.data[0] === 4) break; // EOF
+        if (resp.data[0] === 6) break; // EOF
         throw new GcsError('PROTOCOL_ERROR', `MAVFTP ListDirectory failed (err=${resp.data[0] ?? -1})`);
       }
       const rawText = textDecoder.decode(resp.data);
@@ -120,7 +120,7 @@ export class FileTransferMicroservice implements ManagedService {
       while (offset < fileSize || fileSize === 0) {
         const readResp = await this.sendFtpRequest(opts, OPCODE_READ_FILE, session, 239, offset, new Uint8Array(0));
         if (readResp.opcode === OPCODE_NAK) {
-          if (readResp.data[0] === 4) break; // EOF
+          if (readResp.data[0] === 6) break; // EOF
           throw new GcsError('PROTOCOL_ERROR', `MAVFTP ReadFile failed (err=${readResp.data[0] ?? -1})`);
         }
         if (readResp.data.length === 0) break;

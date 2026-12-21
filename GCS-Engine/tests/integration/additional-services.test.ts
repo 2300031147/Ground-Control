@@ -131,6 +131,9 @@ describe('Additional Backend Features (Flash, XML Catalog, SRTM, Video FFmpeg, L
     const payload={base64:Buffer.from(apjBytes).toString('base64'),port:'mock',boardId:50,confirmBench:true,
       sha256:crypto.createHash('sha256').update(apjBytes).digest('hex')};
     await expect(rec.handle(gcs,'POST inspect',{...payload,boardId:12})).rejects.toThrow(/board/i);
+    const comparison=await rec.handle(gcs,"POST inspect",{...payload,verifyInstalled:true});
+    expect(comparison).toMatchObject({crcVerified:false});
+    expect(comparison).not.toHaveProperty("ticket");
     const inspection=await rec.handle(gcs,'POST inspect',payload) as any;
     expect(inspection.crcVerified).toBe(false);
     const apply={ticket:inspection.ticket,confirmErase:true,confirmBackup:true,auth:{actor:'tester',authorized:true}};

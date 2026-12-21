@@ -59,6 +59,7 @@ export class MissionMicroservice implements ManagedService {
     targetComponent: number;
     missionType: number;
     items: MavMissionItem[];
+    preferInt?: boolean;
     timeoutMs?: number;
   }): Promise<void> {
     const timeoutMs = opts.timeoutMs ?? 6000;
@@ -88,7 +89,7 @@ export class MissionMicroservice implements ManagedService {
           }
           requested.add(seq);
           timer.refresh();
-          const legacy = pkt.msgName === 'MISSION_REQUEST';
+          const legacy = pkt.msgName === 'MISSION_REQUEST' && !opts.preferInt;
           void this.router.sendMessage(opts.linkId, legacy ? 'MISSION_ITEM' : 'MISSION_ITEM_INT', {
             target_system: opts.targetSystem,
             target_component: opts.targetComponent,
@@ -118,7 +119,7 @@ export class MissionMicroservice implements ManagedService {
           this.waiters.delete(onPkt);
           const ackType = Number(pkt.fields.type ?? 1);
           if (ackType !== 0) {
-            reject(new GcsError('COMMAND_REJECTED', `Mission upload rejected with MAV_MISSION_RESULT=${ackType}`));
+            reject(new GcsError('COMMAND_REJECTED', `Mission upload rejected after item ${Array.from(requested).at(-1)??"none"} with MAV_MISSION_RESULT=${ackType}`));
           } else if (requested.size !== opts.items.length) {
             reject(new GcsError('PROTOCOL_ERROR', 'Premature mission acknowledgement'));
           } else {

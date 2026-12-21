@@ -1,3 +1,92 @@
+import { station, useRead, useTask } from './Tools.jsx';
+function UsbStatus({ links }) {
+  const { data, error } = useRead('usb', 1300);
+  const { run, feedback, busy } = useTask();
+  const set = (enabled, radios = data?.radios) =>
+    run(async () => {
+      await station('usb', { enabled, radios });
+      return enabled ? 'Scanning for controllers' : 'Scanning paused. Existing connections stay open.';
+    });
+  return (
+    <section className="station-card tools" style={{ display: 'grid', gap: 8, cursor: 'default' }}>
+      <strong>USB controllers and telemetry radios</strong>
+      {data && (
+        <>
+          <label>
+            <span>
+              <input
+                type="checkbox"
+                checked={data.enabled}
+                disabled={busy}
+                onChange={(e) => set(e.target.checked)}
+              />{' '}
+              Connect automatically when plugged in
+            </span>
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={!!data.radios}
+              disabled={busy || !data.enabled || data.radios === undefined}
+              onChange={(e) => set(data.enabled, e.target.checked)}
+            />{' '}
+            Detect telemetry radios and common USB serial adapters
+          </label>
+          <small>
+            Listens for an autopilot heartbeat before sending. Disable radio scanning for unrelated serial
+            equipment. For a rapid swap on one radio, disconnect the old aircraft and start a new session before
+            powering the next one.
+          </small>
+          {data.ports.map((p) => (
+            <div key={p.path}>
+              {p.path} · {p.radio ? 'Radio adapter' : 'USB'} · {p.baudRate} baud ·{' '}
+              {p.state === 'connected'
+                ? 'Controller connected'
+                : p.state === 'waiting'
+                  ? 'Waiting for aircraft heartbeat'
+                  : p.state}
+              {p.radio && p.state === 'waiting' && (
+                <p>
+                  {links.find((l) => l.linkId === p.linkId)?.bytesReceived > 0
+                    ? 'Receiving serial data. Checking for MAVLink.'
+                    : 'Scanning baud rates. Check that the paired air radio and controller are powered.'}
+                </p>
+              )}
+              <small style={{ display: 'block' }}>{p.linkId}</small>
+              {data.enabled && (!p.radio || data.radios) && p.baudRate && (
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    run(async () => {
+                      if (
+                        !confirm(
+                          'Disconnect this session and forget its active trust? Only continue with the aircraft disarmed.',
+                        )
+                      )
+                        return;
+                      await station('usb/switch', { linkId: p.linkId });
+                      return 'Listening for a new controller';
+                    })
+                  }
+                >
+                  Start new controller session
+                </button>
+              )}
+              <p>{p.detail}</p>
+            </div>
+          ))}
+          {data.enabled && !data.ports.length && <p>Waiting for USB controller or radio</p>}
+          {data.ports.some((p) => ['retry', 'paused'].includes(p.state)) && (
+            <button onClick={() => set(true)}>Retry USB connections</button>
+          )}
+          {data.error && <p role="alert">{data.error}</p>}
+        </>
+      )}
+      {error && <small>USB discovery unavailable · {error}</small>}
+      {feedback}
+    </section>
+  );
+}
 import React, { useState } from 'react';
 import { X, Wifi, Plus, Trash2, RefreshCw, AlertTriangle } from 'lucide-react';
 import { gcsApi, getGcsConfig, saveGcsConfig } from '../api/gcsClient.js';
@@ -18,15 +107,19 @@ export default function ConnectionDrawer({
   const cfg = getGcsConfig();
   const [baseUrl, setBaseUrl] = useState(cfg.baseUrl);
   const [token, setToken] = useState(cfg.token);
-  const [newLinkId, setNewLinkId] = useState('udp-sitl');
+  const [newLinkId, setNewLinkId] = useState('udp-link');
   const [newLinkType, setNewLinkType] = useState('udp');
   const [newPort, setNewPort] = useState('14550');
 
-  const [devices,setDevices] = useState([]);
-  const [path,setPath] = useState('');
-  React.useEffect(()=>{
-    if(newLinkType==='serial') gcsApi.serialDevices().then(r=>setDevices(r.devices)).catch(()=>setDevices([]));
-  },[newLinkType]);
+  const [devices, setDevices] = useState([]);
+  const [path, setPath] = useState('');
+  React.useEffect(() => {
+    if (newLinkType === 'serial')
+      gcsApi
+        .serialDevices()
+        .then((r) => setDevices(r.devices))
+        .catch(() => setDevices([]));
+  }, [newLinkType]);
 
   const handleSave = (e) => {
     e.preventDefault();
@@ -79,20 +172,27 @@ export default function ConnectionDrawer({
                     color: backendStatus === 'connected' ? '#4ADE80' : '#F59E0B',
                   }}
                 >
-                  {backendStatus === 'connected' ? 'CONNECTED' : 'SIMULATION FALLBACK'}
+                  {backendStatus === 'connected' ? 'CONNECTED' : 'OFFLINE'}
                 </span>
               </div>
               {backendError && (
                 <div style={{ marginTop: 6, fontSize: 10.5, color: '#9CA3AF' }}>
-                  {backendError}. Start backend with <code>npm run start:server</code> inside <code>GCS-Engine</code>.
+                  {backendError}. Start backend with <code>npm run start:server</code> inside{' '}
+                  <code>GCS-Engine</code>.
                 </div>
               )}
             </div>
 
-            <form onSubmit={handleSave} className="station-card" style={{ cursor: 'default', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <form
+              onSubmit={handleSave}
+              className="station-card"
+              style={{ cursor: 'default', display: 'flex', flexDirection: 'column', gap: 10 }}
+            >
               <div style={{ fontWeight: 600, fontSize: 12 }}>API Endpoint &amp; Bearer Token</div>
               <div>
-                <div className="spec-label" style={{ marginBottom: 4 }}>HTTP BASE URL</div>
+                <div className="spec-label" style={{ marginBottom: 4 }}>
+                  HTTP BASE URL
+                </div>
                 <div className="param-pill">
                   <input
                     className="param-input"
@@ -103,7 +203,9 @@ export default function ConnectionDrawer({
                 </div>
               </div>
               <div>
-                <div className="spec-label" style={{ marginBottom: 4 }}>GCS_API_TOKEN</div>
+                <div className="spec-label" style={{ marginBottom: 4 }}>
+                  GCS_API_TOKEN
+                </div>
                 <div className="param-pill">
                   <input
                     className="param-input"
@@ -117,8 +219,12 @@ export default function ConnectionDrawer({
                 <RefreshCw size={13} /> Save &amp; Reconnect
               </button>
             </form>
+            {backendStatus === 'connected' && <UsbStatus links={links} />}
 
-            <div className="station-card" style={{ cursor: 'default', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div
+              className="station-card"
+              style={{ cursor: 'default', display: 'flex', flexDirection: 'column', gap: 10 }}
+            >
               <div style={{ fontWeight: 600, fontSize: 12 }}>Transport Links ({links.length})</div>
               {links.length === 0 ? (
                 <div style={{ fontSize: 11, color: '#6B7280' }}>
@@ -141,7 +247,8 @@ export default function ConnectionDrawer({
                     <div>
                       <div style={{ fontWeight: 600, fontSize: 11.5 }}>{link.linkId}</div>
                       <div style={{ fontSize: 10, color: '#9CA3AF' }}>
-                        {link.state} · RX {link.bytesReceived ?? 0}B
+                        {link.linkId.startsWith('usb-') && link.state === 'connected' ? 'Port open' : link.state} ·
+                        RX {link.bytesReceived ?? 0}B
                       </div>
                     </div>
                     <div style={{ display: 'flex', gap: 6 }}>
@@ -162,7 +269,15 @@ export default function ConnectionDrawer({
                 ))
               )}
 
-              <div style={{ borderTop: '1px solid rgba(255,255,255,0.07)', paddingTop: 10, display: 'grid', gridTemplateColumns: '1fr 80px 70px', gap: 6 }}>
+              <div
+                style={{
+                  borderTop: '1px solid rgba(255,255,255,0.07)',
+                  paddingTop: 10,
+                  display: 'grid',
+                  gridTemplateColumns: '1fr 80px 70px',
+                  gap: 6,
+                }}
+              >
                 <div className="param-pill">
                   <input
                     className="param-input"
@@ -175,9 +290,15 @@ export default function ConnectionDrawer({
                   className="site-select"
                   style={{ padding: '4px 8px', fontSize: 11 }}
                   value={newLinkType}
-                  onChange={(e) => {const t=e.target.value; setNewLinkType(t); setNewPort(t==='serial'?'57600':'14550'); setNewLinkId(t==='serial'?'radio':t+'-sitl');}}
+                  onChange={(e) => {
+                    const t = e.target.value;
+                    setNewLinkType(t);
+                    setNewPort(t === 'serial' ? '57600' : '14550');
+                    setNewLinkId(t === 'serial' ? 'radio' : t + '-link');
+                  }}
                 >
-                  <option value="serial">Serial</option><option value="udp">UDP</option>
+                  <option value="serial">Serial</option>
+                  <option value="udp">UDP</option>
                   <option value="tcp">TCP</option>
                 </select>
                 <div className="param-pill">
@@ -189,17 +310,36 @@ export default function ConnectionDrawer({
                   />
                 </div>
               </div>
-              {newLinkType==='serial' && <label>Serial device · baud rate above
-                <input className="param-input" value={path} list="device-list" placeholder="/dev/ttyUSB0" onChange={e=>setPath(e.target.value)}/>
-                <datalist id="device-list">{devices.map(d=><option key={d.path} value={d.path}/>)}</datalist>
-              </label>}
-              <button type="button" className="btn-ghost" disabled={newLinkType==='serial'&&!path}
+              {newLinkType === 'serial' && (
+                <label>
+                  Serial device · baud rate above
+                  <input
+                    className="param-input"
+                    value={path}
+                    list="device-list"
+                    placeholder="/dev/ttyUSB0"
+                    onChange={(e) => setPath(e.target.value)}
+                  />
+                  <datalist id="device-list">
+                    {devices.map((d) => (
+                      <option key={d.path} value={d.path} />
+                    ))}
+                  </datalist>
+                </label>
+              )}
+              <button
+                type="button"
+                className="btn-ghost"
+                disabled={newLinkType === 'serial' && !path}
                 onClick={() =>
                   onAddLink({
                     id: newLinkId,
                     type: newLinkType,
-                    ...(newLinkType==='serial'?{path,baudRate:Number(newPort)}:
-                      newLinkType==='udp'?{mode:'server',localPort:Number(newPort)}:{mode:'client',host:'127.0.0.1',port:Number(newPort)}),
+                    ...(newLinkType === 'serial'
+                      ? { path, baudRate: Number(newPort) }
+                      : newLinkType === 'udp'
+                        ? { mode: 'server', localPort: Number(newPort) }
+                        : { mode: 'client', host: '127.0.0.1', port: Number(newPort) }),
                     autoConnect: true,
                   })
                 }

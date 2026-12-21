@@ -1,0 +1,57 @@
+import { it, expect } from 'vitest';
+import { motorLayout, identifyOutput } from '../../src/api/motor-identification.js';
+const ap = {
+  FRAME_CLASS: 1,
+  FRAME_TYPE: 1,
+  SERVO1_FUNCTION: 34,
+  SERVO2_FUNCTION: 33,
+  SERVO3_FUNCTION: 35,
+  SERVO4_FUNCTION: 36,
+};
+it('maps quad test order separately from output assignment and direction', () => {
+  const layout = motorLayout(false, ap);
+  expect(layout.map((r) => r.test)).toEqual([1, 3, 4, 2]);
+  expect(layout.map((r) => r.channel)).toEqual([2, 1, 3, 4]);
+  expect(layout.map((r) => r.direction)).toEqual(['CCW', 'CCW', 'CW', 'CW']);
+  expect(() => motorLayout(false, { ...ap, FRAME_TYPE: 0 })).toThrow();
+  expect(() => motorLayout(false, { ...ap, SERVO4_FUNCTION: 33 })).toThrow();
+});
+it('uses signed PX4 KM for design direction, never guesses when absent', () => {
+  const params = {
+    CA_ROTOR_COUNT: 3,
+    PWM_MAIN_FUNC1: 102,
+    PWM_MAIN_FUNC2: 103,
+    PWM_MAIN_FUNC3: 101,
+    CA_ROTOR0_KM: 0.05,
+    CA_ROTOR1_KM: -0.05,
+  };
+  expect(motorLayout(true, params).map((r) => r.direction)).toEqual(['CCW', 'CW', null]);
+  expect(() => motorLayout(true, { ...params, CA_R_REV: 1 })).toThrow();
+  expect(() => motorLayout(true, { ...params, PWM_AUX_FUNC2: 103 })).toThrow();
+});
+it('requires an isolated pulse and return, rejects duplicate samples and no response', () => {
+  const data = [700, 850, 1200, 1400, 2400, 2600].map((time, i) => ({
+    time,
+    values: [900, i === 2 || i === 3 ? 1050 : 900],
+  }));
+  expect(identifyOutput(data, 1000, [3, 1])).toEqual({ channel: 1, idleUs: 900, peakUs: 1050 });
+  expect(() => identifyOutput(data.slice(1), 1000, [3, 1])).toThrow();
+  expect(() =>
+    identifyOutput(
+      data.map((d) => ({ ...d, values: [d.values[1]!, d.values[1]!] })),
+      1000,
+      [1, 2],
+    ),
+  ).toThrow();
+  expect(() =>
+    identifyOutput(
+      data.map((d) => ({ ...d, values: [900, 900] })),
+      1000,
+      [1, 2],
+    ),
+  ).toThrow();
+  expect(() => identifyOutput([...data, { time: 1050, values: [1100, 900] }], 1000, [3, 1])).toThrow();
+  expect(() => identifyOutput([...data.slice(0, 3), data[2]!, ...data.slice(4)], 1000, [3, 1])).toThrow();
+  data[5]!.values[1] = 1050;
+  expect(() => identifyOutput(data, 1000, [3, 1])).toThrow(/idle/);
+});

@@ -67,6 +67,19 @@ export class CameraGimbalService implements ManagedService {
     });
   }
 
+  async setLens(vehicleKey: VehicleKey, auth: AuthorizationContext,
+    setting: 'zoom'|'focus'|'autofocus', percent: number, targetCompId?: number) {
+    this.security.assertAuthorized(auth,'camera:set_lens',vehicleKey);
+    const s = this.vehicles.getSession(vehicleKey);
+    if(!Number.isFinite(percent)||percent<0||percent>100)throw new RangeError('Lens range must be 0 to 100 percent');
+    const component=targetCompId??s.identity.componentId;
+    return this.msCommands.execute({
+      vehicleKey,linkId:s.identity.linkId,targetSystem:s.identity.systemId,targetComponent:component,
+      command:setting==='zoom'?531:532,
+      params:[setting==='autofocus'?4:2,setting==='autofocus'?0:percent,component>=7?component:0],
+    });
+  }
+
   async startImageCapture(
     vehicleKey: VehicleKey,
     auth: AuthorizationContext,

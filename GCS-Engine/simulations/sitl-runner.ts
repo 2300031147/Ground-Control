@@ -46,8 +46,17 @@ async function runCheckAgainstLink(label: string, linkConfig: LinkConfig, timeou
     const vKey = v.identity.vehicleKey;
     await gcs.vehicles.requestAutopilotVersion(vKey).catch(() => {});
     await new Promise((r) => setTimeout(r, 60));
-    const params = await gcs.parameters.syncParameters(vKey, { timeoutMs: 4000 });
-    const snap = gcs.telemetry.getSnapshot(vKey);
+    const external = label.startsWith('external-');
+    if (external) await gcs.telemetry.requestRate(vKey, 30, 5, 'essential');
+    const params = await gcs.parameters.syncParameters(vKey, { timeoutMs: external ? 25000 : 4000 });
+    if (!params.complete || !params.receivedCount) throw Error('Incomplete parameter sync: '+params.receivedCount+'/'+params.totalExpected);
+    let snap = gcs.telemetry.getSnapshot(vKey);
+    const until = Date.now() + 5000;
+    while (snap.flight.attitude.freshness !== 'current' && snap.flight.globalPosition.freshness !== 'current') {
+      if (Date.now() >= until) throw Error('No fresh attitude or global position');
+      await new Promise(r => setTimeout(r, 100));
+      snap = gcs.telemetry.getSnapshot(vKey);
+    }
     const diags = gcs.diagnostics.evaluateNow(vKey);
     const updatedV = gcs.vehicles.getVehicle(vKey);
 
@@ -112,20 +121,20 @@ async function main(): Promise<void> {
       await runCheckAgainstLink(
         'external-ardupilot-sitl-tcp-5760',
         { id: 'ext-ap', type: 'tcp', mode: 'client', host: '127.0.0.1', port: 5760, timeoutMs: 800 },
-        1500,
+        5000,
       ),
     );
     results.push(
       await runCheckAgainstLink(
         'external-px4-sitl-udp-14540',
-        { id: 'ext-px4', type: 'udp', mode: 'server', localHost: '0.0.0.0', localPort: 14540, timeoutMs: 800 },
-        1500,
+        { id: 'ext-px4', type: 'udp', mode: 'server', localHost: '127.0.0.1', localPort: 14540, timeoutMs: 800 },
+        5000,
       ),
     );
   }
 
   console.log(JSON.stringify({ timestamp: new Date().toISOString(), results }, null, 2));
-  if (results.some((r) => r.status === 'FAILED')) {
+  if (results.some((r) => r.status !== 'PASSED')) {
     process.exitCode = 1;
   }
 }

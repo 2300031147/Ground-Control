@@ -1,3 +1,6 @@
+const Bench = React.lazy(()=>import('./Bench.jsx').then(m=>({default:m.Bench})));
+import {RadioMapping, MotorMapper, SensorChecks} from './Commissioning.jsx';
+import {rotations as orientations} from '../planning/rotations.js';
 import {Maintenance} from './VehicleLab.jsx';
 import { CalibrationChoices } from './FirmwareSetup.jsx';
 import { copter } from '../planning/firmware.js';
@@ -19,7 +22,7 @@ import {
   ShieldAlert,
   ArrowLeft,
 } from 'lucide-react';
-import ParameterWorkspace from './ParameterWorkspace.jsx';
+const ParameterWorkspace = React.lazy(() => import('./ParameterWorkspace.jsx'));
 import { current } from '../api/useFlightData.js';
 import { gcsApi, vehicleRequest, loadSetup } from '../api/gcsClient.js';
 
@@ -27,6 +30,7 @@ const CALIBRATION_SECTIONS = [
   ...extraSections.slice(0, 3),
   { id: 'firmwareSetup', label: 'Firmware Setup', sub: 'Mode, output & tuning groups', icon: Cpu, scope: /.*/ },
   {id:'maintenance',label:'Maintenance',sub:'Bind, monitor, reboot & reset',icon:Cpu},
+  { id:'bench', label:'Bench Setup', sub:'Battery meter, switches & ESCs', icon:Gauge },
   { id: 'calibrationOptions', label: 'Calibration Options', sub: 'Firmware procedures', icon: Gauge },
   { id: 'accelerometer', label: 'Accelerometer', sub: '6-axis & level horizon', icon: Layers },
   { id: 'flight_modes', label: 'Flight Modes', sub: '6-slot PWM switch map', icon: Cpu },
@@ -89,7 +93,7 @@ const MODE_SLOTS = [
 
 const auth = { authorized: true, actor: 'operator' };
 const fmt = (n, digits = 2) => (Number.isFinite(n) ? n.toFixed(digits) : '—');
-const orientations = { 0: 'NONE', 2: 'YAW_90', 4: 'YAW_180', 6: 'YAW_270', 8: 'ROLL_180' };
+
 
 export default function CalibrationDashboard({
   section,
@@ -127,6 +131,7 @@ export default function CalibrationDashboard({
   const [motorPropsRemoved, setMotorPropsRemoved] = useState(false);
   const [motorThrottlePct, setMotorThrottlePct] = useState(5);
   const [activeMotors, setActiveMotors] = useState([]);
+  const [escMode,setEscMode]=useState(3);
   const [escPropsRemoved, setEscPropsRemoved] = useState(false);
   const isLive = Boolean(key && snap?.vehicleKey === key && vehicle?.connectionStatus === 'connected');
   const trusted = vehicle?.identity.trusted;
@@ -300,11 +305,11 @@ export default function CalibrationDashboard({
       if (
         !escPropsRemoved ||
         !window.confirm(
-          'Schedule automatic ESC calibration on the next power-up? Outputs can activate. Confirm compatible PWM ESCs, propellers removed and aircraft secured.',
+          'Schedule ESC calibration mode '+escMode+' on the next power-up? Outputs can activate. Confirm compatible PWM ESCs, propellers removed and aircraft secured.',
         )
       )
         return;
-      await request('setup/esc-next-boot', { auth, mode: 3, propellersRemoved: true, confirmNextBoot: true });
+      await request('setup/esc-next-boot', { auth, mode: escMode, propellersRemoved: true, confirmNextBoot: true });
       setEscPropsRemoved(false);
       readSetup(await request('setup'));
     });
@@ -338,7 +343,7 @@ export default function CalibrationDashboard({
   const heading = current(snap?.flight.attitude)?.yawDeg;
   const battery = current(snap?.batteries?.[0]);
   const rc = current(snap?.rcChannels);
-  const rcChannels = Array.from({ length: 16 }, (_, i) => {
+  const rcChannels = Array.from({ length: 18 }, (_, i) => {
     const ch = i + 1,
       v = rc?.channels[i],
       prefix = 'RC' + ch + '_';
@@ -416,6 +421,7 @@ export default function CalibrationDashboard({
           <Firmware />
         </main>
       ) : parametersOpen ? (
+        <React.Suspense fallback={<main className="cal-workspace">Loading parameter controls…</main>}>
         <ParameterWorkspace
           key={section}
           category={category}
@@ -425,6 +431,7 @@ export default function CalibrationDashboard({
           disarmed={!active && isLive && vehicle.armed === false && snap.flight.armed === false}
           onRefresh={onRefresh}
         />
+        </React.Suspense>
       ) : (
         <main className="cal-workspace">
           <div className="strip-card" style={{ padding: 14, gap: 9, flexShrink: 0 }}>
@@ -536,6 +543,9 @@ export default function CalibrationDashboard({
                     </div>
                   </div>
 
+                  {session.firmwareMessages?.length>0&&<details><summary>Firmware calibration messages</summary>
+                    {session.firmwareMessages.map((m,i)=><p key={i}>{m}</p>)}
+                  </details>}
                   {Object.entries(session.compassReports ?? {}).map(([id, report]) => (
                     <div key={id}>
                       Compass {Number(id) + 1} · Fitness {fmt(report.fitness)} · Offsets{' '}
@@ -549,9 +559,13 @@ export default function CalibrationDashboard({
               )}
 
               {/* 1. ACCELEROMETER */}
+              {section==='bench'&&isLive&&setup?.vehicle.identity.vehicleKey===key&&<React.Suspense fallback={<p>Loading bench controls…</p>}><Bench key={key+vehicle.firstSeenAtMs} id={key} setup={setup} snap={snap} enabled={ready&&!active&&setup.indexed} apply={apply}/></React.Suspense>}
+              {section==='radio'&&<RadioMapping id={key} enabled={ready&&!active&&setup?.indexed} apply={apply}/>}
+              {section==='motors'&&setup&&<MotorMapper id={key} data={setup} enabled={ready&&!active&&setup.indexed} review={apply}/>}
+              {['overview','calibrationOptions'].includes(section)&&<SensorChecks id={key} setup={setup} snap={snap} enabled={ready&&!active&&setup?.indexed} apply={apply}/>}
               {section==='maintenance'&&<Maintenance controller={vehicle} snap={snap} ready={ready&&!active} setup={setup}/>}
               {section === 'calibrationOptions' && (
-                <CalibrationChoices setup={setup} disabled={!ready || active} start={startCalibrationWorkflow} />
+                <CalibrationChoices key={key+vehicle.firstSeenAtMs} setup={setup} disabled={!ready || active} start={startCalibrationWorkflow} />
               )}
               {section === 'overview' && <Overview snap={snap} vehicle={vehicle} setup={setup} />}
               {section === 'accelerometer' && (
@@ -1023,7 +1037,11 @@ export default function CalibrationDashboard({
                             Schedule next boot
                           </button>
                           <span>
-                            Automatic PWM calibration · Mode 3. Requires a power cycle. No output verification.
+                            <select aria-label="ESC startup procedure" value={escMode} onChange={e=>{setEscMode(Number(e.target.value));setEscPropsRemoved(false)}}>
+                          <option value={3}>Automatic PWM calibration</option>
+                          <option value={2}>Passthrough on next startup</option>
+                          <option value={1}>Passthrough if throttle high</option>
+                          </select>Requires a power cycle. No output verification.
                           </span>
                         </div>
                       </div>

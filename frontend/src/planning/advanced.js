@@ -30,6 +30,30 @@ function simple(points){
  }
  }
 }
+// Scanline endpoints lie on polygon edges. Follow the shorter perimeter
+// arc between consecutive endpoints to avoid crossing an exterior notch.
+function boundaryArc(poly,from,to){
+ const edge=point=>poly.findIndex((p,i)=>{
+ const v=diff(poly[(i+1)%poly.length],p),w=diff(point,p)
+ const dot=v[0]*w[0]+v[1]*w[1]
+ return Math.abs(cross(v,w))<1e-6&&dot>=-1e-6&&dot<=v[0]**2+v[1]**2+1e-6
+ })
+ const a=edge(from),b=edge(to)
+ if(a<0||b<0)throw Error('Could not locate a survey endpoint on its boundary.')
+ if(a===b)return []
+ function arc(step){
+ let last=from,distance=0
+ const via=[]
+ for(let i=a;i!==b;i=(i+step+poly.length)%poly.length){
+ const p=poly[(i+(step===1?1:0))%poly.length]
+ if(Math.hypot(...diff(p,last))<1e-7||Math.hypot(...diff(p,to))<1e-7)continue
+ distance+=Math.hypot(...diff(p,last));last=p;via.push(p)
+ }
+ return {via,distance:distance+Math.hypot(...diff(to,last))}
+ }
+ const forward=arc(1),back=arc(-1)
+ return (forward.distance<=back.distance?forward:back).via
+}
 export function survey({polygon,spacingM,headingDeg,altitudeM},extension=0){
  if(!polygon.length||!(spacingM>=0.1&&spacingM<=10000&&altitudeM>0&&altitudeM<=10000&&extension>=0&&extension<=1000&&headingDeg>=0&&headingDeg<360))throw Error('Check perimeter, heading, spacing, turnaround and altitude');
  const {local,world}=projection(polygon[0]);
@@ -38,7 +62,8 @@ export function survey({polygon,spacingM,headingDeg,altitudeM},extension=0){
  simple(pts);
  const xs=pts.map(p=>p[0]),start=Math.min(...xs),width=Math.max(...xs)-start,rows=Math.ceil(width/spacingM);
  if(!rows||rows>2500)throw Error('Check survey width and line count');
- const legs=[];let horizontalLegDistanceM=0;
+ const legs=[],connectors=[];let horizontalLegDistanceM=0,previous,extra=0;
+ const geo=([x,y])=>world([x*co+y*si,-x*si+y*co],altitudeM);
  for(let i=0;i<rows;i++){
  const x=start+(i+0.5)*width/rows,ys=[];
  pts.forEach(([u,v],j)=>{
@@ -51,12 +76,17 @@ export function survey({polygon,spacingM,headingDeg,altitudeM},extension=0){
  const sign=i%2?-1:1,a=ys[k]-extension*sign,b=ys[k+1]+extension*sign;
  if(Math.abs(a-b)<0.1)continue;
  if(legs.length>=2500)throw Error('Split this survey into smaller areas');
- legs.push([a,b].map(y=>world([x*co+y*si,-x*si+y*co],altitudeM)));
+ const via=previous&&!extension?boundaryArc(pts,previous,[x,a]).map(geo):[];
+ extra+=via.length;
+ if(extra+2*legs.length>9998)throw Error('Split the survey to reduce boundary waypoints');
+ connectors.push(via);
+ legs.push([[x,a],[x,b]].map(geo));
+ previous=[x,b];
  horizontalLegDistanceM+=Math.abs(b-a);
  }
  }
  if(!legs.length)throw Error('No survey passes');
- return {kind:'survey',legs,horizontalLegDistanceM,vertices:legs.length*2};
+ return {kind:'survey',legs,connectors,extended:extension>0,horizontalLegDistanceM,vertices:legs.length*2+extra};
 }
 export function offsetPolygon(vertices,offset){
  if(!vertices.length||!(offset>0&&offset<=1000))throw Error('Set structure offset between 0 and 1000 m');
@@ -75,7 +105,8 @@ export function offsetPolygon(vertices,offset){
 export function patternCommands(preview,settings){
  const out=[],trigger=settings.triggerM;
  if(!(trigger>=0&&trigger<=10000))throw Error('Check photo trigger distance');
- for(const leg of preview.legs){
+ for(const [index,leg] of preview.legs.entries()){
+ for(const p of preview.connectors?.[index]??[])out.push(waypoint(...p));
  const points=leg.map(([lat,lon,alt])=>waypoint(lat,lon,alt));
  if(preview.kind==='structure'){
  const center=points.slice(1).reduce((s,p)=>[s[0]+p.latDeg/(points.length-1),s[1]+p.lonDeg/(points.length-1)],[0,0]);
@@ -84,9 +115,25 @@ export function patternCommands(preview,settings){
  if(preview.kind==='landing'){
  const [a,b]=points,r=settings.radiusM;
  const {local,world}=projection(leg[0]),[x,y]=local(leg[1]),d=Math.hypot(x,y);
- if(!(r>0&&d>=2*r&&a.altM>0&&settings.glideDeg>0&&settings.glideDeg<90&&Math.atan2(a.altM,d)/rad<=settings.glideDeg))throw Error('Approach must span two radii and stay within the glide angle limit');
+ if(settings.vtol){
+ if(!['px4','ardupilot'].includes(settings.family)||!(d>0&&a.altM>b.altM&&b.altM===0))throw Error('Choose firmware and a positive VTOL approach distance and height');
+ const entry=settings.entryM??0;
+ if(!Number.isFinite(entry)||entry<0||entry+d>10000)throw Error('Check VTOL staging distance. Total approach must fit within 10 km.');
+ if(entry>0){
+ if(entry<1)throw Error('Use at least one metre or zero for staging.');
+ out.push(waypoint(...world([-x*entry/d,-y*entry/d],a.altM)));
+ }
+ if(settings.family==='px4'||settings.landMarker)out.push({...a,command:189});
+ const loiter=settings.loiterM??0;
+ if(!Number.isFinite(loiter)||loiter<0||loiter>=a.altM||settings.family!=='ardupilot'&&loiter!==0)throw Error('Invalid QuadPlane loiter height.');
+ out.push(a,{...b,altM:loiter,command:85});
+ continue;
+ }
+ if(!(r>0&&(settings.family==='ardupilot'||d>=2*r)&&a.altM>0&&settings.glideDeg>0&&settings.glideDeg<90&&Math.atan2(a.altM,d)/rad<=settings.glideDeg))throw Error('Approach must span two radii and stay within the glide angle limit');
  const [lat,lon]=world([y*r/d,-x*r/d],a.altM);
- out.push({...a,command:189},{...a,latDeg:lat,lonDeg:lon,command:31,param2:r,param4:1},a,{...b,command:21});
+ if(!['ardupilot','px4'].includes(settings.family))throw Error('Choose a landing firmware');
+ if(settings.family==='px4'||settings.landMarker!==false)out.push({...a,command:189});
+ out.push(settings.family==='px4'?{...a,latDeg:lat,lonDeg:lon,command:31,param2:r,param4:1}:a,{...b,command:21});
  continue;
  }
  out.push(points[0]);

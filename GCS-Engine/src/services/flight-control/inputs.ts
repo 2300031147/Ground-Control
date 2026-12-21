@@ -1,3 +1,5 @@
+import {randomUUID} from 'node:crypto';
+import {StringDecoder} from 'node:string_decoder';
 import { LinuxStick, stickConfig } from './linux-stick.js';
 import { z } from 'zod';
 import { GcsError, type VehicleKey } from '../../models/index.js';
@@ -64,6 +66,58 @@ export class LiveInputs {
     return s;
   }
   private consoles=new Set<string>();
+  private shells = new Map<VehicleKey,{token:string;release:()=>Promise<void>;exchange:(input:string)=>Promise<string>}>();
+  async terminal(k:VehicleKey,body:unknown){
+    const b=z.strictObject({auth,action:z.enum(['open','exchange','close']),token:z.string().uuid().optional(),input:z.string().max(2048).default(''),confirmed:z.literal(true).optional()}).parse(body);
+    const current=this.shells.get(k);
+    if(b.action!=='open'){
+      if(!current||current.token!==b.token)throw new GcsError('PRECONDITION_FAILED','Console expired');
+      if(b.action==='close'){await current.release();return {output:''}}
+      return {output:await current.exchange(b.input)};
+    }
+    const s=this.check(k,b.auth,'console:open'),link=s.identity.linkId;
+    const guard=()=>{
+      this.security.assertBenchIdle(k);
+      if(this.vehicles.getSession(k)!==s||s.identity.firmwareFamily!=='px4'||s.state.armed!==false||!s.identity.trusted||s.connectionStatus!=='connected'||Date.now()-s.lastHeartbeatAtMs>3000||this.vehicles.listVehicles().filter(v=>v.identity.linkId===link).length!==1)
+        throw new GcsError('PRECONDITION_FAILED','Requires one fresh trusted disarmed PX4 on a dedicated link');
+    };
+    guard();
+    if(!b.confirmed||current||this.consoles.has(link))throw new GcsError('PRECONDITION_FAILED','Confirm bench access and close other consoles');
+    this.consoles.add(link);
+    const token=randomUUID(),decoder=new StringDecoder('utf8');
+    let output='',busy=false,closed=false,lastPoll=Date.now(),lastKey=lastPoll;
+    const off=this.router.onPacket(({linkId,packet:p})=>{
+      if(linkId!==link||p.sysId!==s.identity.systemId||p.compId!==s.identity.componentId||p.msgName!=='SERIAL_CONTROL'||Number(p.fields.device)!==10||!(Number(p.fields.flags)&1))return;
+      output=(output+decoder.write(Buffer.from(p.fields.data as number[]).subarray(0,Math.min(70,Number(p.fields.count))))).slice(-65536);
+    });
+    const send=(chunk:Buffer,flags:number)=>{
+      const data=Buffer.alloc(70);chunk.copy(data);
+      return this.router.sendMessage(link,'SERIAL_CONTROL',{device:10,flags,timeout:0,baudrate:0,count:chunk.length,data:[...data],target_system:s.identity.systemId,target_component:s.identity.componentId});
+    };
+    const release=async()=>{
+      if(closed)return;
+      closed=true;clearInterval(timer);off();this.shells.delete(k);
+      try{await send(Buffer.alloc(0),0)}catch{/* disconnected */}finally{this.consoles.delete(link)}
+    };
+    const timer=setInterval(()=>{
+      try{guard();if(Date.now()-lastPoll>6000||Date.now()-lastKey>120000)void release()}catch{void release()}
+    },500);
+    const exchange=async(input:string)=>{
+      if(busy)throw new GcsError('CONFLICT','Console busy');
+      busy=true;
+      try{
+        lastPoll=Date.now();if(input)lastKey=lastPoll;
+        const data=Buffer.from(input);
+        for(let i=0;i<Math.max(1,data.length);i+=70){
+          guard();if(closed)throw new GcsError('PRECONDITION_FAILED','Console closed');
+          await send(data.subarray(i,i+70),6);
+        }
+        const result=output;output='';return result;
+      }catch(e){await release();throw e}finally{busy=false}
+    };
+    this.shells.set(k,{token,release,exchange});
+    return {token,output:await exchange('\n')};
+  }
   async px4Status(k:VehicleKey,body:unknown){
     const b=z.strictObject({auth,command:z.enum(['ver all','commander status','sensors status','mavlink status','ekf2 status','battery_status status','uptime'])}).parse(body);
     const s=this.check(k,b.auth,'console:diagnostics');
@@ -267,6 +321,7 @@ export class LiveInputs {
     return this.status(k);
   }
   stop() {
+    for(const session of this.shells.values())void session.release();
     if (this.stick) this.stopStick(this.stick.key);
     for (const k of this.clients.keys()) this.stopCaster(k);
     this.last.clear();

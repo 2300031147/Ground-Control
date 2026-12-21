@@ -14,6 +14,9 @@ const groups = {
     'Radio mapping': /^RC_MAP_/,
     'Serial assignment': /^(SER_.*_BAUD|MAV_\d+_(CONFIG|MODE|RATE)|GPS_\d+_CONFIG)/,
     'Multicopter tuning': /^MC_(ROLL|PITCH|YAW)/,
+    'VTOL transition': /^VT_(ARSP|F_TRANS|B_TRANS|TRANS|TYPE|FW|MC|PUSHER)/,
+    'Rover steering': /^(RO_|RA_|RD_|RM_)/,
+    'Fixed wing launch and landing': /^FW_(TKOFF|LND|AIRSPD|T_CLMB|T_SINK)/,
     'Fixed wing tuning': /^FW_(R_|P_|YR_|AIRSPD)/,
   },
   ardupilot: {
@@ -27,6 +30,11 @@ const groups = {
     'Radio mapping': /^RCMAP_/,
     'Serial assignment': /^SERIAL\d+_(BAUD|PROTOCOL|OPTIONS)$/,
     'Copter tuning': /^ATC_RAT_(RLL|PIT|YAW)_(P|I|D|FF)$/,
+    'Plane launch and landing': /^(TKOFF_|LAND_|TECS_LAND|ARSPD_|AIRSPEED_|TRIM_ARSPD)/,
+    'VTOL lift and transition': /^Q_(ENABLE|FRAME|TRANS|ASSIST|TILT|TAILSIT|M_)/,
+    'VTOL landing': /^Q_(LAND|RTL|W_|NAV|APPROACH)/,
+    'Rover navigation': /^(CRUISE_|WP_|TURN_|PIVOT_|MOT_STR|SPEED_TURN)/,
+    'Sub stabilization': /^(SURFACE_|PILOT_SPEED|ACRO_|PSC_|MOT_SPOOL|MOT_PWM)/,
     'Plane tuning': /^(RLL2SRV_|PTCH2SRV_|TECS_|ARSPD_)/,
     'Rover tuning': /^ATC_(STR|SPEED|BRAKE)/,
     'Sub depth and leak': /^(SURFACE_DEPTH|LEAK|FS_LEAK|BARO_EXT|MOT_FV)/,
@@ -75,4 +83,16 @@ export function checkChanges(parameters, changes) {
     if (pwm && val(pwm[1] + '_MIN' + pwm[2]) >= val(pwm[1] + '_MAX' + pwm[2]))
       throw Error('Check PWM min and max.');
   }
+}
+
+export function onboardFrames(entries) {
+  const candidates = new Map();
+  for (const item of entries) {
+    if (item.kind !== 'file') continue;
+    const match = /^(\d{1,8})_([A-Za-z0-9_+-]+)$/.exec(item.name);
+    if (!match || !Number(match[1])) continue;
+    const value = Number(match[1]);
+    candidates.set(value, candidates.has(value) ? null : match[2].replaceAll('_', ' '));
+  }
+  return [...candidates].filter(([, label]) => label).sort(([a],[b]) => a-b);
 }

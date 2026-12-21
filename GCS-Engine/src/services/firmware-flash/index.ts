@@ -118,10 +118,12 @@ export class FirmwareFlashService implements ManagedService {
     expectedBoardId: number;
     confirmErase: boolean;
     inspectOnly?: boolean;
+    verifyInstalled?: boolean;
     eraseTimeoutMs?: number;
     onProgress?: (p: FlashProgress) => void;
     signal?: AbortSignal;
   }): Promise<{ boardId: number; boardRev: number; flashSize: number; crcVerified: boolean }> {
+    if(opts.verifyInstalled && (!opts.inspectOnly || opts.confirmErase)) throw new GcsError('UNAUTHORIZED','CRC inspection must be read-only');
     if ((opts.inspectOnly !== true && opts.confirmErase !== true) || !Number.isSafeInteger(opts.expectedBoardId)) {
       throw new GcsError('UNAUTHORIZED', 'Board ID and explicit erase confirmation required');
     }
@@ -214,6 +216,19 @@ export class FirmwareFlashService implements ManagedService {
         throw new GcsError('VALIDATION_ERROR', `Firmware size ${fw.imageBytes.length} exceeds board flash ${flashSize}`);
       }
 
+      const compareFlash=async()=>{
+      opts.onProgress?.({ phase: 'verify', progressPct: 90, message: 'Verifying flash CRC32' });
+      await writeBytes(new Uint8Array([BL_GET_CRC, BL_EOC]));
+      const crcBytes = await readBytes(4, 3000);
+      await getSync();
+      const deviceCrc = new DataView(crcBytes.buffer,crcBytes.byteOffset,4).getUint32(0, true);
+      const expectedCrc = computeCrc32(fw.imageBytes, flashSize > 0 ? flashSize : fw.flashSize);
+        return {deviceCrc,expectedCrc};
+      };
+      if(opts.verifyInstalled){
+        const {deviceCrc,expectedCrc}=await compareFlash();
+        return {boardId,boardRev,flashSize,crcVerified:deviceCrc===expectedCrc};
+      }
       if (opts.inspectOnly === true) return { boardId, boardRev, flashSize, crcVerified:false };
       opts.onProgress?.({ phase: 'erase', progressPct: 20, message: `Erasing flash (blRev=${blRev})` });
       if (opts.signal?.aborted) throw new GcsError('CANCELLED', 'Cancelled before erase');
@@ -240,12 +255,7 @@ export class FirmwareFlashService implements ManagedService {
         opts.onProgress?.({ phase: 'program', progressPct: pct, message: `Programmed ${offset}/${fw.imageBytes.length} bytes` });
       }
 
-      opts.onProgress?.({ phase: 'verify', progressPct: 90, message: 'Verifying flash CRC32' });
-      await writeBytes(new Uint8Array([BL_GET_CRC, BL_EOC]));
-      const crcBytes = await readBytes(4, 3000);
-      await getSync();
-      const deviceCrc = new DataView(crcBytes.buffer).getUint32(0, true);
-      const expectedCrc = computeCrc32(fw.imageBytes, flashSize > 0 ? flashSize : fw.flashSize);
+      const {deviceCrc,expectedCrc}=await compareFlash();
       if (deviceCrc !== expectedCrc) {
         throw new GcsError('PROTOCOL_ERROR', `Flash CRC mismatch: device=0x${deviceCrc.toString(16)}, expected=0x${expectedCrc.toString(16)}`);
       }

@@ -17,6 +17,7 @@ export interface CommandMicroserviceRequest {
   idempotent?: boolean;
   signal?: AbortSignal;
   onProgress?: (progressPct: number) => void;
+  returnOnProgress?: boolean;
 }
 
 export interface CommandMicroserviceResult {
@@ -41,6 +42,7 @@ interface PendingTx {
   timer: NodeJS.Timeout;
   resetTimer: () => void;
   onProgress?: (pct: number) => void;
+  returnOnProgress?: boolean;
 }
 
 export class CommandMicroservice implements ManagedService {
@@ -99,7 +101,7 @@ export class CommandMicroservice implements ManagedService {
 
     for (const [txId, tx] of this.pending.entries()) {
       if (tx.linkId === linkId && tx.sysId === pkt.sysId && tx.compId === pkt.compId && tx.command === command) {
-        if (resultCode === 5) {
+        if (resultCode === 5 && !tx.returnOnProgress) {
           // MAV_RESULT_IN_PROGRESS
           tx.resetTimer();
           tx.onProgress?.(progress);
@@ -225,6 +227,7 @@ export class CommandMicroservice implements ManagedService {
           tx.timer = startTimer();
         },
         onProgress: req.onProgress,
+        returnOnProgress:req.command===212&&req.returnOnProgress===true,
       };
 
       const onAbort = () => {

@@ -130,3 +130,65 @@ describe('Firmware Adapters, Telemetry Semantics & Log Format Readers', () => {
     expect(uSummary?.infoKeys.sys).toBe('PX4');
   });
 });
+
+it('keeps reported AutoTune progress separate from unrelated ACKs and missing percentages', () => {
+  const state = new VehicleStateContainer(makeVehicleKey('udp-1', 1, 1), 1, 50);
+  const dialect = new DialectRegistry(),
+    enc = new MavlinkEncoder(dialect),
+    parser = new MavlinkStreamParser(dialect);
+  function feed(command: number, result: number, progress: number, t: number) {
+    const frame = enc.encode(
+      'COMMAND_ACK',
+      { command, result, progress },
+      { sysId: 1, compId: 1, version: 2, seq: t },
+    );
+    applyTelemetryPacket({ state } as never, parser.feed('udp-1', frame, t).packets[0]!);
+  }
+  feed(212, 5, 44, 1);
+  feed(241, 5, 30, 2);
+  expect(state.snapshot(2).autoTuneAck?.progress).toBe(44);
+  feed(212, 5, 255, 3);
+  expect(state.snapshot(3).autoTuneAck?.progress).toBeNull();
+  feed(212, 4, 0, 4);
+  expect(state.snapshot(4).autoTuneAck).toEqual({ receivedAtMs: 4, result: 4, progress: null });
+});
+it('tracks ESC failure flags separately from signed speed and respects the reported count', () => {
+  const state = new VehicleStateContainer(makeVehicleKey('udp-1', 1, 1), 1, 50);
+  const dialect = new DialectRegistry(),
+    enc = new MavlinkEncoder(dialect),
+    parser = new MavlinkStreamParser(dialect);
+  const send = (name: string, fields: Record<string, number | number[]>, seq: number) => {
+    const frame = enc.encode(name, fields, { sysId: 1, compId: 1, version: 2, seq });
+    applyTelemetryPacket({ state } as never, parser.feed('udp-1', frame, seq).packets[0]!);
+  };
+  send(
+    'ESC_INFO',
+    {
+      index: 0,
+      count: 2,
+      failure_flags: [4, 0, 0, 0],
+      temperature: [3120, 32767, 0, 0],
+      error_count: [1, 0, 0, 0],
+    },
+    1,
+  );
+  send('ESC_STATUS', { index: 0, rpm: [-56, 320, 550, 0], current: [1, 2, 3, 0], voltage: [16, 16, 16, 0] }, 2);
+  const s = state.snapshot(2);
+  expect(s.escInfo?.[0]?.value).toMatchObject({ failureFlags: 4, temperatureC: 31.2, errors: 1 });
+  expect(s.escInfo?.[1]?.value?.temperatureC).toBeNull();
+  expect(s.escTelemetry[0]?.value?.rpm).toBe(-56);
+  expect(s.escTelemetry[2]).toBeUndefined();
+});
+it('includes valid battery extension cells in pack voltage and excludes unused sentinels', () => {
+  const state = new VehicleStateContainer(makeVehicleKey('udp-1', 1, 1), 1, 50);
+  const dialect = new DialectRegistry(),
+    enc = new MavlinkEncoder(dialect),
+    parser = new MavlinkStreamParser(dialect);
+  const frame = enc.encode(
+    'BATTERY_STATUS',
+    { id: 0, voltages: Array(10).fill(4000), voltages_ext: [4000, 4000, 65535, 0] },
+    { sysId: 1, compId: 1, version: 2 },
+  );
+  applyTelemetryPacket({ state } as never, parser.feed('udp-1', frame, 5).packets[0]!);
+  expect(state.snapshot(6).batteries[0]?.value?.voltageV).toBe(48);
+});
