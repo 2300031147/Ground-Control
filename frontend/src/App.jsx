@@ -2,6 +2,7 @@ import { transferLogs } from './api/logTransfer.js';
 import { Landscape } from './components/Landscape.jsx';
 import Planner, { emptyPlan } from './components/Planner.jsx';
 import Analyze from './components/Analyze.jsx';
+import ReplayPage from './components/ReplayPage.jsx';
 import Station from './components/Station.jsx';
 import FlightPanel from './components/FlightPanel.jsx';
 import { station } from './components/Tools.jsx';
@@ -382,6 +383,8 @@ export default function App() {
             }
           }}
         />
+      ) : activeTab === 'replay' ? (
+        <ReplayPage records={recordings} />
       ) : activeTab === 'mission' ? (
         <div className="main-workspace">
           <div className="left-control-column">

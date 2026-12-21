@@ -7,6 +7,7 @@ import {
   Save,
   HelpCircle,
   SlidersHorizontal,
+  PlayCircle,
   Wifi,
   WifiOff,
   Bell,
@@ -17,12 +18,13 @@ import {
 import { getInitials } from './LoginModal.jsx';
 
 const NAV_ITEMS = [
-  { id: 'home', label: 'Fleet Overview', icon: Home },
-  { id: 'mission', label: 'Mission Control', icon: Briefcase },
+  { id: 'mission', label: 'Mission Control', icon: Home },
+  { id: 'home', label: 'Fleet Overview', icon: Briefcase },
   { id: 'routes', label: 'Flight Routes & Waypoints', icon: GitFork },
   { id: 'recordings', label: 'Recordings & Logs', icon: Save },
   { id: 'help', label: 'Diagnostics & Guide', icon: HelpCircle },
   { id: 'calibration', label: 'Calibration & Setup', icon: SlidersHorizontal },
+  { id: 'replay', label: 'Replay flight data', icon: PlayCircle },
   { id: 'station', label: 'Application Settings', icon: Settings },
 ];
 

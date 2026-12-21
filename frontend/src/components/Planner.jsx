@@ -1,6 +1,6 @@
-import {checkFinal,transition,fixedWingFinal} from '../planning/vtol.js';
-import {checkBuildings} from '../planning/obstacles.js';
-import {packProject,unpackProject} from '../planning/project.js';
+import { checkFinal, transition, fixedWingFinal } from '../planning/vtol.js';
+import { checkBuildings } from '../planning/obstacles.js';
+import { packProject, unpackProject } from '../planning/project.js';
 import {
   survey,
   offsetPolygon,
@@ -12,9 +12,29 @@ import { PatternTools } from './PatternTools.jsx';
 import { Terrain } from './Terrain.jsx';
 import { terrainProfile } from '../planning/terrain.js';
 import React, { useState } from 'react';
+import {
+  FolderOpen,
+  PlusCircle,
+  Grid,
+  Crosshair,
+  ZoomIn,
+  ZoomOut,
+  Mountain,
+  Trash2,
+  ArrowUp,
+  ArrowDown,
+  Upload,
+  CheckCircle2,
+  X,
+  ChevronDown,
+  ChevronRight,
+  Home,
+  ArrowLeftRight,
+} from 'lucide-react';
 import MapCanvas from './MapCanvas.jsx';
 import { Fields, Section, download, endpoint, useRead, vehicle, station, useTask, fmt } from './Tools.jsx';
 import { gcsApi } from '../api/gcsClient.js';
+import './planner.css';
 
 const commands = {
   16: 'Waypoint',
@@ -35,15 +55,44 @@ const commands = {
   5004: 'Exclusion circle',
   5100: 'Rally',
 };
+
+const FRAME_LABELS = {
+  0: 'AMSL',
+  2: 'Cmd',
+  3: 'Rel',
+  5: 'AMSL',
+  6: 'Terr',
+};
+
 const types = ['mission', 'fence', 'rally'];
 const empty = () => Object.fromEntries(types.map((type) => [type, { type, items: [] }]));
 const radians = (d) => (d * Math.PI) / 180;
+
 function distance(a, b) {
   const s =
     Math.sin(radians(a.latDeg - b.latDeg) / 2) ** 2 +
     Math.cos(radians(a.latDeg)) * Math.cos(radians(b.latDeg)) * Math.sin(radians(a.lonDeg - b.lonDeg) / 2) ** 2;
   return 12742000 * Math.asin(Math.sqrt(Math.min(1, s)));
 }
+
+function bearingBetween(a, b) {
+  const lat1 = radians(a.latDeg);
+  const lat2 = radians(b.latDeg);
+  const dLon = radians(b.lonDeg - a.lonDeg);
+  const y = Math.sin(dLon) * Math.cos(lat2);
+  const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+function formatTime(sec) {
+  if (sec == null || !Number.isFinite(sec)) return '00:00:00';
+  const total = Math.max(0, Math.round(sec));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
 export default function Planner({
   controllerHome,
   site,
@@ -57,10 +106,16 @@ export default function Planner({
   setTerrain,
 }) {
   const { run, busy, feedback } = useTask();
-  const [type, switchType] = useState('mission'),
-    [index, pick] = useState(0);
-  const [zoom, scale] = useState(16),
-    [pan, move] = useState({ x: 0, y: 0 });
+  const [type, switchType] = useState('mission');
+  const [index, pick] = useState(0);
+  const [homeExpanded, setHomeExpanded] = useState(false);
+  const [activeTool, setActiveTool] = useState(null); // null | 'file' | 'pattern' | 'terrain'
+  const [addMode, setAddMode] = useState(true);
+  const [frontPanel, setFrontPanel] = useState('tool'); // 'tool' | 'waypoint'
+  const [showAdvancedCmd, setShowAdvancedCmd] = useState(false);
+
+  const [zoom, scale] = useState(16);
+  const [pan, move] = useState({ x: 0, y: 0 });
   const [home] = useState(() => location || { latDeg: site.lat, lonDeg: site.lon });
   const [center, focus] = useState(() => draft.mission.items[0] || home);
   const [options, configure] = useState({
@@ -72,8 +127,8 @@ export default function Planner({
     widthM: 60,
     bottomM: 5,
   });
-  const [shape, choose] = useState('survey'),
-    [preview, show] = useState(null);
+  const [shape, choose] = useState('survey');
+  const [preview, show] = useState(null);
   const [camera, setCamera] = useState({
     sensorWidthMm: NaN,
     sensorHeightMm: NaN,
@@ -82,11 +137,15 @@ export default function Planner({
     sideOverlapPct: 70,
     frontOverlapPct: 75,
   });
-  const [editing,editSource]=useState(null);
-  const items = editing ?? draft[type].items,
-    point = items[index],
-    id = controller?.identity.vehicleKey;
-  const {data:landingConfig}=useRead((shape==='landing'||draft.mission.items.at(-1)?.command===85)&&id?endpoint(id,'landing/config'):null,3000);
+  const [editing, editSource] = useState(null);
+  const items = editing ?? draft[type].items;
+  const point = items[index];
+  const id = controller?.identity.vehicleKey;
+
+  const { data: landingConfig } = useRead(
+    (shape === 'landing' || draft.mission.items.at(-1)?.command === 85) && id ? endpoint(id, 'landing/config') : null,
+    3000,
+  );
   const [markerOverride, setMarker] = useState(null);
   const landMarker = markerOverride ?? [1, 2].includes(landingConfig?.rtlAutoland);
   React.useEffect(() => {
@@ -99,6 +158,7 @@ export default function Planner({
   const [offlineFamily, setFamily] = useState('px4');
   const family = controller?.identity.firmwareFamily ?? offlineFamily;
   const landing = type === 'mission' && items.some((p) => [189, 21, 85].includes(p.command));
+
   const [advanced, adjust] = useState({
     turnaroundM: 0,
     triggerM: 0,
@@ -110,43 +170,79 @@ export default function Planner({
     bankDeg: 30,
     entryM: 0,
   });
-  const flags=family==='ardupilot'?landingConfig?.limits?.Q_OPTIONS??0:0;
-  const orbitRadiusM=flags&16?Math.abs(landingConfig.limits.Q_FW_LND_APR_RAD||landingConfig.limits.WP_LOITER_RAD):0;
-  const [loiterM,setLoiter]=useState(40);
+  const flags = family === 'ardupilot' ? (landingConfig?.limits?.Q_OPTIONS ?? 0) : 0;
+  const orbitRadiusM = flags & 16 ? Math.abs(landingConfig.limits.Q_FW_LND_APR_RAD || landingConfig.limits.WP_LOITER_RAD) : 0;
+  const [loiterM, setLoiter] = useState(40);
   const [placing, place] = useState(false);
+
   const performance = estimate(items, options.speedMps, advanced);
   const profile = React.useMemo(() => {
     try {
-      const result=terrainProfile(draft.mission.items, terrain.tiles, {...terrain.config,orbitRadiusM}, options.speedMps);
-      if(!terrain.buildings)return result;
-      const hits=checkBuildings(result.samples,terrain.buildings,terrain.config.clearanceM,draft.mission.items.at(-1)?.command===85,terrain.config.obstacleBufferM);
-      hits.sort((a,b)=>a.distance-b.distance);
-      return {...result,hits,pass:result.pass&&!hits.length,error:hits.length?'Obstacle clearance conflict near '+Math.round(hits[0].distance)+' m along route. '+(hits[0].height===null?'Height unknown.':'Estimated roof clearance '+fmt(hits[0].clearance)+' m.'):null};
+      const result = terrainProfile(draft.mission.items, terrain.tiles, { ...terrain.config, orbitRadiusM }, options.speedMps);
+      if (!terrain.buildings) return result;
+      const hits = checkBuildings(
+        result.samples,
+        terrain.buildings,
+        terrain.config.clearanceM,
+        draft.mission.items.at(-1)?.command === 85,
+        terrain.config.obstacleBufferM,
+      );
+      hits.sort((a, b) => a.distance - b.distance);
+      return {
+        ...result,
+        hits,
+        pass: result.pass && !hits.length,
+        error: hits.length
+          ? 'Obstacle clearance conflict near ' +
+            Math.round(hits[0].distance) +
+            ' m along route. ' +
+            (hits[0].height === null ? 'Height unknown.' : 'Estimated roof clearance ' + fmt(hits[0].clearance) + ' m.')
+          : null,
+      };
     } catch (e) {
       return { error: e.message };
     }
-  }, [draft.mission.items, terrain, options.speedMps,orbitRadiusM]);
-  const blocked = type === 'mission' && (terrain.enabled||terrain.buildings) && !profile.pass;
+  }, [draft.mission.items, terrain, options.speedMps, orbitRadiusM]);
+
+  const blocked = type === 'mission' && (terrain.enabled || terrain.buildings) && !profile.pass;
   const [undo, saveUndo] = useState(null);
+
   const replaceRoute = (next, source) => {
-    if(source)editSource(null);
-    saveUndo({items:draft[type].items,pattern:draft.pattern ?? null,type});
+    if (source) editSource(null);
+    saveUndo({ items: draft[type].items, pattern: draft.pattern ?? null, type });
     pick(0);
-    update(next,source);
+    update(next, source);
     setTerrain((old) => ({ ...old, enabled: true }));
   };
+
   const length = items.reduce((d, p, i) => (i ? d + distance(items[i - 1], p) : 0), 0);
   const seconds = options.speedMps > 0 ? length / options.speedMps : null;
-  const update = (next,source) => {
-    if(editing&&!source){show(null);editSource(next.map((p,seq)=>({...p,seq})));return;}
+
+  const homeCoords = terrain.origin ?? draft.settings?.plannedHomePosition ?? [home.latDeg, home.lonDeg, home.altMslM ?? 0];
+  const homePoint = { latDeg: homeCoords[0], lonDeg: homeCoords[1], altM: 0 };
+
+  const prevPoint = point ? (index > 0 ? items[index - 1] : homePoint) : null;
+  const segDist = point && prevPoint ? distance(prevPoint, point) : 0;
+  const altDiff = point && prevPoint ? (point.altM ?? 0) - (prevPoint.altM ?? 0) : 0;
+  const azimuth = point && prevPoint && segDist > 0.1 ? bearingBetween(prevPoint, point) : 0;
+  const gradient = segDist > 0.1 ? (altDiff / segDist) * 100 : 0;
+  const maxTelemDist = items.reduce((m, p) => Math.max(m, distance(homePoint, p)), 0);
+
+  const update = (next, source) => {
+    if (editing && !source) {
+      show(null);
+      editSource(next.map((p, seq) => ({ ...p, seq })));
+      return;
+    }
     show(null);
     const polygon = type === 'fence' && next.every((p) => p.command === 5001 || p.command === 5002);
     setDraft({
       ...draft,
-      pattern:source !== undefined ? source : (type==='mission'&&!next.length ? null : draft.pattern),
+      pattern: source !== undefined ? source : type === 'mission' && !next.length ? null : draft.pattern,
       [type]: { type, items: next.map((p, i) => ({ ...p, seq: i, ...(polygon ? { param1: next.length } : {}) })) },
     });
   };
+
   const edit = (i, values) => {
     if (placing && values) {
       place(false);
@@ -158,7 +254,8 @@ export default function Planner({
       return;
     }
     if (i < 0) {
-      if (!values || Math.abs(values.latDeg) > 85) return;
+      if (!addMode || !values || Math.abs(values.latDeg) > 85) return;
+      setHomeExpanded(false);
       pick(items.length);
       update([
         ...items,
@@ -176,17 +273,26 @@ export default function Planner({
         },
       ]);
     } else {
+      setHomeExpanded(false);
       pick(i);
       if (values) update(items.map((p, j) => (i === j ? { ...p, ...values } : p)));
     }
   };
-  const homeCoords = terrain.origin ??
-    draft.settings?.plannedHomePosition ?? [home.latDeg, home.lonDeg, home.altMslM ?? 0];
+
+  const moveItem = (i, delta) => {
+    const target = i + delta;
+    if (target < 0 || target >= items.length) return;
+    const next = [...items];
+    const [removed] = next.splice(i, 1);
+    next.splice(target, 0, removed);
+    update(next);
+    pick(target);
+  };
+
   const bundle = () => ({
     ...draft,
     settings: {
       version: 2,
-
       firmwareType: controller?.identity.autopilotCode ?? 3,
       vehicleType: controller?.identity.mavType ?? 2,
       ...draft.settings,
@@ -197,14 +303,28 @@ export default function Planner({
       ],
     },
   });
+
   const openPattern = () => {
-    const p=draft.pattern;
-    choose(p.shape);configure(p.options);adjust(p.advanced);setCamera(p.camera);
-    setLoiter(draft.mission.items.at(-1)?.altM||40);setFamily(p.family);setVertical(p.vtol);setMarker(p.landMarker);
-    editSource(p.points);pick(0);show(null);focus(p.points[0]);move({x:0,y:0});place(false);
+    const p = draft.pattern;
+    choose(p.shape);
+    configure(p.options);
+    adjust(p.advanced);
+    setCamera(p.camera);
+    setLoiter(draft.mission.items.at(-1)?.altM || 40);
+    setFamily(p.family);
+    setVertical(p.vtol);
+    setMarker(p.landMarker);
+    editSource(p.points);
+    pick(0);
+    show(null);
+    focus(p.points[0]);
+    move({ x: 0, y: 0 });
+    place(false);
+    setActiveTool('pattern');
   };
+
   const validate = async () => {
-    if(editing)throw Error('Finish or cancel pattern editing before transfer.');
+    if (editing) throw Error('Finish or cancel pattern editing before transfer.');
     if (!items.length) throw Error('Add points first');
     if (
       items.some(
@@ -219,25 +339,46 @@ export default function Planner({
       throw Error('Check coordinates and altitudes');
     if (blocked) throw Error(profile.error || 'Draft fails the sampled clearance or vertical-rate limits.');
     await station('plans/export', { format: 'plan', data: bundle() });
-    if(landing){
-      if(!id)throw Error('Connect an aircraft and sync parameters to validate landing limits.');
-      const report=(await vehicle(id,'landing/preview',draft.mission)).report;
-      if(items.at(-1)?.command===21&&controller?.identity.mavType===1){
-        const cfg=await vehicle(id,'landing/config');
-        const final=fixedWingFinal(items,family,cfg.limits,advanced);
-        return report+' Wind-adjusted sink '+fmt(final.sink,2)+' m/s · crosswind '+fmt(final.cross)+' m/s · estimated flare height '+fmt(final.flare)+' m.';
+    if (landing) {
+      if (!id) throw Error('Connect an aircraft and sync parameters to validate landing limits.');
+      const report = (await vehicle(id, 'landing/preview', draft.mission)).report;
+      if (items.at(-1)?.command === 21 && controller?.identity.mavType === 1) {
+        const cfg = await vehicle(id, 'landing/config');
+        const final = fixedWingFinal(items, family, cfg.limits, advanced);
+        return (
+          report +
+          ' Wind-adjusted sink ' +
+          fmt(final.sink, 2) +
+          ' m/s · crosswind ' +
+          fmt(final.cross) +
+          ' m/s · estimated flare height ' +
+          fmt(final.flare) +
+          ' m.'
+        );
       }
-      if(items.at(-1)?.command!==85)return report;
-      const cfg=await vehicle(id,'landing/config');
-      const orbit=family==='ardupilot'&&(cfg.limits.Q_OPTIONS&16);
-      if(family==='ardupilot'&&((flags ^ (cfg.limits.Q_OPTIONS??0)) & (16|65536) ||
-          (orbit && orbitRadiusM!==Math.abs(cfg.limits.Q_FW_LND_APR_RAD||cfg.limits.WP_LOITER_RAD))))throw Error('Landing configuration changed. Retry the terrain check.');
-      if((orbit||terrain.config.padHeightM!==0)&&(!terrain.enabled||!profile.pass||!Number.isFinite(controllerHome?.altM)||Math.abs(controllerHome.altM-terrain.config.homeM)>.5))throw Error('Confirm home elevation, load terrain and check the approach and landing pad before transfer.');
-      const result=checkFinal(items,family,cfg.limits,advanced);
-      return report+' Wind-adjusted distance margin '+fmt(result.margin)+' m.';
+      if (items.at(-1)?.command !== 85) return report;
+      const cfg = await vehicle(id, 'landing/config');
+      const orbit = family === 'ardupilot' && cfg.limits.Q_OPTIONS & 16;
+      if (
+        family === 'ardupilot' &&
+        (((flags ^ (cfg.limits.Q_OPTIONS ?? 0)) & (16 | 65536)) ||
+          (orbit && orbitRadiusM !== Math.abs(cfg.limits.Q_FW_LND_APR_RAD || cfg.limits.WP_LOITER_RAD)))
+      )
+        throw Error('Landing configuration changed. Retry the terrain check.');
+      if (
+        (orbit || terrain.config.padHeightM !== 0) &&
+        (!terrain.enabled ||
+          !profile.pass ||
+          !Number.isFinite(controllerHome?.altM) ||
+          Math.abs(controllerHome.altM - terrain.config.homeM) > 0.5)
+      )
+        throw Error('Confirm home elevation, load terrain and check the approach and landing pad before transfer.');
+      const result = checkFinal(items, family, cfg.limits, advanced);
+      return report + ' Wind-adjusted distance margin ' + fmt(result.margin) + ' m.';
     }
     return 'File structure and coordinates valid. Terrain, airspace, home and vehicle limits require separate review.';
   };
+
   const receive = (data) => {
     const next = data.mission ? data : { ...draft, [data.type]: data };
     const t = data.type ?? 'mission';
@@ -266,17 +407,18 @@ export default function Planner({
         config: { ...old.config, homeM: data.settings?.plannedHomePosition?.[2] ?? NaN },
       }));
     }
-    setDraft(t==='mission'?{...next,pattern:data.pattern??null}:next);
+    setDraft(t === 'mission' ? { ...next, pattern: data.pattern ?? null } : next);
     switchType(t);
     show(null);
     pick(0);
     if (next[t].items.length) focus(next[t].items[0]);
     move({ x: 0, y: 0 });
   };
+
   const pattern = () =>
     run(async () => {
-      const points = items.map((p) => [p.latDeg, p.lonDeg]),
-        { spacingM, headingDeg, altitudeM, widthM } = options;
+      const points = items.map((p) => [p.latDeg, p.lonDeg]);
+      const { spacingM, headingDeg, altitudeM, widthM } = options;
       const spec = {
         survey: { polygon: points, spacingM, headingDeg, altitudeM },
         corridor: { centerline: points, widthM, spacingM, altitudeM },
@@ -290,26 +432,32 @@ export default function Planner({
           : await station('plans/pattern', { kind: shape, ...spec[shape] }),
       );
     });
+
   const upload = () =>
     run(async () => {
-      const report=await validate();
-      if(type==='mission'&&terrain.buildings&&(!Number.isFinite(controllerHome?.altM)||Math.abs(controllerHome.altM-terrain.config.homeM)>0.01))throw Error('Match planned home to the current controller elevation and recheck buildings.');
+      const report = await validate();
+      if (
+        type === 'mission' &&
+        terrain.buildings &&
+        (!Number.isFinite(controllerHome?.altM) || Math.abs(controllerHome.altM - terrain.config.homeM) > 0.01)
+      )
+        throw Error('Match planned home to the current controller elevation and recheck buildings.');
       if (
         type === 'mission' &&
         terrain.enabled &&
         controllerHome &&
         (!Number.isFinite(controllerHome.altM) ||
-          (profile.landing?Math.abs(controllerHome.altM-terrain.config.homeM)>0.5:profile.min + controllerHome.altM - terrain.config.homeM < terrain.config.clearanceM - 1e-6))
+          (profile.landing
+            ? Math.abs(controllerHome.altM - terrain.config.homeM) > 0.5
+            : profile.min + controllerHome.altM - terrain.config.homeM < terrain.config.clearanceM - 1e-6))
       )
-        throw Error(
-          'Controller home elevation does not support the requested clearance. Reconcile the elevations and recheck.',
-        );
-
-      if (items.some((p) => !commands[p.command] || (![0, 3, 5, 6].includes(p.frame) && !(p.command===189&&p.frame===2))))
+        throw Error('Controller home elevation does not support the requested clearance. Reconcile the elevations and recheck.');
+      if (items.some((p) => !commands[p.command] || (![0, 3, 5, 6].includes(p.frame) && !(p.command === 189 && p.frame === 2))))
         throw Error('Unsupported command or terrain frame. Review in a compatible planner.');
       if (
         !confirm(
-          (landing?report+'\n':'')+'Replace ' +
+          (landing ? report + '\n' : '') +
+            'Replace ' +
             type +
             ' on ' +
             id +
@@ -317,7 +465,7 @@ export default function Planner({
             items.length +
             ' items? Verify coordinates, frames, home and limits. This does not start flight.' +
             (type === 'mission'
-              ? terrain.enabled||terrain.buildings
+              ? terrain.enabled || terrain.buildings
                 ? ' Planned home ' +
                   terrain.config.homeM +
                   ' m AMSL. Minimum sampled clearance ' +
@@ -339,14 +487,16 @@ export default function Planner({
       await gcsApi.uploadMission(id, draft[type]);
       return 'Controller acknowledged transfer. Download to inspect.';
     });
+
   const fileChange = (e) => {
     const file = e.target.files[0];
     e.target.value = '';
     if (file)
       run(async () => {
-        if(file.name.toLowerCase().endsWith('.aero')){
-          if(file.size>12*1024*1024)throw Error('Project exceeds 12 MB');
-          receive(await unpackProject(await file.text(),station));return;
+        if (file.name.toLowerCase().endsWith('.aero')) {
+          if (file.size > 12 * 1024 * 1024) throw Error('Project exceeds 12 MB');
+          receive(await unpackProject(await file.text(), station));
+          return;
         }
         const format = file.name.toLowerCase().endsWith('.plan')
           ? 'plan'
@@ -357,429 +507,1039 @@ export default function Planner({
         receive(data);
       });
   };
-  const altitudes = items.map((p) => p.altM),
-    low = Math.min(...altitudes),
-    high = Math.max(...altitudes);
+
+  const canUpload =
+    !busy &&
+    !blocked &&
+    !preview &&
+    !!controller?.identity.trusted &&
+    controller?.armed === false &&
+    items.length > 0;
+
+  const altitudes = items.length ? [0, ...items.map((p) => p.altM ?? 0)] : [0];
+  const low = Math.min(...altitudes);
+  const high = Math.max(...altitudes);
+
+  const toggleTool = (name) => {
+    setActiveTool((cur) => {
+      if (cur === name) return null;
+      setFrontPanel('tool');
+      return name;
+    });
+  };
+
+  const hasOverlap = addMode && Boolean(activeTool);
+  const toolInFront = Boolean(activeTool) && (!addMode || frontPanel === 'tool');
+  const waypointInFront = addMode && (!activeTool || frontPanel === 'waypoint');
+  const toolLabel =
+    activeTool === 'file' ? 'File' : activeTool === 'pattern' ? 'Pattern' : activeTool === 'terrain' ? 'Terrain' : '';
+
   return (
-    <div className="main-workspace tools">
-      <aside className="cal-workspace" style={{ flex: '0 0 min(410px,48vw)', padding: 15 }}>
-        <h2>Mission planner</h2>
-        <div className="tool-row">
-          {types.map((t) => (
-            <button
-              key={t}
-              disabled={!!editing}
-              aria-pressed={type === t}
-              onClick={() => {
-                place(false);
-                switchType(t);
-                pick(0);
-                show(null);
-              }}
-            >
-              {t} · {draft[t].items.length}
-            </button>
-          ))}
+    <div className="qgc-plan-viewport tools">
+      {/* Full-bleed Satellite Map */}
+      <MapCanvas
+        centerLat={center.latDeg}
+        centerLon={center.lonDeg}
+        zoom={zoom}
+        onZoomChange={scale}
+        mapStyle={preferences.maps?.style ?? 'satellite'}
+        pack={pack}
+        panOffset={pan}
+        onPanChange={move}
+        plannedHome={terrain.origin ?? draft.settings?.plannedHomePosition}
+        points={items}
+        selected={index}
+        edit={edit}
+        legs={preview?.legs.map((leg, i) => [...(preview.connectors?.[i] ?? []), ...leg])}
+        closed={type === 'fence' && point?.command < 5003}
+      />
+
+      {/* Top Floating QGC-Style Plan Toolbar */}
+      <div className="glass-panel qgc-plan-toolbar tabular" aria-label="Mission Plan Toolbar">
+        <div className="qgc-toolbar-groups">
+          <div className="qgc-toolbar-group">
+            <span className="qgc-toolbar-group-title">
+              {point ? `Selected Waypoint (${index + 1})` : 'Selected Waypoint'}
+            </span>
+            <div className="qgc-toolbar-metrics">
+              <span>
+                Alt diff<strong>{altDiff >= 0 ? '+' : ''}{fmt(altDiff, 1)} m</strong>
+              </span>
+              <span>
+                Azimuth<strong>{Math.round(azimuth)}°</strong>
+              </span>
+              <span>
+                Distance<strong>{fmt(segDist, 1)} m</strong>
+              </span>
+              <span>
+                Gradient<strong>{fmt(gradient, 0)}%</strong>
+              </span>
+            </div>
+          </div>
+
+          <div className="qgc-toolbar-divider" />
+
+          <div className="qgc-toolbar-group">
+            <span className="qgc-toolbar-group-title">Total Mission</span>
+            <div className="qgc-toolbar-metrics">
+              <span>
+                Distance<strong>{fmt(length, 0)} m</strong>
+              </span>
+              <span>
+                Time<strong>{formatTime(seconds)}</strong>
+              </span>
+              <span>
+                Max telem<strong>{fmt(maxTelemDist, 0)} m</strong>
+              </span>
+              {options.averageCurrentA > 0 && seconds ? (
+                <span>
+                  Est. draw<strong>{fmt((seconds * options.averageCurrentA) / 3.6, 0)} mAh</strong>
+                </span>
+              ) : null}
+            </div>
+          </div>
         </div>
-        <p>
-          Click to add a point. Drag a marker to move it. Coordinates are degrees. New mission altitudes are
-          relative to home. The initial map center is a planning reference.
-        </p>
-        {type === 'mission' && (
-          <details>
-            <summary>Home, transit and performance</summary>
-            <button aria-pressed={placing} onClick={() => place(!placing)}>
-              {placing ? 'Cancel home placement' : 'Place planned home on map'}
+
+        <div className="qgc-toolbar-actions">
+          <button
+            type="button"
+            className="btn-ghost"
+            style={{ padding: '5px 10px', fontSize: 11 }}
+            onClick={() => run(validate)}
+            disabled={busy || !items.length}
+          >
+            <CheckCircle2 size={13} /> Validate
+          </button>
+          <button
+            type="button"
+            className="btn-primary"
+            style={{ padding: '5px 12px', fontSize: 11, opacity: canUpload ? 1 : 0.5 }}
+            disabled={!canUpload}
+            onClick={upload}
+          >
+            <Upload size={13} /> {blocked ? 'Blocked' : items.length ? `Upload (${items.length})` : 'Upload'}
+          </button>
+        </div>
+      </div>
+
+      {/* Left Floating Vertical Plan Tools Strip */}
+      <div className="glass-panel qgc-plan-tools" aria-label="Plan Tools">
+        <button
+          type="button"
+          className={`qgc-plan-tool-btn ${activeTool === 'file' ? 'active' : ''}`}
+          onClick={() => toggleTool('file')}
+          title="Import, Save, Download & Upload Plan"
+        >
+          <FolderOpen size={17} />
+          <span>File</span>
+        </button>
+
+        <button
+          type="button"
+          className={`qgc-plan-tool-btn ${addMode ? 'active' : ''}`}
+          onClick={() =>
+            setAddMode((v) => {
+              const next = !v;
+              if (next && activeTool) setFrontPanel('waypoint');
+              if (!next && activeTool) setFrontPanel('tool');
+              return next;
+            })
+          }
+          title={addMode ? 'Waypoint Menu ON (Click to hide & disable map add)' : 'Waypoint Menu OFF (Click to show & add waypoints)'}
+        >
+          <PlusCircle size={17} />
+          <span>Waypoint</span>
+        </button>
+
+        <button
+          type="button"
+          className={`qgc-plan-tool-btn ${activeTool === 'pattern' ? 'active' : ''}`}
+          onClick={() => toggleTool('pattern')}
+          title="Survey, Corridor, Structure & Landing Patterns"
+        >
+          <Grid size={17} />
+          <span>Pattern</span>
+        </button>
+
+        <button
+          type="button"
+          className={`qgc-plan-tool-btn ${activeTool === 'terrain' ? 'active' : ''}`}
+          onClick={() => toggleTool('terrain')}
+          title="Elevation & Terrain Following"
+        >
+          <Mountain size={17} />
+          <span>Terrain</span>
+        </button>
+
+        <div className="qgc-plan-tool-sep" />
+
+        <button
+          type="button"
+          className="qgc-plan-tool-btn"
+          onClick={() => {
+            focus(location || point || homePoint);
+            move({ x: 0, y: 0 });
+          }}
+          title="Center Map on Vehicle / Selected Waypoint / Home"
+        >
+          <Crosshair size={17} />
+          <span>Center</span>
+        </button>
+
+        <button
+          type="button"
+          className="qgc-plan-tool-btn"
+          onClick={() => scale(Math.min(19, zoom + 1))}
+          title="Zoom In"
+        >
+          <ZoomIn size={17} />
+          <span>In</span>
+        </button>
+
+        <button
+          type="button"
+          className="qgc-plan-tool-btn"
+          onClick={() => scale(Math.max(2, zoom - 1))}
+          title="Zoom Out"
+        >
+          <ZoomOut size={17} />
+          <span>Out</span>
+        </button>
+      </div>
+
+      {/* Small floating switch button on the left side of overlapped right-side menus */}
+      {hasOverlap && (
+        <button
+          type="button"
+          className="glass-panel qgc-panel-switch-btn"
+          onClick={() => setFrontPanel((p) => (p === 'tool' ? 'waypoint' : 'tool'))}
+          title={`Switch to ${frontPanel === 'tool' ? 'Waypoints' : toolLabel}`}
+          aria-label={`Switch between Waypoints and ${toolLabel}`}
+        >
+          <ArrowLeftRight size={13} />
+          <span>{frontPanel === 'tool' ? 'Waypoints' : toolLabel}</span>
+        </button>
+      )}
+
+      {/* Tool Popover: File / Transfer / Split & Merge */}
+      {activeTool === 'file' && (
+        <div className={`glass-panel qgc-popover ${toolInFront ? 'is-front' : 'is-behind'}`}>
+          <div className="qgc-popover-header">
+            <h3>Plan File &amp; Transfer</h3>
+            <button type="button" className="nav-icon-pill" onClick={() => setActiveTool(null)}>
+              <X size={14} />
             </button>
-            <p>{homeCoords.slice(0, 2).join(', ')} · Set altitude again after moving home.</p>
-            <button
-              onClick={() =>
-                run(() => {
-                  const [a, b] = transitProfile(
-                    items,
-                    homeCoords,
-                    terrain.tiles,
-                    terrain.config,
-                    options.speedMps,
-                  );
-                  if(terrain.buildings&&[a,b].some(path=>checkBuildings(path.samples,terrain.buildings,terrain.config.clearanceM,false,terrain.config.obstacleBufferM).length))throw Error('Obstacle clearance conflict on outbound or return transit.');
-                  return (
-                    'Outbound / return at transit height. Minimum sampled clearance ' +
-                    fmt(a.min) +
-                    ' / ' +
-                    fmt(b.min) +
-                    ' m. Vertical-rate violations ' +
-                    a.excess +
-                    ' / ' +
-                    b.excess
-                  );
-                })
-              }
-            >
-              Check outbound and return legs
-            </button>
-            <Fields
-              values={advanced}
-              change={(v) => {
-                adjust(v);
-                show(null);
-              }}
-            />
-            <p>
-              Fixed-wing estimate using planned speed as airspeed.{' '}
-              {performance?.blocked
-                ? 'Wind exceeds track capability'
-                : performance
-                  ? 'Straight legs ' +
-                    fmt(performance.seconds / 60) +
-                    ' min · banked turn radius ' +
-                    fmt(performance.radius) +
-                    ' m' +
-                    (performance.minLeg < 2 * performance.radius ? ' · Short leg below turn diameter' : '')
-                  : ''}
-            </p>
-          </details>
-        )}
-        {type==='mission'&&draft.pattern&&<Section title={'Editable '+draft.pattern.shape}>
-         {editing?<><p>Editing source points. Preview the pattern below, then regenerate to replace the route. Transfer is paused.</p>
-           <button onClick={()=>{editSource(null);pick(0);show(null)}}>Cancel pattern edit</button></>:
-          <><p>{draft.pattern.points.length} source points · The project saves both geometry and the current route. Regenerating replaces manual route edits.</p>
-           <button onClick={openPattern}>Edit pattern</button>
-           <button onClick={()=>run(async()=>{
-             const {text}=await station('plans/export',{format:'plan',data:bundle()});
-             download(draft.pattern.shape+'.aero',packProject(text,draft.pattern));
-           })}>Save editable project</button></>}
-        </Section>}
-        {!editing&&<Section title="Transfer">
-          <input type="file" accept=".aero,.plan,.json,.txt,.waypoints,.wpl" onChange={fileChange} />
-          <div className="tool-row">
-            {['plan', 'wpl', 'json'].map((format) => (
+          </div>
+
+          {!editing && (
+            <Section title="Import / Export">
+              <input type="file" accept=".aero,.plan,.json,.txt,.waypoints,.wpl" onChange={fileChange} />
+              <div className="tool-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                {['plan', 'wpl', 'json'].map((format) => (
+                  <button
+                    key={format}
+                    type="button"
+                    className="qgc-mini-btn"
+                    onClick={() =>
+                      run(async () => {
+                        const r = await station('plans/export', {
+                          format,
+                          data: format === 'plan' ? bundle() : draft[type],
+                        });
+                        download(type + '.' + format, r.text);
+                      })
+                    }
+                  >
+                    Save .{format}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="qgc-mini-btn"
+                  disabled={!id || busy}
+                  onClick={() => run(async () => receive((await gcsApi.downloadMission(id, type)).plan))}
+                >
+                  Download {type}
+                </button>
+                <button type="button" className="qgc-mini-btn" onClick={() => run(validate)}>
+                  Validate
+                </button>
+                <button type="button" className="qgc-mini-btn" disabled={!canUpload} onClick={upload}>
+                  Upload {type}
+                </button>
+              </div>
+            </Section>
+          )}
+
+          {type === 'mission' && draft.pattern && (
+            <Section title={'Editable ' + draft.pattern.shape}>
+              {editing ? (
+                <>
+                  <p style={{ fontSize: 11 }}>
+                    Editing source points. Preview the pattern, then regenerate to replace the route. Transfer is paused.
+                  </p>
+                  <button
+                    type="button"
+                    className="qgc-mini-btn"
+                    onClick={() => {
+                      editSource(null);
+                      pick(0);
+                      show(null);
+                    }}
+                  >
+                    Cancel pattern edit
+                  </button>
+                </>
+              ) : (
+                <div className="tool-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                  <button type="button" className="qgc-mini-btn" onClick={openPattern}>
+                    Edit pattern
+                  </button>
+                  <button
+                    type="button"
+                    className="qgc-mini-btn"
+                    onClick={() =>
+                      run(async () => {
+                        const { text } = await station('plans/export', { format: 'plan', data: bundle() });
+                        download(draft.pattern.shape + '.aero', packProject(text, draft.pattern));
+                      })
+                    }
+                  >
+                    Save .aero project
+                  </button>
+                </div>
+              )}
+            </Section>
+          )}
+
+          {!editing && type === 'mission' && items.length > 1 && (
+            <Section title="Split & Merge Route">
               <button
-                key={format}
+                type="button"
+                className="qgc-mini-btn"
+                disabled={index === 0}
                 onClick={() =>
                   run(async () => {
-                    const r = await station('plans/export', {
-                      format,
-                      data: format === 'plan' ? bundle() : draft[type],
-                    });
-                    download(type + '.' + format, r.text);
+                    for (const [label, part] of [
+                      ['before', items.slice(0, index)],
+                      ['after', items.slice(index)],
+                    ]) {
+                      const r = await station('plans/export', {
+                        format: 'json',
+                        data: { type, items: part.map((p, seq) => ({ ...p, seq })) },
+                      });
+                      download(label + '.json', r.text);
+                    }
                   })
                 }
               >
-                Save .{format}
+                Export split before point {index + 1}
               </button>
-            ))}
-            <button
-              disabled={!id || busy}
-              onClick={() => run(async () => receive((await gcsApi.downloadMission(id, type)).plan))}
-            >
-              Download {type}
-            </button>
-            <button onClick={() => run(validate)}>Validate</button>
-            <button
-              disabled={
-                busy ||
-                blocked ||
-                !!preview ||
-                !controller?.identity.trusted ||
-                controller.armed !== false ||
-                !items.length
-              }
-              onClick={upload}
-            >
-              Upload {type}
-            </button>
-          </div>
-          {feedback}
-        </Section>}
-        {editing&&feedback}
-        {!editing && type === 'mission' && (
-          <>
-            {blocked && (
-              <p className="warning">
-                Upload blocked · {profile.error || 'Terrain clearance or vertical rates outside limits'}
-              </p>
-            )}
-            <details open={terrain.enabled}>
-              <summary>Elevation &amp; terrain following</summary>
-              <Terrain
-                homeCoords={homeCoords}
-                controllerHome={controllerHome}
-                state={terrain}
-                change={setTerrain}
-                profile={profile}
-                items={items}
-                apply={replaceRoute}
-                speed={options.speedMps}
-              />
-            </details>
-            {undo?.type===type && !editing && (
-              <button
-                onClick={() => {
-                  if (confirm('Restore the route from before generation and discard subsequent edits?')) {
-                    update(undo.items,undo.pattern);
-                    pick(0);
-                    saveUndo(null);
-                  }
-                }}
-              >
-                Undo route generation
-              </button>
-            )}
-          </>
-        )}
-        {!editing && type === 'mission' && items.length > 1 && (
-          <details>
-            <summary>Split and merge route files</summary>
-            <button
-              disabled={index === 0}
-              onClick={() =>
-                run(async () => {
-                  for (const [label, part] of [
-                    ['before', items.slice(0, index)],
-                    ['after', items.slice(index)],
-                  ]) {
-                    const r = await station('plans/export', {
-                      format: 'json',
-                      data: { type, items: part.map((p, seq) => ({ ...p, seq })) },
-                    });
-                    download(label + '.json', r.text);
-                  }
-                })
-              }
-            >
-              Export two parts before selected point
-            </button>
-            <label>
-              Append mission JSON
-              <input
-                type="file"
-                accept=".json"
-                onChange={(e) => {
-                  const file = e.target.files[0];
-                  if (file)
-                    run(async () => {
-                      const { data } = await station('plans/import', {
-                        format: 'json',
-                        text: await file.text(),
-                        type,
-                      });
-                      if (data.type !== 'mission') throw Error('Choose a mission layer');
-                      if (confirm('Append ' + data.items.length + ' points and connect the two routes?'))
-                        replaceRoute([...items, ...data.items]);
-                    });
-                }}
-              />
-            </label>
-          </details>
-        )}
-        <Section title={point ? 'Point ' + (index + 1) : 'No points yet'}>
-          <div className="tool-row">
-            {items.map((p, i) => (
-              <button
-                aria-pressed={i === index}
-                key={i}
-                onClick={() => {
-                  pick(i);
-                  focus(p);
-                  move({ x: 0, y: 0 });
-                }}
-              >
-                {i + 1}
-              </button>
-            ))}
-          </div>
-          {point && (
-            <>
-              <select
-                aria-label="Command"
-                value={point.command}
-                onChange={(e) => edit(index, { command: Number(e.target.value) })}
-              >
-                {Object.entries(commands)
-                  .filter(([c]) =>
-                    type === 'mission' ? +c < 5000 : type === 'rally' ? +c === 5100 : +c >= 5001 && +c <= 5004,
-                  )
-                  .map(([c, title]) => (
-                    <option value={c} key={c}>
-                      {c} · {title}
-                    </option>
-                  ))}
-                {!commands[point.command] && <option value={point.command}>Command {point.command}</option>}
-              </select>
-              <Fields
-                values={Object.fromEntries(
-                  Object.entries(point).filter(([k, v]) => !['seq', 'command', 'param4'].includes(k) && v != null),
-                )}
-                change={(v) => edit(index, v)}
-              />
-              <label>
-                Parameter 4 · empty for automatic yaw
+              <label style={{ fontSize: 11 }}>
+                Append mission JSON
                 <input
-                  type="number"
-                  value={point.param4 ?? ''}
-                  onChange={(e) => edit(index, { param4: e.target.value === '' ? null : Number(e.target.value) })}
+                  type="file"
+                  accept=".json"
+                  onChange={(e) => {
+                    const file = e.target.files[0];
+                    if (file)
+                      run(async () => {
+                        const { data } = await station('plans/import', {
+                          format: 'json',
+                          text: await file.text(),
+                          type,
+                        });
+                        if (data.type !== 'mission') throw Error('Choose a mission layer');
+                        if (confirm('Append ' + data.items.length + ' points and connect the two routes?'))
+                          replaceRoute([...items, ...data.items]);
+                      });
+                  }}
                 />
               </label>
-              <div className="tool-row">
-                <button
-                  onClick={() => {
-                    update(items.filter((_, i) => i !== index));
-                    pick(Math.max(0, index - 1));
-                  }}
-                >
-                  Remove point
-                </button>
-                <button
-                  onClick={() => {
-                    if (confirm('Clear this local draft layer?')) {
-                      update([]);
-                      pick(0);
-                    }
-                  }}
-                >
-                  Clear layer
-                </button>
-              </div>
-            </>
+            </Section>
           )}
-        </Section>
-        <Section title="Geometry preview">
-          <Fields
-            values={options}
-            change={(x) => {
-              configure(x);
-              setTerrain((old) => ({ ...old, speed: x.speedMps }));
-              show(null);
-            }}
-          />
-          <select
-            value={shape}
-            onChange={(e) => {
-              choose(e.target.value);
-              show(null);
-            }}
-          >
-            {['survey', 'corridor', 'structure', 'landing'].map((x) => (
-              <option key={x}>{x}</option>
-            ))}
-          </select>
-          {shape==='landing'&&<label><input type="checkbox" checked={vtol} onChange={e=>setVertical(e.target.checked)}/> VTOL landing · Firmware <select value={family} disabled={!!controller} onChange={e=>setFamily(e.target.value)}><option value="px4">PX4</option><option value="ardupilot">ArduPlane</option></select><p>Width sets final approach length. Set speed to expected ground speed. Check the entry turn and runway separately. {vtol?'The approach stays level until vertical descent at the pad. Select VTOL for an enabled QuadPlane.':'Landing terrain clearance tapers to zero on final.'}</p></label>}
-          {shape==='landing'&&vtol&&<section>
-           <p>{flags&16?'Fixed-wing orbit · '+orbitRadiusM+' m radius':flags&65536?'Early VTOL transition · review multicopter endurance':'Direct approach'}</p>
-           {!!(flags&16)&&<label>Loiter height above home (m)<input type="number" value={loiterM} onChange={e=>{setLoiter(e.target.valueAsNumber);show(null)}}/></label>}
-           <label>Staging leg before final (m, zero to omit)<input type="number" min="0" value={advanced.entryM??0} onChange={e=>{adjust({...advanced,entryM:e.target.valueAsNumber});show(null)}}/></label>
-           <p>The extra waypoint extends the inbound centerline at approach height. Check turn space independently. Use wind from the advanced settings.</p>
-           {id&&<p>{(()=>{try{
-             const r=transition(family,landingConfig?.limits,options.headingDeg,options.widthM,advanced.windMS,advanced.windFromDeg);
-             return 'Estimated minimum '+fmt(r.required)+' m · margin '+fmt(r.margin)+' m · crosswind '+fmt(r.cross)+' m/s '+(r.timeout?'· Check transition timeout':'');
-           }catch(e){return e.message}})()}</p>}
-          </section>}
-          {shape==='landing'&&family==='ardupilot'&&<label><input type="checkbox" checked={landMarker} onChange={e=>setMarker(e.target.checked)}/> Include LAND_START if RTL_AUTOLAND permits it</label>}
-          <PatternTools camera={camera} adjust={setCamera}
-            shape={shape}
-            options={options}
-            load={(kind, values) => {
-              configure(values);
-              choose(kind);
-              show(null);
-              setTerrain((old) => ({ ...old, speed: values.speedMps }));
-            }}
-          />
-          <button disabled={busy||!items.length} onClick={pattern}>Preview pattern</button>
-          {preview && (
-            <>
-              <p>
-                {preview.kind==='survey'&&(preview.extended?'Turn extensions leave the perimeter. ':'Connectors follow the perimeter. Check actual turn clearance. ')}
-                {preview.vertices} vertices · {fmt(preview.horizontalLegDistanceM)} m · Preview excludes transit
-                legs and clearance validation.
-              </p>
-              {type === 'mission' && (
+
+          {undo?.type === type && !editing && (
+            <button
+              type="button"
+              className="qgc-mini-btn"
+              onClick={() => {
+                if (confirm('Restore the route from before generation and discard subsequent edits?')) {
+                  update(undo.items, undo.pattern);
+                  pick(0);
+                  saveUndo(null);
+                }
+              }}
+            >
+              Undo route generation
+            </button>
+          )}
+
+          {feedback}
+        </div>
+      )}
+
+      {/* Tool Popover: Pattern Generator & Geometry Preview */}
+      {activeTool === 'pattern' && (
+        <div className={`glass-panel qgc-popover ${toolInFront ? 'is-front' : 'is-behind'}`}>
+          <div className="qgc-popover-header">
+            <h3>Pattern &amp; Geometry</h3>
+            <button type="button" className="nav-icon-pill" onClick={() => setActiveTool(null)}>
+              <X size={14} />
+            </button>
+          </div>
+
+          <Section title="Pattern Options">
+            <select
+              value={shape}
+              onChange={(e) => {
+                choose(e.target.value);
+                show(null);
+              }}
+            >
+              {['survey', 'corridor', 'structure', 'landing'].map((x) => (
+                <option key={x}>{x}</option>
+              ))}
+            </select>
+
+            <Fields
+              values={options}
+              change={(x) => {
+                configure(x);
+                setTerrain((old) => ({ ...old, speed: x.speedMps }));
+                show(null);
+              }}
+            />
+
+            {shape === 'landing' && (
+              <label style={{ fontSize: 11 }}>
+                <input type="checkbox" checked={vtol} onChange={(e) => setVertical(e.target.checked)} /> VTOL landing · Firmware{' '}
+                <select value={family} disabled={!!controller} onChange={(e) => setFamily(e.target.value)}>
+                  <option value="px4">PX4</option>
+                  <option value="ardupilot">ArduPlane</option>
+                </select>
+                <p style={{ marginTop: 4, color: 'var(--text-muted)' }}>
+                  Width sets final approach length.{' '}
+                  {vtol
+                    ? 'The approach stays level until vertical descent at the pad.'
+                    : 'Landing terrain clearance tapers to zero on final.'}
+                </p>
+              </label>
+            )}
+
+            {shape === 'landing' && vtol && (
+              <section style={{ fontSize: 11, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <p>
+                  {flags & 16
+                    ? 'Fixed-wing orbit · ' + orbitRadiusM + ' m radius'
+                    : flags & 65536
+                      ? 'Early VTOL transition · review multicopter endurance'
+                      : 'Direct approach'}
+                </p>
+                {!!(flags & 16) && (
+                  <label>
+                    Loiter height above home (m)
+                    <input
+                      type="number"
+                      value={loiterM}
+                      onChange={(e) => {
+                        setLoiter(e.target.valueAsNumber);
+                        show(null);
+                      }}
+                    />
+                  </label>
+                )}
+                <label>
+                  Staging leg before final (m)
+                  <input
+                    type="number"
+                    min="0"
+                    value={advanced.entryM ?? 0}
+                    onChange={(e) => {
+                      adjust({ ...advanced, entryM: e.target.valueAsNumber });
+                      show(null);
+                    }}
+                  />
+                </label>
+                {id && (
+                  <p>
+                    {(() => {
+                      try {
+                        const r = transition(
+                          family,
+                          landingConfig?.limits,
+                          options.headingDeg,
+                          options.widthM,
+                          advanced.windMS,
+                          advanced.windFromDeg,
+                        );
+                        return (
+                          'Estimated minimum ' +
+                          fmt(r.required) +
+                          ' m · margin ' +
+                          fmt(r.margin) +
+                          ' m · crosswind ' +
+                          fmt(r.cross) +
+                          ' m/s ' +
+                          (r.timeout ? '· Check transition timeout' : '')
+                        );
+                      } catch (e) {
+                        return e.message;
+                      }
+                    })()}
+                  </p>
+                )}
+              </section>
+            )}
+
+            {shape === 'landing' && family === 'ardupilot' && (
+              <label style={{ fontSize: 11 }}>
+                <input type="checkbox" checked={landMarker} onChange={(e) => setMarker(e.target.checked)} /> Include LAND_START if RTL_AUTOLAND permits it
+              </label>
+            )}
+
+            <PatternTools
+              camera={camera}
+              adjust={setCamera}
+              shape={shape}
+              options={options}
+              load={(kind, values) => {
+                configure(values);
+                choose(kind);
+                show(null);
+                setTerrain((old) => ({ ...old, speed: values.speedMps }));
+              }}
+            />
+
+            <div className="tool-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+              <button type="button" className="btn-primary" style={{ padding: '5px 11px', fontSize: 11 }} disabled={busy || !items.length} onClick={pattern}>
+                Preview pattern
+              </button>
+              {preview && type === 'mission' && (
                 <button
+                  type="button"
+                  className="qgc-mini-btn"
                   onClick={() => {
                     if (
                       confirm(
-                        preview.kind==='landing'?'Replace the last point with the landing approach and touchdown? Earlier mission items will be preserved.': 'Replace the draft with straight waypoint legs and connectors? Inspect all turns, boundaries and terrain. Review camera triggers and command support. Structure and landing drafts require independent validation.',
+                        preview.kind === 'landing'
+                          ? 'Replace the last point with the landing approach and touchdown? Earlier mission items will be preserved.'
+                          : 'Replace the draft with straight waypoint legs and connectors? Inspect all turns, boundaries and terrain.',
                       )
                     )
                       run(() => {
-                        const next=patternCommands(preview,{...advanced,family,vtol,landMarker,loiterM:flags&16?loiterM:0});
-                        replaceRoute(preview.kind==='landing'?[...items.slice(0,-1),...next]:next,
-                          {shape:preview.kind,options,advanced,camera,points:items,family,vtol,landMarker});
-                        setTerrain(old=>({...old,speed:options.speedMps}));
+                        const next = patternCommands(preview, {
+                          ...advanced,
+                          family,
+                          vtol,
+                          landMarker,
+                          loiterM: flags & 16 ? loiterM : 0,
+                        });
+                        replaceRoute(
+                          preview.kind === 'landing' ? [...items.slice(0, -1), ...next] : next,
+                          { shape: preview.kind, options, advanced, camera, points: items, family, vtol, landMarker },
+                        );
+                        setTerrain((old) => ({ ...old, speed: options.speedMps }));
                       });
                   }}
                 >
-                  {editing?'Regenerate route':'Convert pattern to draft'}
+                  {editing ? 'Regenerate route' : 'Apply to mission'}
                 </button>
               )}
-              <button onClick={() => show(null)}>Close preview</button>
-            </>
-          )}
-        </Section>
-      </aside>
-      <div className="map-viewport">
-        <MapCanvas
-          centerLat={center.latDeg}
-          centerLon={center.lonDeg}
-          zoom={zoom}
-          onZoomChange={scale}
-          mapStyle={preferences.maps?.style ?? 'satellite'}
-          pack={pack}
-          panOffset={pan}
-          onPanChange={move}
-          plannedHome={terrain.origin ?? draft.settings?.plannedHomePosition}
-          points={items}
-          selected={index}
-          edit={edit}
-          legs={preview?.legs.map((leg,i)=>[...(preview.connectors?.[i]??[]),...leg])}
-          closed={type === 'fence' && point?.command < 5003}
-        />
-        <div
-          className="glass-panel"
-          style={{ position: 'absolute', top: 14, left: 14, padding: 12, maxWidth: '90%' }}
+              {preview && (
+                <button type="button" className="qgc-mini-btn" onClick={() => show(null)}>
+                  Close preview
+                </button>
+              )}
+            </div>
+
+            {preview && (
+              <p style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
+                {preview.vertices} vertices · {fmt(preview.horizontalLegDistanceM)} m · Preview excludes transit legs and clearance validation.
+              </p>
+            )}
+          </Section>
+
+          {feedback}
+        </div>
+      )}
+
+      {/* Tool Popover: Elevation & Terrain Following */}
+      {activeTool === 'terrain' && (
+        <div className={`glass-panel qgc-popover ${toolInFront ? 'is-front' : 'is-behind'}`}>
+          <div className="qgc-popover-header">
+            <h3>Elevation &amp; Terrain Following</h3>
+            <button type="button" className="nav-icon-pill" onClick={() => setActiveTool(null)}>
+              <X size={14} />
+            </button>
+          </div>
+          <Terrain
+            homeCoords={homeCoords}
+            controllerHome={controllerHome}
+            state={terrain}
+            change={setTerrain}
+            profile={profile}
+            items={items}
+            apply={replaceRoute}
+            speed={options.speedMps}
+          />
+          {feedback}
+        </div>
+      )}
+
+      {/* Right Floating Mission Command List & Inline Command Editor (only when Waypoint menu is active) */}
+      {addMode && (
+        <aside
+          className={`glass-panel qgc-mission-panel ${waypointInFront ? 'is-front' : 'is-behind'}`}
+          aria-label="Mission Command List"
         >
-          <div className="tool-row">
-            <button onClick={() => scale(Math.min(19, zoom + 1))}>+</button>
-            <button onClick={() => scale(Math.max(2, zoom - 1))}>−</button>
-            {location && (
+        <div className="qgc-mission-panel-top">
+          <div className="qgc-layer-tabs" role="tablist">
+            {types.map((t) => (
               <button
+                key={t}
+                type="button"
+                disabled={!!editing}
+                aria-pressed={type === t}
+                className={`qgc-layer-tab ${type === t ? 'active' : ''}`}
                 onClick={() => {
-                  focus(location);
-                  move({ x: 0, y: 0 });
+                  place(false);
+                  switchType(t);
+                  pick(0);
+                  show(null);
                 }}
               >
-                Center vehicle
+                <span>{t[0].toUpperCase() + t.slice(1)}</span>
+                <span className="tabular" style={{ opacity: 0.78, fontSize: 10 }}>
+                  {draft[t].items.length}
+                </span>
               </button>
-            )}
-            {fmt(length, 0)} m · {seconds == null ? '—' : fmt(seconds / 60, 1)} min ·{' '}
-            {options.averageCurrentA > 0 && seconds
-              ? fmt((seconds * options.averageCurrentA) / 3.6, 0) + ' mAh'
-              : 'No current estimate'}
+            ))}
           </div>
-          <small>Horizontal estimate only · excludes climb, turns and holds</small>
-          {items.length > 1 && (
-            <>
-              <div>
-                Planned altitudes · {fmt(low, 1)} to {fmt(high, 1)} m
-              </div>
-              <svg width="260" height="46" viewBox="0 0 260 46">
-                <polyline
-                  fill="none"
-                  stroke="#66baff"
-                  strokeWidth="2"
-                  points={altitudes
-                    .map((a, i) =>
-                      [(i * 258) / (items.length - 1), 42 - (38 * (a - low)) / (high - low || 1)].join(','),
-                    )
-                    .join(' ')}
-                />
-              </svg>
-            </>
+
+          {blocked && (
+            <div className="qgc-banner-warn">
+              Upload blocked · {profile.error || 'Terrain clearance or vertical rates outside limits'}
+            </div>
+          )}
+
+          {editing && (
+            <div className="qgc-banner-info">
+              Editing {draft.pattern?.shape} source points. Open <strong>Pattern</strong> to regenerate or <strong>File</strong> to cancel.
+            </div>
           )}
         </div>
+
+        <div className="qgc-command-list">
+          {/* Planned Home / Mission Start Row */}
+          {type === 'mission' && (
+            <div className={`qgc-cmd-card ${homeExpanded ? 'selected' : ''}`}>
+              <button
+                type="button"
+                className="qgc-cmd-header"
+                onClick={() => setHomeExpanded((v) => !v)}
+              >
+                <div className="qgc-cmd-left">
+                  <span className="qgc-seq-badge home">P</span>
+                  <span className="qgc-cmd-name">Mission Start</span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <span className="qgc-cmd-alt tabular">
+                    {options.altitudeM} m
+                  </span>
+                  {homeExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                </div>
+              </button>
+
+              {homeExpanded && (
+                <div className="qgc-cmd-editor">
+                  <div className="qgc-editor-grid">
+                    <div className="qgc-editor-row">
+                      <label>Default Altitude</label>
+                      <div className="qgc-input-suffix tabular">
+                        <input
+                          type="number"
+                          value={options.altitudeM}
+                          onChange={(e) => configure({ ...options, altitudeM: e.target.valueAsNumber || 0 })}
+                        />
+                        <span>m</span>
+                      </div>
+                    </div>
+                    <div className="qgc-editor-row">
+                      <label>Cruise Speed</label>
+                      <div className="qgc-input-suffix tabular">
+                        <input
+                          type="number"
+                          value={options.speedMps}
+                          onChange={(e) => {
+                            const s = e.target.valueAsNumber || 0;
+                            configure({ ...options, speedMps: s });
+                            setTerrain((old) => ({ ...old, speed: s }));
+                          }}
+                        />
+                        <span>m/s</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="qgc-editor-row">
+                    <label>Planned Home Coordinates</label>
+                    <div style={{ fontSize: 10.5, color: 'var(--text-secondary)' }} className="tabular">
+                      {homeCoords[0].toFixed(5)}, {homeCoords[1].toFixed(5)}
+                    </div>
+                  </div>
+
+                  <div className="tool-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="qgc-mini-btn"
+                      aria-pressed={placing}
+                      onClick={() => place(!placing)}
+                    >
+                      <Home size={11} /> {placing ? 'Cancel Placement' : 'Place Home'}
+                    </button>
+                    <button
+                      type="button"
+                      className="qgc-mini-btn"
+                      onClick={() =>
+                        run(() => {
+                          const [a, b] = transitProfile(items, homeCoords, terrain.tiles, terrain.config, options.speedMps);
+                          if (
+                            terrain.buildings &&
+                            [a, b].some(
+                              (path) =>
+                                checkBuildings(
+                                  path.samples,
+                                  terrain.buildings,
+                                  terrain.config.clearanceM,
+                                  false,
+                                  terrain.config.obstacleBufferM,
+                                ).length,
+                            )
+                          )
+                            throw Error('Obstacle clearance conflict on outbound or return transit.');
+                          return (
+                            'Outbound / return min clearance ' +
+                            fmt(a.min) +
+                            ' / ' +
+                            fmt(b.min) +
+                            ' m · Vertical-rate violations ' +
+                            a.excess +
+                            ' / ' +
+                            b.excess
+                          );
+                        })
+                      }
+                    >
+                      Check Transit
+                    </button>
+                  </div>
+
+                  <details style={{ fontSize: 10.5 }}>
+                    <summary style={{ cursor: 'pointer', color: 'var(--text-secondary)' }}>
+                      Advanced wind &amp; performance
+                    </summary>
+                    <div style={{ marginTop: 6 }}>
+                      <Fields
+                        values={advanced}
+                        change={(v) => {
+                          adjust(v);
+                          show(null);
+                        }}
+                      />
+                      <p style={{ marginTop: 4, color: 'var(--text-muted)' }}>
+                        {performance?.blocked
+                          ? 'Wind exceeds track capability'
+                          : performance
+                            ? 'Straight legs ' +
+                              fmt(performance.seconds / 60) +
+                              ' min · turn radius ' +
+                              fmt(performance.radius) +
+                              ' m'
+                            : ''}
+                      </p>
+                    </div>
+                  </details>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Waypoint / Item Rows */}
+          {items.length === 0 ? (
+            <div className="qgc-empty-state">
+              {addMode
+                ? `Click anywhere on the map to add your first ${type} point.`
+                : 'Enable Waypoint mode on the left toolbar to add points.'}
+            </div>
+          ) : (
+            items.map((p, i) => {
+              const selected = !homeExpanded && i === index;
+              const cmdLabel = commands[p.command] || `Cmd ${p.command}`;
+              return (
+                <div key={i} className={`qgc-cmd-card ${selected ? 'selected' : ''}`}>
+                  <button
+                    type="button"
+                    className="qgc-cmd-header"
+                    onClick={() => {
+                      setHomeExpanded(false);
+                      pick(i);
+                      focus(p);
+                      move({ x: 0, y: 0 });
+                    }}
+                  >
+                    <div className="qgc-cmd-left">
+                      <span className="qgc-seq-badge">{i + 1}</span>
+                      <span className="qgc-cmd-name">{cmdLabel}</span>
+                    </div>
+                    <span className="qgc-cmd-alt tabular">
+                      {type === 'fence' ? (p.command >= 5003 ? `${p.param1 || 0}m` : 'Vertex') : `${fmt(p.altM, 0)}m ${FRAME_LABELS[p.frame] ?? ''}`}
+                    </span>
+                  </button>
+
+                  {selected && (
+                    <div className="qgc-cmd-editor">
+                      <div className="qgc-editor-row">
+                        <label>Command</label>
+                        <select
+                          aria-label="Command"
+                          value={p.command}
+                          onChange={(e) => edit(i, { command: Number(e.target.value) })}
+                        >
+                          {Object.entries(commands)
+                            .filter(([c]) =>
+                              type === 'mission' ? +c < 5000 : type === 'rally' ? +c === 5100 : +c >= 5001 && +c <= 5004,
+                            )
+                            .map(([c, title]) => (
+                              <option value={c} key={c}>
+                                {title} ({c})
+                              </option>
+                            ))}
+                          {!commands[p.command] && <option value={p.command}>Command {p.command}</option>}
+                        </select>
+                      </div>
+
+                      <div className="qgc-editor-grid">
+                        <div className="qgc-editor-row">
+                          <label>Altitude ({FRAME_LABELS[p.frame] ?? 'Rel'})</label>
+                          <div className="qgc-input-suffix tabular">
+                            <input
+                              type="number"
+                              step="any"
+                              value={Number.isFinite(p.altM) ? p.altM : 0}
+                              onChange={(e) => edit(i, { altM: e.target.valueAsNumber })}
+                            />
+                            <span>m</span>
+                          </div>
+                        </div>
+
+                        <div className="qgc-editor-row">
+                          <label>{type === 'fence' ? 'Param 1' : 'Hold / P1'}</label>
+                          <div className="qgc-input-suffix tabular">
+                            <input
+                              type="number"
+                              step="any"
+                              value={Number.isFinite(p.param1) ? p.param1 : 0}
+                              onChange={(e) => edit(i, { param1: e.target.valueAsNumber })}
+                            />
+                            <span>{type === 'mission' ? 's' : ''}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="qgc-editor-grid">
+                        <div className="qgc-editor-row">
+                          <label>Latitude</label>
+                          <div className="qgc-input-suffix tabular">
+                            <input
+                              type="number"
+                              step="any"
+                              value={Number.isFinite(p.latDeg) ? Number(p.latDeg.toFixed(6)) : 0}
+                              onChange={(e) => edit(i, { latDeg: e.target.valueAsNumber })}
+                            />
+                          </div>
+                        </div>
+                        <div className="qgc-editor-row">
+                          <label>Longitude</label>
+                          <div className="qgc-input-suffix tabular">
+                            <input
+                              type="number"
+                              step="any"
+                              value={Number.isFinite(p.lonDeg) ? Number(p.lonDeg.toFixed(6)) : 0}
+                              onChange={(e) => edit(i, { lonDeg: e.target.valueAsNumber })}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="qgc-editor-row">
+                        <label>Yaw / Param 4 (empty = auto)</label>
+                        <div className="qgc-input-suffix tabular">
+                          <input
+                            type="number"
+                            step="any"
+                            value={p.param4 ?? ''}
+                            placeholder="Auto"
+                            onChange={(e) =>
+                              edit(i, { param4: e.target.value === '' ? null : Number(e.target.value) })
+                            }
+                          />
+                          <span>deg</span>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        className="qgc-mini-btn"
+                        style={{ justifyContent: 'space-between', background: 'transparent' }}
+                        onClick={() => setShowAdvancedCmd((v) => !v)}
+                      >
+                        <span>All parameters</span>
+                        {showAdvancedCmd ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                      </button>
+
+                      {showAdvancedCmd && (
+                        <Fields
+                          values={Object.fromEntries(
+                            Object.entries(p).filter(
+                              ([k, v]) => !['seq', 'command', 'param4', 'altM', 'latDeg', 'lonDeg', 'param1'].includes(k) && v != null,
+                            ),
+                          )}
+                          change={(v) => edit(i, v)}
+                        />
+                      )}
+
+                      <div className="qgc-cmd-actions">
+                        <div style={{ display: 'flex', gap: 4 }}>
+                          <button
+                            type="button"
+                            className="qgc-mini-btn"
+                            disabled={i === 0}
+                            onClick={() => moveItem(i, -1)}
+                            title="Move Up"
+                          >
+                            <ArrowUp size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="qgc-mini-btn"
+                            disabled={i === items.length - 1}
+                            onClick={() => moveItem(i, 1)}
+                            title="Move Down"
+                          >
+                            <ArrowDown size={12} />
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          className="qgc-mini-btn danger"
+                          onClick={() => {
+                            update(items.filter((_, j) => j !== i));
+                            pick(Math.max(0, i - 1));
+                          }}
+                        >
+                          <Trash2 size={12} /> Delete
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="qgc-panel-footer">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 10.5, color: 'var(--text-muted)' }}>
+            <span>
+              {addMode ? 'Click map to add · Drag to move' : 'Select & drag markers'}
+            </span>
+            {items.length > 0 && (
+              <button
+                type="button"
+                className="qgc-mini-btn danger"
+                onClick={() => {
+                  if (confirm('Clear this local draft layer?')) {
+                    update([]);
+                    pick(0);
+                  }
+                }}
+              >
+                Clear
+              </button>
+            )}
+          </div>
+          {!activeTool && feedback}
+        </div>
+      </aside>
+      )}
+
+      {/* Bottom-Left Floating Terrain / Planned Altitude Profile Card */}
+      <div className="glass-panel qgc-altitude-card tabular" aria-label="Terrain Altitude Profile">
+        <div className="qgc-altitude-header">
+          <span>
+            Terrain Altitude · <strong>{items.length > 0 ? `${fmt(low, 0)}–${fmt(high, 0)} m` : 'No items'}</strong>
+          </span>
+          <button
+            type="button"
+            className="qgc-mini-btn"
+            style={{ padding: '2px 6px', fontSize: 9.5 }}
+            onClick={() => toggleTool('terrain')}
+          >
+            <Mountain size={10} /> Edit
+          </button>
+        </div>
+
+        <svg width="100%" height="56" viewBox="0 0 286 56">
+          <line x1="12" y1="46" x2="274" y2="46" stroke="var(--chart-grid)" strokeWidth="1" />
+          <line x1="12" y1="12" x2="274" y2="12" stroke="var(--chart-grid-v)" strokeWidth="0.8" strokeDasharray="3 3" />
+          {altitudes.length > 1 ? (
+            <>
+              <polyline
+                fill="none"
+                stroke="#F59E0B"
+                strokeWidth="1.8"
+                strokeLinejoin="round"
+                points={altitudes
+                  .map((a, i) => {
+                    const x = 16 + (i * 254) / (altitudes.length - 1);
+                    const y = 44 - (30 * (a - low)) / (high - low || 1);
+                    return `${x.toFixed(1)},${y.toFixed(1)}`;
+                  })
+                  .join(' ')}
+              />
+              {altitudes.map((a, i) => {
+                const x = 16 + (i * 254) / (altitudes.length - 1);
+                const y = 44 - (30 * (a - low)) / (high - low || 1);
+                const isHome = i === 0;
+                const isSel = !homeExpanded && i - 1 === index;
+                return (
+                  <g key={i}>
+                    <circle
+                      cx={x}
+                      cy={y}
+                      r={isSel ? 5.5 : 4.2}
+                      fill={isHome ? '#EA580C' : isSel ? '#4ADE80' : '#3B82F6'}
+                      stroke="#111318"
+                      strokeWidth="1"
+                    />
+                    <text x={x} y={54} textAnchor="middle" fill="var(--text-muted)" fontSize="7.5">
+                      {isHome ? 'P' : i}
+                    </text>
+                  </g>
+                );
+              })}
+            </>
+          ) : (
+            <text x="143" y="32" textAnchor="middle" fill="var(--text-muted)" fontSize="9.5">
+              Add waypoints to preview elevation profile
+            </text>
+          )}
+        </svg>
       </div>
     </div>
   );
 }
+
 export { empty as emptyPlan };

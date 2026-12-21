@@ -1,0 +1,620 @@
+/* QGC-inspired Plan View layout styled with Aerovhyn GCS design tokens */
+
+.qgc-plan-viewport {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-root);
+  --qgc-menu-bg: rgba(10, 12, 16, 0.88);
+  --qgc-card-bg: #111318;
+  --qgc-surface-bg: #0c0e12;
+  --qgc-control-bg: #161920;
+  --qgc-border: rgba(255, 255, 255, 0.13);
+}
+
+html[data-theme='light'] .qgc-plan-viewport {
+  --qgc-menu-bg: rgba(255, 255, 255, 0.86);
+  --qgc-card-bg: #ffffff;
+  --qgc-surface-bg: #f1f5f9;
+  --qgc-control-bg: #e9eef4;
+  --qgc-border: rgba(15, 23, 42, 0.16);
+}
+
+.qgc-plan-viewport .glass-panel {
+  background: var(--qgc-menu-bg);
+  border-color: var(--qgc-border);
+  backdrop-filter: blur(20px) saturate(135%);
+  -webkit-backdrop-filter: blur(20px) saturate(135%);
+}
+
+/* Top Floating Plan Toolbar */
+.qgc-plan-toolbar {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  right: 12px;
+  min-height: 46px;
+  border-radius: 12px;
+  padding: 6px 12px;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.qgc-toolbar-groups {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.qgc-toolbar-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.qgc-toolbar-group-title {
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.qgc-toolbar-metrics {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.qgc-toolbar-metrics strong {
+  color: var(--text-primary);
+  font-weight: 600;
+  margin-left: 3px;
+}
+
+.qgc-toolbar-divider {
+  width: 1px;
+  height: 26px;
+  background: var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.qgc-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+/* Left Floating Vertical Plan Tools Strip */
+.qgc-plan-tools {
+  position: absolute;
+  top: 66px;
+  left: 12px;
+  width: 72px;
+  border-radius: 12px;
+  padding: 5px;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.qgc-plan-tool-btn {
+  width: 100%;
+  min-height: 46px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 5px 3px;
+  font-size: 9.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.qgc-plan-tool-btn:hover {
+  background: var(--nav-hover-bg);
+  color: var(--text-primary);
+}
+
+.qgc-plan-tool-btn.active {
+  background: rgba(59, 130, 246, 0.2);
+  border-color: rgba(59, 130, 246, 0.55);
+  color: #60a5fa;
+}
+
+html[data-theme='light'] .qgc-plan-tool-btn.active {
+  color: #1d4ed8;
+}
+
+.qgc-plan-tool-sep {
+  height: 1px;
+  margin: 2px 6px;
+  background: var(--border-subtle);
+}
+
+/* Tool Popovers (File / Pattern / Terrain) — sit in the same far-right slot, overlapping Waypoint menu when both are active */
+.qgc-popover {
+  position: absolute;
+  top: 66px;
+  right: 12px;
+  bottom: 12px;
+  left: auto;
+  width: 318px;
+  max-width: calc(100vw - 104px);
+  border-radius: 13px;
+  padding: 13px 14px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.qgc-popover.is-front,
+.qgc-mission-panel.is-front {
+  z-index: 32;
+  opacity: 1;
+  transform: translateX(0);
+  pointer-events: auto;
+}
+
+.qgc-popover.is-behind,
+.qgc-mission-panel.is-behind {
+  z-index: 22;
+  opacity: 0.35;
+  transform: translateX(-8px) scale(0.99);
+  pointer-events: none;
+}
+
+/* Small floating button on the left side of the overlapped menu to switch between Waypoints & active tool */
+.qgc-panel-switch-btn {
+  position: absolute;
+  top: 78px;
+  right: 338px;
+  z-index: 35;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(59, 130, 246, 0.55);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38);
+  transition: all 0.15s ease;
+}
+
+.qgc-panel-switch-btn:hover {
+  border-color: var(--accent-blue);
+  background: rgba(59, 130, 246, 0.28);
+}
+
+.qgc-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.qgc-popover-header h3 {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* Right Floating Mission Command List & Inline Editor */
+.qgc-mission-panel {
+  position: absolute;
+  top: 66px;
+  right: 12px;
+  bottom: 12px;
+  width: 318px;
+  max-width: calc(100vw - 100px);
+  border-radius: 13px;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.qgc-mission-panel-top {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.qgc-layer-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  background: var(--bg-control);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.qgc-layer-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 5px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  transition: all 0.14s ease;
+}
+
+.qgc-layer-tab.active {
+  background: var(--accent-blue);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.qgc-layer-tab:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.qgc-command-list {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+  padding: 8px 9px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.qgc-command-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.qgc-command-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.qgc-command-list::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+}
+
+html[data-theme='light'] .qgc-command-list::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.22);
+}
+
+.qgc-cmd-card {
+  flex: 0 0 auto;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--qgc-card-bg);
+  transition: border-color 0.14s ease;
+}
+
+.qgc-cmd-card.selected {
+  border-color: var(--accent-blue);
+  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.25);
+}
+
+.qgc-cmd-header {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  padding: 8px 10px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.qgc-cmd-header:hover {
+  background: var(--nav-hover-bg);
+}
+
+.qgc-cmd-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.qgc-seq-badge {
+  min-width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--bg-control);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.qgc-cmd-card.selected .qgc-seq-badge {
+  background: var(--accent-blue);
+  border-color: var(--accent-blue);
+  color: #ffffff;
+}
+
+.qgc-seq-badge.home {
+  background: rgba(234, 88, 12, 0.2);
+  border-color: rgba(234, 88, 12, 0.5);
+  color: #fb923c;
+}
+
+html[data-theme='light'] .qgc-seq-badge.home {
+  color: #c2410c;
+}
+
+.qgc-cmd-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.qgc-cmd-alt {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.qgc-cmd-editor {
+  border-top: 1px solid var(--border-subtle);
+  background: var(--qgc-surface-bg);
+  border-radius: 0 0 8px 8px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.qgc-editor-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.qgc-editor-row label {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.qgc-editor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.qgc-input-suffix {
+  display: flex;
+  align-items: center;
+  background: var(--bg-control);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 0 7px;
+  min-height: 26px;
+  gap: 4px;
+}
+
+.qgc-input-suffix input {
+  width: 100%;
+  background: transparent;
+  border: none;
+  outline: none;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  padding: 3px 0;
+}
+
+.qgc-input-suffix span {
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.qgc-cmd-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.qgc-empty-state {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
+  border: 1px dashed var(--border-strong);
+  border-radius: 9px;
+}
+
+.qgc-panel-footer {
+  padding: 8px 10px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+  background: var(--qgc-surface-bg);
+}
+
+/* Bottom-Left Floating Terrain Altitude Profile Card */
+.qgc-altitude-card {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  width: 310px;
+  max-width: calc(100vw - 360px);
+  border-radius: 12px;
+  padding: 8px 11px;
+  z-index: 24;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.qgc-altitude-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.qgc-altitude-header strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.qgc-status-pill {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 440px;
+  padding: 7px 12px;
+  border-radius: 9px;
+  z-index: 28;
+  font-size: 11px;
+}
+
+.qgc-banner-warn {
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  color: #fca5a5;
+  font-size: 10.5px;
+}
+
+html[data-theme='light'] .qgc-banner-warn {
+  color: #b91c1c;
+}
+
+.qgc-banner-info {
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  color: var(--text-primary);
+  font-size: 10.5px;
+}
+
+/* Compact overrides for Tools components nested inside QGC popovers/editor */
+.qgc-plan-viewport .tool-card {
+  background: var(--qgc-card-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  padding: 10px;
+  gap: 8px;
+}
+
+.qgc-plan-viewport input:not([type='checkbox']):not([type='radio']):not([type='range']),
+.qgc-plan-viewport select {
+  background: var(--qgc-control-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 11.5px;
+  color: var(--text-primary);
+  outline: none;
+}
+
+.qgc-plan-viewport .qgc-input-suffix input:not([type='checkbox']):not([type='radio']):not([type='range']) {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 4px 0;
+}
+
+.qgc-plan-viewport button.qgc-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 500;
+  background: var(--bg-control);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.qgc-plan-viewport button.qgc-mini-btn:hover:not(:disabled) {
+  background: var(--bg-control-hover);
+  border-color: var(--border-strong);
+}
+
+.qgc-plan-viewport button.qgc-mini-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.qgc-plan-viewport button.qgc-mini-btn.danger:hover:not(:disabled) {
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #f87171;
+}
+
+@media (max-width: 960px) {
+  .qgc-mission-panel,
+  .qgc-popover {
+    width: 268px;
+    right: 12px;
+  }
+  .qgc-panel-switch-btn {
+    right: 288px;
+  }
+  .qgc-altitude-card {
+    display: none;
+  }
+  .qgc-toolbar-divider {
+    display: none;
+  }
+}

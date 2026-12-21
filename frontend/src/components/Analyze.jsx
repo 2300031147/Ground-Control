@@ -1,6 +1,5 @@
 import { Support } from './Support.jsx';
 import { transferLogs } from '../api/logTransfer.js';
-import { LinkedReplay } from './StationExtras.jsx';
 import React, { useState, useEffect } from 'react';
 import {
   ToolPage,
@@ -18,7 +17,6 @@ import {
 
 const tabs = {
   record: 'Telemetry recordings',
-  playback: 'Replay flight data',
   inspect: 'MAVLink Inspector',
   logs: 'Onboard logs',
   files: 'Vehicle files',
@@ -241,56 +239,6 @@ function Logs({ id }) {
     </Section>
   );
 }
-function Replay({ records }) {
-  const { run, feedback } = useTask(),
-    { data: s, error } = useRead('playback/status', 500);
-  const action = (name, b = {}) =>
-    run(async () => {
-      await station('playback/' + name, b);
-    });
-  return (
-    <Section title="Offline replay">
-      <p>{error || 'Playback runs in an isolated engine session. Live controls remain linked to the aircraft.'}</p>
-      {records
-        .filter((r) => r.endedAtMs)
-        .map((r) => (
-          <button key={r.recordingId} onClick={() => action('open', { recordingId: r.recordingId })}>
-            {new Date(r.startedAtMs).toLocaleString()} · {r.packetCount} packets
-          </button>
-        ))}
-      {!records.length && <p>No recorded sessions available.</p>}
-      {s?.recordingId && (
-        <>
-          <div>
-            {s.recordingId} · {fmt(s.currentOffsetMs / 1000, 1)} / {fmt(s.durationMs / 1000, 1)} s · packet{' '}
-            {s.cursorIndex} of {s.totalPackets}
-          </div>
-          <input
-            aria-label="Replay position"
-            type="range"
-            min={0}
-            max={s.durationMs}
-            defaultValue={s.currentOffsetMs}
-            key={s.recordingId}
-            onPointerUp={(e) => action('seek', { offsetMs: Number(e.currentTarget.value) })}
-            onKeyUp={(e) => action('seek', { offsetMs: Number(e.currentTarget.value) })}
-          />
-          <LinkedReplay key={s.recordingId} status={s} />
-          <progress max={s.durationMs || 1} value={s.currentOffsetMs} />
-          <div className="tool-row">
-            <button onClick={() => action(s.playing ? 'pause' : 'play')}>{s.playing ? 'Pause' : 'Play'}</button>
-            {[0.5, 1, 2, 4].map((rate) => (
-              <button key={rate} aria-pressed={rate === s.speed} onClick={() => action('speed', { rate })}>
-                {rate}×
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-      {feedback}
-    </Section>
-  );
-}
 function Geo() {
   const { run, feedback } = useTask(),
     [photos, show] = useState([]);
@@ -359,7 +307,6 @@ export default function Analyze({ id, records, start, stop, controller, snapshot
             </Section>
           );
         if (tab === 'support') return <Support controller={controller} snapshot={snapshot} />;
-        if (tab === 'playback') return <Replay records={records} />;
         if (tab === 'geotag') return <Geo />;
         if (!id) return <p>Connect a vehicle first.</p>;
         if (tab === 'inspect') return <Inspector id={id} />;
