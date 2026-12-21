@@ -292,6 +292,7 @@ export interface VehicleTelemetrySnapshot {
     modeName: string;
     systemStatus: number;
     landedState: number | null;
+    landedReceivedAtMs?: number;
     flightDurationMs: number;
     distanceFromHomeM: number | null;
     homePosition: NormalizedMeasurement<HomePositionValue>;
@@ -494,6 +495,7 @@ export class VehicleStateContainer {
         modeName: this.modeName,
         systemStatus: this.systemStatus,
         landedState: this.landedState,
+        landedReceivedAtMs: this.landedReceivedAtMs,
         flightDurationMs: this.armed && this.armedSinceMs ? nowMs - this.armedSinceMs : 0,
         distanceFromHomeM,
         homePosition: home,

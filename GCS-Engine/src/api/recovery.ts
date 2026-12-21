@@ -26,6 +26,7 @@ export class Recovery {
     expires: number;
     port: string;
     serial: string;
+    geometry:{boardRev:number;flashSize:number};
     bytes: Buffer;
     boardId: number;
   };
@@ -79,6 +80,7 @@ export class Recovery {
         firmwareBytes: bytes,
         expectedBoardId: b?.boardId ?? previous!.boardId,
         inspectOnly: inspect,
+        ...(!inspect ? {inspectedGeometry:previous!.geometry}:{}),
         verifyInstalled:b?.verifyInstalled===true,
         confirmErase: !inspect,
         onProgress: (p) => (this.progress = p),
@@ -93,7 +95,7 @@ export class Recovery {
       }
       const ticket = randomUUID(),
         expires = Date.now() + 60000;
-      this.pending = { ticket, expires, port: path, serial: device.serialNumber, bytes, boardId: image.boardId };
+      this.pending = { ticket, expires, port: path, serial: device.serialNumber, geometry:{boardRev:result.boardRev,flashSize:result.flashSize}, bytes, boardId: image.boardId };
       this.state = 'review';
       return {
         ...result,

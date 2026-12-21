@@ -8,7 +8,36 @@ function requireEvidence(test: unknown, why: string): asserts test {
   if (!test) throw new GcsError('PRECONDITION_FAILED', why);
 }
 type Direction = 'CW' | 'CCW' | null;
+// ArduPilot public motor diagrams. Stations run clockwise from test A.
+const layouts: Record<string, [number[], string[], number[]]> = {
+  '1/0': [
+    [2, 4, 1, 3],
+    ['Front', 'Right', 'Rear', 'Left'],
+    [1, 2],
+  ],
+  '1/1': [
+    [1, 3, 4, 2],
+    ['Front right', 'Rear right', 'Rear left', 'Front left'],
+    [1, 2],
+  ],
+  '1/3': [
+    [1, 3, 4, 2],
+    ['Front right', 'Rear right', 'Rear left', 'Front left'],
+    [3, 4],
+  ],
+  '2/0': [
+    [1, 4, 5, 2, 6, 3],
+    ['Front', 'Front right', 'Rear right', 'Rear', 'Rear left', 'Front left'],
+    [2, 4, 5],
+  ],
+  '2/1': [
+    [2, 5, 6, 3, 1, 4],
+    ['Front right', 'Right', 'Rear right', 'Rear left', 'Left', 'Front left'],
+    [2, 4, 5],
+  ],
+};
 export function motorLayout(px: boolean, params: Record<string, number>) {
+  const layout = layouts[params.FRAME_CLASS + '/' + params.FRAME_TYPE];
   const ids = px
     ? Array.from({ length: 12 }, (_, i) => 101 + i)
     : [33, 34, 35, 36, 37, 38, 39, 40, 82, 83, 84, 85];
@@ -31,20 +60,16 @@ export function motorLayout(px: boolean, params: Record<string, number>) {
         if (Number.isFinite(x) && Number.isFinite(y)) position = 'X ' + x!.toFixed(2) + ' · Y ' + y!.toFixed(2);
         if (km && Number.isFinite(km)) direction = km > 0 ? 'CCW' : 'CW';
       } else {
-        requireEvidence(
-          params.FRAME_CLASS === 1 && params.FRAME_TYPE === 1 && motor <= 4,
-          'Automatic ArduCopter tests require the standard Quad X layout',
-        );
-        // ArduCopter numbers logical motors diagonally. Test slots go clockwise.
-        test = [1, 3, 4, 2][motor - 1]!;
-        position = ['Front right', 'Rear left', 'Front left', 'Rear right'][motor - 1]!;
-        direction = motor <= 2 ? 'CCW' : 'CW';
+        requireEvidence(layout && motor <= layout[0].length, 'Select a supported Quad or Hexa layout');
+        test = layout[0][motor - 1]!;
+        position = layout[1][test - 1]!;
+        direction = layout[2].includes(motor) ? 'CCW' : 'CW';
       }
       return [{ name, channel, motor, test, position, direction, fn: value }];
     })
     .sort((a, b) => a.motor - b.motor);
   requireEvidence(
-    rows.length === (px ? params.CA_ROTOR_COUNT : 4) &&
+    rows.length === (px ? params.CA_ROTOR_COUNT : layout?.[0].length) &&
       rows.length >= 2 &&
       rows.every((r, i) => r.motor === i + 1),
     'Sync one unique contiguous output for every rotor',
@@ -78,9 +103,7 @@ export function identifyOutput(samples: OutputSample[], start: number, channels:
     if (samples.every((s) => Math.abs(read(s) - base) <= 5)) return [];
     const rising = active.filter((s) => read(s) - base >= 20);
     requireEvidence(
-      rising.length >= 2 &&
-        rising.at(-1)!.time - rising[0]!.time >= 150 &&
-        pulse.every((n) => n >= base - 5),
+      rising.length >= 2 && rising.at(-1)!.time - rising[0]!.time >= 150 && pulse.every((n) => n >= base - 5),
       'Unstable motor response',
     );
     return [{ channel, idleUs: base, peakUs: Math.max(...pulse) }];

@@ -13,7 +13,7 @@ it('maps quad test order separately from output assignment and direction', () =>
   expect(layout.map((r) => r.test)).toEqual([1, 3, 4, 2]);
   expect(layout.map((r) => r.channel)).toEqual([2, 1, 3, 4]);
   expect(layout.map((r) => r.direction)).toEqual(['CCW', 'CCW', 'CW', 'CW']);
-  expect(() => motorLayout(false, { ...ap, FRAME_TYPE: 0 })).toThrow();
+  expect(() => motorLayout(false, { ...ap, FRAME_TYPE: 99 })).toThrow();
   expect(() => motorLayout(false, { ...ap, SERVO4_FUNCTION: 33 })).toThrow();
 });
 it('uses signed PX4 KM for design direction, never guesses when absent', () => {
@@ -54,4 +54,20 @@ it('requires an isolated pulse and return, rejects duplicate samples and no resp
   expect(() => identifyOutput([...data.slice(0, 3), data[2]!, ...data.slice(4)], 1000, [3, 1])).toThrow();
   data[5]!.values[1] = 1050;
   expect(() => identifyOutput(data, 1000, [3, 1])).toThrow(/idle/);
+});
+it.each([
+  [1, 0, '2413', '--++'],
+  [1, 3, '1342', '++--'],
+  [2, 0, '145263', '+-+--+'],
+  [2, 1, '256314', '+-+--+'],
+] as const)('checks class %i type %i', (c, t, slots, spin) => {
+  const rows = motorLayout(false, {
+    ...ap,
+    FRAME_CLASS: c,
+    FRAME_TYPE: t,
+    ...(c === 2 ? { SERVO5_FUNCTION: 37, SERVO6_FUNCTION: 38 } : {}),
+  });
+  expect(rows.map((r) => r.test).join('')).toBe(slots);
+  expect(rows.map((r) => (r.direction === 'CW' ? '+' : '-')).join('')).toBe(spin);
+  expect(new Set(rows.map((r) => r.position)).size).toBe(slots.length);
 });

@@ -1,3 +1,5 @@
+import {aircraftProfile} from './aircraft-settings.js';
+import { tuneReview } from './tune-review.js';
 import {identificationPlan,identifyMotor} from './motor-identification.js';
 import {radioStep,motorPlan} from './commissioning.js';
 import { devices,captureAxes } from '../services/flight-control/linux-stick.js';
@@ -28,11 +30,18 @@ export async function vehicleTools(g: GcsBackendApi, k: VehicleKey, method: stri
   query: URLSearchParams, readBody: () => Promise<unknown>): Promise<unknown> {
   const v = g.vehicles;
   switch (method + ' ' + route) {
-    case 'POST tuning/start': {
-      const b=z.strictObject({auth,firstSeenAtMs:z.int().positive(),pilotConfirmed:z.literal(true)}).parse(await readBody());
-      if(g.calibration.listSessions(k).some(c=>c.endedAtMs===null))throw new GcsError('CONFLICT','Calibration active');
-      return g.flightControl.startAutoTune(k,b.firstSeenAtMs,b.auth);
+    case 'POST tuning/start':
+    case 'POST tuning/poll':
+    case 'POST tuning/verify':
+    case 'POST tuning/accept': {
+      const body=await readBody();
+      return transfer(g,k,()=>{
+        if(g.calibration.listSessions(k).some(c=>c.endedAtMs===null))throw new GcsError('CONFLICT','Calibration active');
+        return tuneReview(g,k,route.split('/')[1]!,body);
+      });
     }
+    case 'GET setup/aircraft': return aircraftProfile(g,k);
+    case 'POST setup/aircraft/preview': return aircraftProfile(g,k,await readBody());
     case 'GET landing/config': return {
       limits:Object.fromEntries(["FW_T_SINK_MAX","TECS_SINK_MAX","FW_LND_FL_TIME","FW_LND_FLALT","LAND_FLARE_SEC","LAND_FLARE_ALT","Q_OPTIONS","Q_FW_LND_APR_RAD","WP_LOITER_RAD","Q_TRANS_DECEL","VT_B_DEC_MSS","FW_AIRSPD_TRIM","AIRSPEED_CRUISE","TRIM_ARSPD_CM","WP_RADIUS","NAV_ACC_RAD","VT_B_TRANS_DUR","MPC_XY_CRUISE"].map(n=>[n,g.parameters.getParameter(k,n)?.value??null])),
       quadPlane:g.parameters.getParameter(k,'Q_ENABLE')?.value===1,

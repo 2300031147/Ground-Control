@@ -781,8 +781,8 @@ export class LocalApiServer {
           return;
         }
         if (method === 'POST' && subPath === 'flight/takeoff') {
-          const body = z.object({ altitudeM: z.number(), auth: AuthSchema }).parse(await this.readJsonBody(req));
-          this.sendJson(res, 200, await this.gcs.flightControl.takeoff(vKey, body.altitudeM, body.auth));
+          const body = z.object({ altitudeM: z.number(), reference:z.enum(['firmware','above-launch']).optional(), auth: AuthSchema }).parse(await this.readJsonBody(req));
+          this.sendJson(res, 200, await this.gcs.flightControl.takeoff(vKey, body.altitudeM, body.auth, body.reference));
           return;
         }
         if (method === 'POST' && subPath === 'flight/land') {

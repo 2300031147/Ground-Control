@@ -100,6 +100,12 @@ describe('Additional Backend Features (Flash, XML Catalog, SRTM, Video FFmpeg, L
       image: zlib.deflateSync(Buffer.from(rawBin)).toString('base64'),
     });
     const apjBytes = new TextEncoder().encode(apjJson);
+    const withExternal = (extf_image:string) => Buffer.from(JSON.stringify({
+      ...JSON.parse(apjJson), extf_image_size:0, extf_image
+    }));
+    expect(parseFirmwareImage(withExternal('eNoDAAAAAAE=')).boardId).toBe(50);
+    expect(()=>parseFirmwareImage(withExternal(zlib.deflateSync(Buffer.from('x')).toString('base64')))).toThrow(/External/);
+    expect(()=>parseFirmwareImage(withExternal('invalid'))).toThrow(/External/);
     const parsed = parseFirmwareImage(apjBytes);
     expect(parsed.format).toBe('apj');
     expect(parsed.boardId).toBe(50);
@@ -114,6 +120,11 @@ describe('Additional Backend Features (Flash, XML Catalog, SRTM, Video FFmpeg, L
     cleanups.push(() => gcs.engine.stop());
 
     const phases: string[] = [];
+    await expect(gcs.firmwareFlash.flashFirmware({
+      confirmErase:true,portPath:'/dev/ttyMockBoot',firmwareBytes:apjBytes,expectedBoardId:50,
+      inspectedGeometry:{boardRev:999,flashSize:4096},onProgress:p=>phases.push(p.phase)
+    })).rejects.toThrow(/changed after inspection/);
+    expect(phases).not.toContain('erase');
     const res = await gcs.firmwareFlash.flashFirmware({
       confirmErase: true,
       portPath: '/dev/ttyMockBoot',

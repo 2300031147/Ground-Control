@@ -28,7 +28,15 @@ export interface MissionPlanItem {
   altM: number;
 }
 
+const landingEnvelope=z.strictObject({
+ tailwindMps:z.number().min(0).max(100),
+ crosswindMps:z.number().min(0).max(100),
+ maxTailwindMps:z.number().min(0).max(100),
+ maxCrosswindMps:z.number().min(0).max(100),
+ reserveM:z.number().min(0).max(10000),
+});
 export interface MissionPlan {
+  landingEnvelope?:z.infer<typeof landingEnvelope>;
   type: MissionPlanType;
   items: MissionPlanItem[];
 }
@@ -49,6 +57,7 @@ const MissionItemSchema = z.object({
 });
 
 const MissionPlanSchema = z.object({
+  landingEnvelope:landingEnvelope.optional(),
   type: z.enum(['mission', 'fence', 'rally']),
   items: z.array(MissionItemSchema).max(65535),
 });

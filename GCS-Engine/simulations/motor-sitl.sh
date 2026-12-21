@@ -10,7 +10,7 @@ exec bwrap --unshare-all --die-with-parent --ro-bind /usr /usr \
   --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib /lib64 \
   --proc /proc --dev /dev --tmpfs /tmp --tmpfs /dev/shm \
   --ro-bind "$engine" /engine --ro-bind "$ap" /arducopter --ro-bind "$px" /opt/px4 \
-  --chdir /tmp --clearenv --setenv PATH /usr/bin --setenv HOME /tmp --setenv SWAP "${SWAP:-0}" /bin/bash -eu <<'SANDBOX'
+  --chdir /tmp --clearenv --setenv PATH /usr/bin --setenv HOME /tmp --setenv FRAME "${FRAME:-quadx}" --setenv REQUIRE_RPM "${REQUIRE_RPM:-1}" --setenv SWAP "${SWAP:-0}" /bin/bash -eu <<'SANDBOX'
 mkdir /tmp/ap
 cd /tmp/ap
 cat >quad.parm <<'PARAMETERS'
@@ -22,6 +22,13 @@ SERVO3_FUNCTION 35
 SERVO4_FUNCTION 36
 SIM_ESC_TELEM 1
 PARAMETERS
+case "$FRAME" in
+  quadx) ;;
+  plus) sed -i "s/FRAME_TYPE 1/FRAME_TYPE 0/" quad.parm ;;
+  h) sed -i "s/FRAME_TYPE 1/FRAME_TYPE 3/" quad.parm ;;
+  hexa|hexax) sed -i "s/FRAME_CLASS 1/FRAME_CLASS 2/" quad.parm; printf "SERVO5_FUNCTION 37\nSERVO6_FUNCTION 38\n" >>quad.parm; if [ "$FRAME" = hexa ]; then sed -i "s/FRAME_TYPE 1/FRAME_TYPE 0/" quad.parm; fi ;;
+  *) exit 2 ;;
+esac
 if [ "$SWAP" = 1 ]; then
   sed -i 's/SERVO1_FUNCTION 33/SERVO1_FUNCTION 34/;s/SERVO2_FUNCTION 34/SERVO2_FUNCTION 33/' quad.parm
 fi
@@ -62,6 +69,9 @@ for (const [id, opts] of [
     const auth = { authorized: true, actor: 'sitl' };
     const key = k;
     if (id === 'px') {
+      const { tuneReview, gainNames } = await import("/engine/dist/api/tune-review.js");
+      console.log("PX4 gain fields",gainNames.filter(n=>g.parameters.getParameter(k,n)), "policy",g.parameters.getParameter(k,"MC_AT_APPLY")?.value);
+      await assert.rejects(tuneReview(g,k,"start",{auth,firstSeenAtMs:v.firstSeenAtMs,pilotConfirmed:true}),/airborne/);
       await assert.rejects(g.flightControl.startAutoTune(key, v.firstSeenAtMs, auth), /airborne/);
       const sample = async (roll) =>
         g.inputs.joystick(key, { auth, deadman: true, sampleMs: Date.now(), pitch: 0, roll, yaw: 0, throttle: 0 });
@@ -93,7 +103,7 @@ for (const [id, opts] of [
       }
     }
     const p = identificationPlan(g, k);
-    if (p.rows.length !== 4) throw Error('Expected four motors');
+    if (p.rows.length !== (id === "ap" && process.env.FRAME.startsWith("hexa") ? 6 : 4)) throw Error('Unexpected motor count');
     if (id === 'ap' && process.env.SWAP === '1' && p.rows[0].channel !== 2)
       throw Error('Swapped assignment missing');
     console.log(JSON.stringify(p.rows));
@@ -106,7 +116,7 @@ for (const [id, opts] of [
         auth: { actor: 'sitl', authorized: true },
       });
       console.log(JSON.stringify(r));
-      if (!r.match || r.peakUs <= r.idleUs || (id === 'px' && !r.peakRpm)) throw Error('mismatch');
+      if (!r.match || r.peakUs <= r.idleUs || (id === 'px' && !r.peakRpm && process.env.REQUIRE_RPM !== '0')) throw Error('mismatch');
     }
   } catch (e) {
     console.log('FAIL', id, e.message);

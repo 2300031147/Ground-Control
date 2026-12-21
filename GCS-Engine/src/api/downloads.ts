@@ -31,7 +31,14 @@ export async function terrainTile(body: unknown) {
     throw new GcsError('VALIDATION_ERROR', 'Bad HGT dimensions');
   return { url, base64: bytes.toString('base64') };
 }
-const images = { Copter: 'arducopter', Plane: 'arduplane', Rover: 'ardurover', Sub: 'ardusub' };
+const images = {
+  AntennaTracker: 'antennatracker',
+  Helicopter: 'arducopter-heli',
+  Copter: 'arducopter',
+  Plane: 'arduplane',
+  Rover: 'ardurover',
+  Sub: 'ardusub',
+};
 export async function stableImage(body: unknown) {
   const { family, board, boardId, version } = z
     .strictObject({
@@ -39,18 +46,19 @@ export async function stableImage(body: unknown) {
         .string()
         .regex(/^\d+\.\d+\.\d+$/)
         .optional(),
-      family: z.enum(['Copter', 'Plane', 'Rover', 'Sub']),
+      family: z.enum(['Copter', 'Plane', 'Rover', 'Sub', 'Helicopter', 'AntennaTracker']),
       board: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
       boardId: z.int().positive(),
     })
     .parse(body);
   const url =
     'https://firmware.ardupilot.org/' +
-    family +
+    (family === 'Helicopter' ? 'Copter' : family) +
     '/stable' +
     (version ? '-' + version : '') +
     '/' +
     board +
+    (family === 'Helicopter' ? '-heli' : '') +
     '/' +
     images[family] +
     '.apj';
@@ -68,7 +76,7 @@ export async function stableImage(body: unknown) {
 
 const px4Asset = z.string().regex(/^[a-z0-9_-]{1,96}_default\.px4$/i);
 const px4Tag = z.string().regex(/^v\d+\.\d+\.\d+$/);
-export function px4Catalog(data: unknown) {
+export function px4Catalog(data: unknown, pin?: { file: string; sha256: string }) {
   const release = z
     .object({
       draft: z.literal(false),
@@ -77,21 +85,38 @@ export function px4Catalog(data: unknown) {
       assets: z.array(z.object({ name: z.string(), digest: z.string().nullish(), size: z.int() })),
     })
     .parse(data);
-  const images = release.assets.flatMap((asset) =>
-    px4Asset.safeParse(asset.name).success &&
-    asset.size > 0 &&
-    asset.size <= 8 * 1024 * 1024 &&
-    asset.digest?.match(/^sha256:[a-f0-9]{64}$/)
-      ? [{ file: asset.name, sha256: asset.digest.slice(7), bytes: asset.size }]
-      : [],
-  );
+  // Legacy release assets may lack a provider digest. Never override a published digest.
+  const images = release.assets
+    .map((asset) => {
+      if (!pin || asset.name !== pin.file) return asset;
+      const digest = 'sha256:' + pin.sha256;
+      if (asset.digest != null && asset.digest !== digest)
+        throw new GcsError('VALIDATION_ERROR', 'Pinned digest differs from release');
+      return { ...asset, digest };
+    })
+    .flatMap((asset) =>
+      px4Asset.safeParse(asset.name).success &&
+      asset.size > 0 &&
+      asset.size <= 8 * 1024 * 1024 &&
+      asset.digest?.match(/^sha256:[a-f0-9]{64}$/)
+        ? [{ file: asset.name, sha256: asset.digest.slice(7), bytes: asset.size }]
+        : [],
+    );
   if (!images.length) throw new GcsError('UNSUPPORTED', 'No default firmware images with published digests');
   return { release: release.tag_name, images };
 }
 export async function px4Stable(body: unknown) {
   const selection = z
     .union([
-      z.strictObject({ file: px4Asset, release: px4Tag, boardId: z.int().positive() }),
+      z.strictObject({
+        file: px4Asset,
+        release: px4Tag,
+        sha256: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/)
+          .optional(),
+        boardId: z.int().positive(),
+      }),
       z.strictObject({ release: px4Tag.optional() }),
     ])
     .parse(body);
@@ -100,7 +125,10 @@ export async function px4Stable(body: unknown) {
       (selection.release ? 'tags/' + selection.release : 'latest'),
     4 * 1024 * 1024,
   );
-  const catalog = px4Catalog(JSON.parse(upstream.toString()));
+  const catalog = px4Catalog(
+    JSON.parse(upstream.toString()),
+    'file' in selection && selection.sha256 ? { file: selection.file, sha256: selection.sha256 } : undefined,
+  );
   if (selection.release && selection.release !== catalog.release)
     throw new GcsError('CONFLICT', 'Unexpected release tag');
   if (!('file' in selection)) return catalog;

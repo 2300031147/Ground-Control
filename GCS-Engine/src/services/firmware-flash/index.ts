@@ -82,7 +82,20 @@ export function parseFirmwareImage(rawJsonBytes: Uint8Array): ParsedFirmwareImag
   if (!imageBytes.length || (doc.image_size !== undefined && doc.image_size !== imageBytes.length)) {
     throw new GcsError('VALIDATION_ERROR', 'Empty firmware or image_size mismatch');
   }
-  if (doc.extf_image || doc.extf_image_size) {
+  // Current APJ tools include a compressed empty stream on internal-only boards.
+  // Accept only a declared zero length with a complete, genuinely empty stream.
+  let external = Boolean(doc.extf_image || doc.extf_image_size);
+  if (doc.extf_image_size === 0 && typeof doc.extf_image === 'string' &&
+      /^[a-zA-Z0-9+/]{1,126}={0,2}$/.test(doc.extf_image)) {
+    try {
+      const packed = Buffer.from(doc.extf_image, 'base64');
+      const empty = zlib.inflateSync(packed, { maxOutputLength: 1, info: true }) as unknown as {
+        buffer: Buffer; engine: { bytesWritten: number };
+      };
+      external = empty.buffer.length !== 0 || empty.engine.bytesWritten !== packed.length;
+    } catch { external = true; }
+  }
+  if (external) {
     throw new GcsError('UNSUPPORTED', 'External flash images require a different uploader');
   }
   const format: 'apj' | 'px4' = doc.mav_autopilot === 3 || doc.format === 'apj' || doc.magic === 'APJFWv1' ? 'apj' : 'px4';
@@ -116,6 +129,7 @@ export class FirmwareFlashService implements ManagedService {
     baudRate?: number;
     firmwareBytes: Uint8Array;
     expectedBoardId: number;
+    inspectedGeometry?: {boardRev:number;flashSize:number};
     confirmErase: boolean;
     inspectOnly?: boolean;
     verifyInstalled?: boolean;
@@ -208,6 +222,9 @@ export class FirmwareFlashService implements ManagedService {
 
       if (boardId !== fw.boardId) {
         throw new GcsError('VALIDATION_ERROR', `Connected board ID ${boardId} != firmware board ID ${fw.boardId}`);
+      }
+      if (opts.inspectedGeometry && (boardRev!==opts.inspectedGeometry.boardRev||flashSize!==opts.inspectedGeometry.flashSize)) {
+        throw new GcsError('CONFLICT','Board revision or flash capacity changed after inspection');
       }
       if (blRev < 3 || !flashSize || flashSize > 16777216 || flashSize % 4 !== 0) {
         throw new GcsError('UNSUPPORTED', 'Unsupported bootloader revision or flash size');

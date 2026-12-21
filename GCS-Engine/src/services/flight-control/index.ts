@@ -222,15 +222,32 @@ export class FlightControlService implements ManagedService {
     vehicleKey: VehicleKey,
     altitudeM: number,
     auth: AuthorizationContext,
+    reference: "firmware" | "above-launch" = "firmware",
   ): Promise<FlightControlResult> {
     if (!Number.isFinite(altitudeM) || altitudeM <= 0 || altitudeM > 5000) {
       throw new GcsError('VALIDATION_ERROR', `Invalid takeoff altitude: ${altitudeM}`);
+    }
+    let target = altitudeM;
+    if (reference === 'above-launch') {
+      this.assertFlightControlAllowed(vehicleKey, 'flight:takeoff', auth);
+      const s = this.vehicles.getSession(vehicleKey);
+      const now = Date.now();
+      if (s.identity.firmwareFamily !== 'px4' || s.identity.mavType !== 2 ||
+          s.state.landedState !== 1 || now - s.state.landedReceivedAtMs > 2500 ||
+          s.connectionStatus !== 'connected' || now - s.lastHeartbeatAtMs > 2000 ||
+          this.vehicles.getActiveVehicleKey() !== vehicleKey) {
+        throw new GcsError('PRECONDITION_FAILED', 'Select a landed PX4 quad with current telemetry');
+      }
+      const pos = s.state.snapshot(now).flight.globalPosition;
+      if (pos.freshness !== 'current' || pos.validity !== 'valid' || !Number.isFinite(pos.value?.altMslM))
+        throw new GcsError('PRECONDITION_FAILED', 'Current launch altitude required');
+      target += pos.value!.altMslM;
     }
     return this.runFlightCommand(
       vehicleKey,
       'flight:takeoff',
       22, // MAV_CMD_NAV_TAKEOFF
-      [0, 0, 0, Number.NaN, Number.NaN, Number.NaN, altitudeM],
+      [0, 0, 0, Number.NaN, Number.NaN, Number.NaN, target],
       auth,
     );
   }

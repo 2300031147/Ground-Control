@@ -72,3 +72,29 @@ it('checks early transitions and QuadPlane fixed-wing orbit constraints',()=>{
  tight.plan.items.at(-1)!.altM=30;
  expect(tight.check).toThrow(/tight/);
 });
+it('applies aircraft wind limits and reserved distance before VTOL transition',()=>{
+ for(const px of [true,false]){
+ const {plan,check}=example(px)
+ const limits={tailwindMps:1,crosswindMps:2,maxCrosswindMps:5,maxTailwindMps:3,reserveM:5}
+ plan.landingEnvelope=limits
+ expect(check()).toContain('VTOL')
+ limits.tailwindMps=4
+ expect(check).toThrow(/Tailwind/)
+ limits.tailwindMps=1;limits.crosswindMps=6
+ expect(check).toThrow(/Crosswind/)
+ limits.crosswindMps=2;limits.reserveM=10000
+ expect(check).toThrow(/Reserve/)
+ }
+})
+it('rejects a fixed-wing descent inside the configured flare window and legacy sink violations',()=>{
+ const {plan}=example(false)
+ plan.items[1]!.command=21
+ const p=new Map([['TRIM_ARSPD_CM',{value:2000}],['TECS_SINK_MAX',{value:2}],['LAND_FLARE_SEC',{value:3}]])
+ const session={identity:{firmwareFamily:'ardupilot',mavType:1},parameterCache:p} as unknown as Parameters<typeof landingCheck>[1]
+ expect(landingCheck(plan,session)).toContain('approach')
+ p.set('LAND_FLARE_SEC',{value:35})
+ expect(()=>landingCheck(plan,session)).toThrow(/flare/)
+ p.set('LAND_FLARE_SEC',{value:3})
+ plan.landingEnvelope={tailwindMps:4,maxTailwindMps:5,crosswindMps:0,maxCrosswindMps:3,reserveM:5}
+ expect(()=>landingCheck(plan,session)).toThrow(/TECS_SINK_MAX/)
+})

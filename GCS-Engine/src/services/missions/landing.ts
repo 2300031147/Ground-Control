@@ -9,6 +9,11 @@ export function landingCheck(plan: MissionPlan, s: ReturnType<VehicleRegistry['g
   function requireCheck(ok: unknown, msg: string) {
     if (!ok) throw new GcsError('VALIDATION_ERROR', msg);
   }
+  const envelope=plan.landingEnvelope;
+  if(envelope){
+    requireCheck(envelope.crosswindMps<=envelope.maxCrosswindMps,'Crosswind exceeds the aircraft limit');
+    requireCheck(envelope.tailwindMps<=envelope.maxTailwindMps,'Tailwind exceeds the aircraft limit');
+  }
   const end = a.at(-1)!;
   const vtol = end.command === 85;
   const quadPlane =
@@ -23,6 +28,7 @@ export function landingCheck(plan: MissionPlan, s: ReturnType<VehicleRegistry['g
   else requireCheck(!pxVtol && !quadPlane, 'Use VTOL_LAND for this aircraft');
   if ([2, 3, 4, 13, 14, 15, 29, 35].includes(t) && !markers.length) {
     requireCheck([3, 6].includes(end.frame) && end.altM === 0, 'Use a relative LAND at zero for rotorcraft');
+    requireCheck(!envelope?.reserveM,'Use a horizontal reserve only for fixed-wing or VTOL approaches');
     return 'Rotorcraft LAND checked. Confirm the touchdown area and descent settings.';
   }
   requireCheck(
@@ -64,14 +70,18 @@ export function landingCheck(plan: MissionPlan, s: ReturnType<VehicleRegistry['g
     drop > 0 && distance > r && distance <= 50000 && Math.abs(end.latDeg) <= 85,
     'Invalid descent, radius or approach distance',
   );
-  const run = Math.sqrt(distance ** 2 - r ** 2),
-    angle = Math.atan2(drop, run) / rad;
+  const run = Math.sqrt(distance ** 2 - r ** 2)-(envelope?.reserveM??0);
+  requireCheck(run>0,'Reserve consumes the approach');
+  const angle = Math.atan2(drop, run) / rad;
   function param(name: string, legacy?: string) {
     const v = s.parameterCache.get(name)?.value ?? (legacy ? (s.parameterCache.get(legacy)?.value ?? 0) / 100 : 0);
     requireCheck(Number.isFinite(v) && v > 0, 'Sync a positive ' + name + ' limit before landing validation');
     return v;
   }
   const speed = px ? param('FW_AIRSPD_TRIM') : param('AIRSPEED_CRUISE', 'TRIM_ARSPD_CM');
+  requireCheck((envelope?.crosswindMps??0)<speed,'Crosswind exceeds trim speed');
+  // Use the adverse along-track component without crediting any headwind.
+  const groundSpeed=speed+(envelope?.tailwindMps??0);
   if (vtol) {
     const flags=px?0:s.parameterCache.get('Q_OPTIONS')?.value;
     requireCheck(Number.isInteger(flags),'Sync Q_OPTIONS for the QuadPlane approach');
@@ -85,7 +95,7 @@ export function landingCheck(plan: MissionPlan, s: ReturnType<VehicleRegistry['g
       'Use a direct approach waypoint without hold or pass radius',
     );
     const decel = param(px ? 'VT_B_DEC_MSS' : 'Q_TRANS_DECEL');
-    const brake = speed ** 2 / (2 * decel);
+    const brake = groundSpeed ** 2 / (2 * decel);
     const acceptance = param(px ? 'NAV_ACC_RAD' : 'WP_RADIUS');
     requireCheck(
       run > brake + acceptance,
@@ -117,12 +127,16 @@ export function landingCheck(plan: MissionPlan, s: ReturnType<VehicleRegistry['g
       ' m · estimated braking ' +
       brake.toFixed(1) +
       ' m at ' +
-      speed +
+      groundSpeed +
       ' m/s · ' +
       (orbit?'Verify turn space and pad elevation.':start.altM.toFixed(1)+' m approach height relative to home. Check pad elevation.')
     );
   }
-  const sink = (speed * drop) / run;
+  const sink = (groundSpeed * drop) / run;
+  const flareTime=s.parameterCache.get(px?'FW_LND_FL_TIME':'LAND_FLARE_SEC')?.value;
+  const flareAlt=s.parameterCache.get(px?'FW_LND_FLALT':'LAND_FLARE_ALT')?.value;
+  if(flareTime && flareTime>0) requireCheck(run/groundSpeed>flareTime,'Approach starts inside the flare time window');
+  if(flareAlt && flareAlt>0) requireCheck(drop>flareAlt,'Approach starts below flare height');
   if (px) {
     requireCheck(start.param4 === 1 && r > 0, 'Use explicit loiter radius and tangent exit');
     const bank = param('FW_R_LIM');
@@ -130,6 +144,7 @@ export function landingCheck(plan: MissionPlan, s: ReturnType<VehicleRegistry['g
       bank < 90 && r >= speed ** 2 / (9.80665 * Math.tan(bank * rad)),
       'Loiter radius requires excessive bank at trim speed',
     );
+    if(envelope&&s.parameterCache.has('FW_T_SINK_MAX')) requireCheck(sink<=param('FW_T_SINK_MAX'),'Estimated descent exceeds FW_T_SINK_MAX');
     requireCheck(angle <= param('FW_LND_ANG'), 'Approach exceeds FW_LND_ANG');
   } else requireCheck(sink <= param('TECS_SINK_MAX'), 'Estimated descent exceeds TECS_SINK_MAX');
   return (
@@ -141,7 +156,7 @@ export function landingCheck(plan: MissionPlan, s: ReturnType<VehicleRegistry['g
     '° · ' +
     sink.toFixed(2) +
     ' m/s descent at ' +
-    speed +
-    ' m/s in still air. Verify terrain, wind, flare and runway independently.'
+    groundSpeed +
+    ' m/s estimated groundspeed. Verify terrain, wind, flare and runway independently.'
   );
 }

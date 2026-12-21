@@ -50,3 +50,10 @@ it('converts Overpass lat/lon and rejects incomplete map responses', async () =>
     fetchMock.mockRestore();
   }
 });
+it('permits a pinned older release asset without replacing a published digest', () => {
+  const pin = { file: image.name, sha256: '2'.repeat(64) };
+  const legacy = { ...release, tag_name: 'v1.14.1', assets: [{ ...image, digest: null }] };
+  expect(px4Catalog(legacy, pin).images[0]?.sha256).toBe(pin.sha256);
+  expect(() => px4Catalog(release, pin)).toThrow(/differs/);
+  expect(() => px4Catalog(legacy, { ...pin, file: 'other_default.px4' })).toThrow();
+});
