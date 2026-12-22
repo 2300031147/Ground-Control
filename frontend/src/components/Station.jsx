@@ -10,7 +10,6 @@ import {
   useRead,
   useTask,
   auth,
-  download,
 } from './Tools.jsx';
 const tabs = {
   general: 'General',

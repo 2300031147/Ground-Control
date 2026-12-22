@@ -8,7 +8,7 @@ import {rotations as orientations} from '../planning/rotations.js';
 import {Maintenance} from './VehicleLab.jsx';
 import { CalibrationChoices } from './FirmwareSetup.jsx';
 import { copter } from '../planning/firmware.js';
-import { extraSections, Overview, Firmware } from './SetupTools.jsx';
+import { extraSections, Overview } from './SetupTools.jsx';
 import {
   Compass,
   Cpu,
@@ -25,6 +25,7 @@ import {
   ShieldAlert,
   ArrowLeft,
 } from 'lucide-react';
+const Firmware = React.lazy(() => import('./Firmware.jsx'));
 const Bench = React.lazy(()=>import('./Bench.jsx').then(m=>({default:m.Bench})));
 const ParameterWorkspace = React.lazy(() => import('./ParameterWorkspace.jsx'));
 import { current } from '../api/useFlightData.js';
@@ -103,6 +104,7 @@ const fmt = (n, digits = 2) => (Number.isFinite(n) ? n.toFixed(digits) : '—');
 
 export default function CalibrationDashboard({
   section,
+  flightMap,
   joystickSettings,
   setSection,
   activeVehicleKey: key,
@@ -129,6 +131,7 @@ export default function CalibrationDashboard({
   const [setup, setSetup] = useState(null);
   const [session, setSession] = useState(null);
   const [error, setError] = useState('');
+  const [waitingQuick,setWaitingQuick]=useState(false);
   const [busy, setBusy] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [flightModes, setFlightModes] = useState([]);
@@ -283,25 +286,40 @@ export default function CalibrationDashboard({
       return onShowToast('Check capacity and voltage thresholds');
     save({ BATT_CAPACITY: battCapacityMah, BATT_LOW_VOLT: lowVoltWarn, BATT_CRT_VOLT: critVoltFail });
   };
+  const compassProps={
+    flightMap,
+    receivers:[current(snap?.gps?.[0]),current(snap?.gps?.[1])],
+    blocked:waitingQuick?'Waiting for the controller to acknowledge quick calibration…':
+      active?'Finish or cancel the current calibration first.':
+      !trusted?'Read only. Select Trust controller above to enable calibration.':
+      busy||syncing?'Waiting for setup to finish…':
+      !ready?'Check the connection and confirm the controller is disarmed.':''
+  };
   const startCalibrationWorkflow = (type, options = {}) =>
     run(async () => {
       if (!ready || active || !setup?.calibrations.some((c) => c.type === type && c.supported))
         throw Error('Check trust, disarmed state and supported calibrations');
       if (
         !window.confirm(
-          'Start ' + type + ' calibration on ' + key + '? Remove propellers and secure the vehicle first.',
+          type==='fixed_yaw_compass'
+            ? 'Confirm the Cube points to true north (0°) and is level and still at '+options.latitude+', '+options.longitude+'. Remove propellers before starting. Apply quick compass calibration to '+key+'?'
+            : 'Start ' + type + ' calibration on ' + key + '? Remove propellers and secure the vehicle first.',
         )
       )
         return;
-      setSession(
-        await request('calibration/start', {
+      const quick=type==='fixed_yaw_compass';
+      if(quick)setWaitingQuick(true);
+      try {
+      const result=await request('calibration/start', {
           type,
           auth,
-          timeoutMs: 300000,
+          timeoutMs: quick?15000:300000,
           ...options,
           ...(type === 'compass' && !px4 ? { reviewCompass: true } : {}),
-        }),
-      );
+        });
+      setSession(result);
+      if(quick)onShowToast(result.state==='Completed'?'Controller accepted quick calibration':result.failureReason||result.state);
+      } finally { if(quick)setWaitingQuick(false); }
     });
   const confirmCalibrationStep = () =>
     run(async () => {
@@ -422,7 +440,9 @@ export default function CalibrationDashboard({
         </nav>}
       {section === 'firmware' ? (
         <main className="cal-workspace">
-          <Firmware />
+          <React.Suspense fallback={<p>Loading firmware tools…</p>}>
+            <Firmware controller={isLive ? vehicle : null} />
+          </React.Suspense>
         </main>
       ) : parametersOpen ? (
         <React.Suspense fallback={<main className="cal-workspace">Loading parameter controls…</main>}>
@@ -495,12 +515,12 @@ export default function CalibrationDashboard({
                       )}
                       <div>
                         <div style={{ fontWeight: 600, fontSize: 12.5 }}>
-                          {session.type.toUpperCase()} — {session.state} ({session.progressPct}%)
+                          {session.type==='fixed_yaw_compass'?'Fast compass calibration':session.type.toUpperCase()} — {session.state} ({session.progressPct}%)
                         </div>
                         <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
                           {session.failureReason ||
                             session.operatorPrompt ||
-                            (active ? 'Waiting for firmware' : session.state)}
+                            (active ? 'Waiting for firmware' : session.type==='fixed_yaw_compass'&&session.state==='Completed'?'Controller accepted the north-facing calibration.':session.state)}
                         </div>
                       </div>
                     </div>
@@ -555,7 +575,7 @@ export default function CalibrationDashboard({
               {section==='diagnostics'&&<SensorChecks id={key} setup={setup} snap={snap} enabled={ready&&!active&&setup?.indexed} apply={apply}/>}
               {section==='maintenance'&&<Maintenance controller={vehicle} snap={snap} ready={ready&&!active} setup={setup}/>}
               {section === 'calibrationOptions' && (
-                <CalibrationChoices key={key+vehicle.firstSeenAtMs} setup={setup} disabled={!ready || active} start={startCalibrationWorkflow} />
+                <CalibrationChoices compassProps={compassProps} key={key+vehicle.firstSeenAtMs} setup={setup} disabled={!ready || active} start={startCalibrationWorkflow} />
               )}
               {section==='overview'&&<SetupSummary vehicle={vehicle} snap={snap} setup={setup} px4={px4} select={setSection} warnings={warnings}/>}
               {section==='joystick'&&<div className="tools"><Stick id={key} settings={joystickSettings}/></div>}
@@ -690,7 +710,7 @@ export default function CalibrationDashboard({
                 </div>
               )}
 
-              {section==='gps'&&<CompassControls gpsPage receivers={[current(snap.gps?.[0]),current(snap.gps?.[1])]} key={'gps'+key+vehicle.firstSeenAtMs} setup={setup} gps={current(snap.gps?.[0])} disabled={!ready||active} start={startCalibrationWorkflow} save={save}/>}
+              {section==='gps'&&<CompassControls gpsPage key={'gps'+key+vehicle.firstSeenAtMs} setup={setup} {...compassProps} disabled={!ready||active} start={startCalibrationWorkflow} save={save}/>}
               {/* 3. COMPASS */}
               {section === 'compass' && (
                 <div className="cal-panel-stack">
@@ -700,7 +720,7 @@ export default function CalibrationDashboard({
                       <p className="cal-desc">Calibrate away from metal and magnetic interference.</p>
                     </div>
                   </div>
-                  <CompassControls gps={current(snap.gps?.[0])} key={key+vehicle.firstSeenAtMs} setup={setup} disabled={!ready||active} start={startCalibrationWorkflow}/>
+                  <CompassControls {...compassProps} key={key+vehicle.firstSeenAtMs} setup={setup} disabled={!ready||active} start={startCalibrationWorkflow}/>
 
                   <details><summary>Orientation and magnetic field</summary>
                   <div className="cal-grid-2">

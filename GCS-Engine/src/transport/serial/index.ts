@@ -1,7 +1,13 @@
+import { linuxUsbPorts } from './linux.js';
 import { SerialPort, SerialPortMock } from 'serialport';
 import type { EventEmitter } from 'node:events';
 import { GcsError, type LinkConnectionState, type LinkStats, type SerialLinkConfig } from '../../models/index.js';
-import { LinkStatsTracker, type SerialDeviceInfo, type TransportCallbacks, type TransportLink } from '../interfaces/index.js';
+import {
+  LinkStatsTracker,
+  type SerialDeviceInfo,
+  type TransportCallbacks,
+  type TransportLink,
+} from '../interfaces/index.js';
 
 export interface SerialPortLike extends EventEmitter {
   isOpen: boolean;
@@ -15,15 +21,34 @@ export type SerialPortFactory = (config: SerialLinkConfig) => SerialPortLike;
 
 export async function discoverSerialDevices(): Promise<SerialDeviceInfo[]> {
   try {
-    const ports = await SerialPort.list();
-    return ports.map((p) => ({
+    const linux = process.platform === 'linux';
+    const ports = await SerialPort.list().catch((error) => {
+      if (!linux) throw error;
+      return [];
+    });
+    const devices: SerialDeviceInfo[] = ports.map((p) => ({
       path: p.path,
       manufacturer: p.manufacturer,
       serialNumber: p.serialNumber,
       vendorId: p.vendorId,
       productId: p.productId,
       pnpId: p.pnpId,
+      friendlyName: 'friendlyName' in p && typeof p.friendlyName === 'string' ? p.friendlyName : undefined,
     }));
+    if (linux) {
+      for (const usb of await linuxUsbPorts()) {
+        const match = devices.find((d) => d.path === usb.path);
+        if (!match) devices.push(usb);
+        else {
+          match.vendorId ??= usb.vendorId;
+          match.productId ??= usb.productId;
+          match.manufacturer ??= usb.manufacturer;
+          match.serialNumber ??= usb.serialNumber;
+          match.pnpId ??= usb.pnpId;
+        }
+      }
+    }
+    return devices;
   } catch (err) {
     throw new GcsError('TRANSPORT_ERROR', 'Failed to list serial devices', { cause: err });
   }
@@ -82,9 +107,10 @@ export class SerialTransportLink implements TransportLink {
       }, timeoutMs);
 
       port.on('data', (chunk: Buffer | Uint8Array) => {
-        const view = chunk instanceof Buffer
-          ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
-          : new Uint8Array(chunk);
+        const view =
+          chunk instanceof Buffer
+            ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+            : new Uint8Array(chunk);
         this.stats.onBytesReceived(view.byteLength);
         this.callbacks.onData(this.id, view, Date.now());
       });
@@ -112,8 +138,12 @@ export class SerialTransportLink implements TransportLink {
 
       port.open((err) => {
         if (settled || this.manualDisconnect) {
-          if(port.isOpen)port.close(()=>{});
-          if(!settled){settled=true;clearTimeout(timer);reject(new GcsError('TRANSPORT_ERROR','Serial open cancelled'))}
+          if (port.isOpen) port.close(() => {});
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            reject(new GcsError('TRANSPORT_ERROR', 'Serial open cancelled'));
+          }
           return;
         }
         settled = true;

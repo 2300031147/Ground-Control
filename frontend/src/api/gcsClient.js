@@ -68,7 +68,7 @@ export function connectGcsEvents(onEvent, onStatus) {
     return () => {};
   }
 
-  ws.onopen = () => onStatus?.('connected');
+  ws.onopen = () => !closed && onStatus?.('connected');
   ws.onerror = () => !closed && onStatus?.('error', 'Backend connection refused');
   ws.onclose = () => {
     if (!closed) onStatus?.('disconnected');

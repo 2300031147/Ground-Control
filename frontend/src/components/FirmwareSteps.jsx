@@ -1,0 +1,218 @@
+import React from 'react';
+import { auth, Section, vehicle, station, download } from './Tools.jsx';
+import { currentReview } from '../planning/firmwareReview.js';
+
+export function ControllerBackup({ controller, identity, backups, locked, discovery }) {
+  const live = controller?.identity;
+  const discoveryProblem =
+    discovery.error ||
+    discovery.data?.error ||
+    discovery.data?.ports.find((p) => p.state === 'retry' || p.state === 'paused')?.detail;
+  return (
+    <Section
+      title={
+        live
+          ? [identity.firmwareFamily, identity.firmwareVersion?.formatted, 'System ' + identity.systemId]
+              .filter(Boolean)
+              .join(' · ')
+          : 'No active controller'
+      }
+    >
+      {live && (
+        <button
+          disabled={locked || controller.armed !== false}
+          onClick={() =>
+            backups.run(async () => {
+              const id = identity.vehicleKey;
+              const setup = await vehicle(id, 'setup');
+              if (!setup.indexed || setup.vehicle.firstSeenAtMs !== controller.firstSeenAtMs)
+                throw Error('Sync parameters for this controller before backup.');
+              const exported = await vehicle(id, 'parameters/export');
+              if (!exported.text?.trim()) throw Error('No parameters available');
+              download(id.replaceAll(':', '-') + '-before-update.param', exported.text);
+              return 'Parameter export requested. Check the saved file before disconnecting.';
+            })
+          }
+        >
+          Download parameter backup
+        </button>
+      )}
+      {backups.feedback}
+      {!live && discoveryProblem && <p role="alert">{discoveryProblem}</p>}
+      {!live && discovery.data?.enabled === false && (
+        <p role="status">USB auto-detection is off. Enable it in Connections.</p>
+      )}
+      {!live && identity && (
+        <p>
+          Last connected controller · {identity.firmwareFamily} · System {identity.systemId}. Verify the USB board
+          before installing.
+        </p>
+      )}
+      <p>
+        Remove propellers and maintain stable power. Disconnect telemetry and other flight links before USB
+        inspection. Never flash through a radio.
+      </p>
+    </Section>
+  );
+}
+
+export function BoardSelector({ detection, target, board, candidates, targetConflict, onBoard, onModel }) {
+  return (
+    <>
+      {' '}
+      {detection.conflict && (
+        <p role="alert">Reported board ID and USB identity disagree. Reconnect the correct controller.</p>
+      )}
+      <label>
+        {detection.target ? 'Detected board' : 'Select exact board'}
+        <select
+          value={target?.name ?? ''}
+          disabled={detection.conflict || !!(detection.boardId && !detection.candidates.length)}
+          onChange={(e) => onModel(e.target.value)}
+        >
+          <option value="">
+            {detection.boardId ? 'Board ID ' + detection.boardId + ' · Confirm model' : 'Choose hardware'}
+          </option>
+          {candidates.map((b) => (
+            <option value={b.name} key={b.id + ':' + b.name}>
+              {b.name} · ID {b.id}
+            </option>
+          ))}
+        </select>
+      </label>
+      {!detection.boardId && !target && (
+        <details>
+          <summary>Unlisted hardware</summary>
+          <label>
+            Board ID from manufacturer
+            <input type="number" min="1" step="1" value={board} onChange={(e) => onBoard(e.target.value)} />
+          </label>
+        </details>
+      )}
+      {detection.boardId && !detection.target && (
+        <p>Hardware ID {detection.boardId} needs an exact model check. No image has been chosen automatically.</p>
+      )}
+      {targetConflict && <p role="alert">Installation blocked until the hardware and package match.</p>}
+    </>
+  );
+}
+
+export function BootloaderCheck({
+  linked,
+  links,
+  port,
+  ports,
+  device,
+  devices,
+  secured,
+  secure,
+  setPort,
+  eligible,
+  inspect,
+}) {
+  return (
+    <Section title="2 · Check USB bootloader">
+      {linked && <p role="status">{links.error || 'Waiting for all vehicle connections to close.'}</p>}
+      <label>
+        Direct USB device
+        <select
+          value={port}
+          onChange={(e) => {
+            setPort(e.target.value);
+            secure(false);
+          }}
+        >
+          <option value="">Select bootloader port</option>
+          {ports.map((d) => (
+            <option key={d.path} value={d.path} disabled={!d.serialNumber || !d.vendorId}>
+              {d.path} · {d.manufacturer} · {d.serialNumber || 'Missing USB serial'}
+            </option>
+          ))}
+        </select>
+      </label>
+      {!ports.length && !devices.error && <p>No direct USB target detected. Radio adapters are excluded.</p>}
+      {devices.error && <p role="alert">{devices.error}</p>}
+      <label>
+        <input
+          type="checkbox"
+          disabled={linked || !device}
+          checked={secured}
+          onChange={(e) => secure(e.target.checked)}
+        />{' '}
+        Direct USB bootloader, propellers removed and power secured
+      </label>
+      <div className="tool-row">
+        <button disabled={!eligible} onClick={() => inspect(true)}>
+          Compare installed CRC
+        </button>
+        <button disabled={!eligible} onClick={() => inspect(false)}>
+          Inspect board and package
+        </button>
+      </div>
+    </Section>
+  );
+}
+
+export function EraseReview({ review, device, file, now, locked, run, invalidate, secure }) {
+  const [backup, confirmBackup] = React.useState(false);
+  return (
+    <Section title="3 · Review before erase">
+      <p>
+        {file.name} · Board {review.boardId} rev {review.boardRev} · {review.port} · USB {review.serial}
+      </p>
+      <p>
+        {review.imageSize} bytes / {review.flashSize} bytes · Review expires in{' '}
+        {Math.ceil((review.expires - now) / 1000)} s
+      </p>
+      <code>{review.sha256}</code>
+      <label>
+        <input type="checkbox" checked={backup} onChange={(e) => confirmBackup(e.target.checked)} /> I verified the
+        target and completed the backup.
+      </label>
+      <div className="tool-row">
+        <button
+          disabled={locked}
+          onClick={() => {
+            invalidate();
+            run(() => station('recovery/cancel', {}));
+          }}
+        >
+          Discard review
+        </button>
+        <button
+          disabled={!backup || locked}
+          onClick={() =>
+            run(async () => {
+              if (
+                !window.confirm(
+                  'Erase board ' +
+                    review.boardId +
+                    ' (USB ' +
+                    review.serial +
+                    ') and install ' +
+                    file.name +
+                    '? Keep USB power connected until verification finishes.',
+                )
+              )
+                return;
+              invalidate();
+              secure(false);
+              if (!currentReview(review, device, Date.now()))
+                throw Error('Review expired. Inspect the board again.');
+              const result = await station('recovery/execute', {
+                ticket: review.ticket,
+                auth,
+                confirmErase: true,
+                confirmBackup: true,
+              });
+              if (!result.crcVerified) throw Error('Flash verification was not confirmed.');
+              return 'CRC verified. Reconnect and check the firmware version, settings and sensor status before use.';
+            })
+          }
+        >
+          Erase and install
+        </button>
+      </div>
+    </Section>
+  );
+}

@@ -22,7 +22,7 @@ it('recognizes named controller variants without claiming their peripherals', ()
   expect(flightUsb(radio)).toBe(false);
   expect(radioUsb(radio)).toBe(true);
 });
-it('plug, wait for heartbeat, disconnect, replug and respect manual stop', async () => {
+it.each([cube, {path:'COM15',pnpId:'USB\\VID_2DAE&PID_1058&MI_00\\123',serialNumber:'123'}])('plug $path, wait for heartbeat, disconnect, replug and respect manual stop', async (cube) => {
   let port: SerialPortMock;
   SerialPortMock.binding.createPort(cube.path, { record: true });
   const g = createGcsEngine(
@@ -67,6 +67,10 @@ it('plug, wait for heartbeat, disconnect, replug and respect manual stop', async
     await usb.scan();
     expect(usb.status().ports[0]?.state).toBe('connected');
     expect(g.vehicles.listVehicles()[0]?.identity.trusted).toBe(false);
+    port!.emit('data',Buffer.from(encoder.encode('AUTOPILOT_VERSION',{
+      board_version:1063*65536+1,vendor_id:0x2dae,product_id:0x1058,
+    },{version:2,sysId:1,compId:1,seq:12})));
+    expect(g.vehicles.getVehicle(key).identity.hardware).toMatchObject({apjBoardId:1063,vendorId:0x2dae,productId:0x1058});
     usb.manual(id);
     await g.connections.disconnect(id);
     await usb.scan();
@@ -269,4 +273,16 @@ it('scans baud passively, rotates same-ID sessions on UID change or silence, pre
     await usb.stop();
     await g.engine.stop();
   }
+});
+
+it('classifies Windows COM descriptors without a Linux product string',()=>{
+ const windows={path:'COM15',pnpId:'USB\\VID_2DAE&PID_1058&MI_00\\7&ABC'};
+ expect(flightUsb(windows)).toBe(true);
+ expect(flightUsb({...windows,pnpId:windows.pnpId.replace('MI_00','MI_01')})).toBe(false);
+ expect(flightUsb({...windows,friendlyName:'CubeOrangePlus-BL (COM15)'})).toBe(false);
+ expect(flightUsb({path:'COM7',friendlyName:'Crossflight (COM7)'})).toBe(true);
+ expect(flightUsb({path:'COM12',vendorId:'1209',productId:'5741'})).toBe(true);
+ expect(flightUsb({path:'COM6',pnpId:'USB\\VID_0483&PID_5740'})).toBe(false);
+ expect(radioUsb({path:'COM13',pnpId:'FTDIBUS\\VID_0403+PID_6001+ABC'})).toBe(true);
+ expect(radioUsb({path:'COM14',pnpId:'USB\\VID_10C4&PID_EA60&MI_01'})).toBe(false);
 });

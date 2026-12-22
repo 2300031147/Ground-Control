@@ -3,6 +3,7 @@ import type { LinkConfig, LinkConnectionState, LinkStats, TransportType } from '
 export interface SerialDeviceInfo {
   path: string;
   manufacturer?: string;
+  friendlyName?: string;
   serialNumber?: string;
   vendorId?: string;
   productId?: string;

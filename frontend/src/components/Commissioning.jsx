@@ -1,6 +1,6 @@
 import {MotorIdentification} from './MotorIdentification.jsx';
 import React, { useState, useEffect } from 'react';
-import { auth, download, fmt, useTask, vehicle } from './Tools.jsx';
+import { download, fmt, useTask, vehicle } from './Tools.jsx';
 import { sensorReport } from '../planning/sensors.js';
 import { rotations } from '../planning/rotations.js';
 const poses = [

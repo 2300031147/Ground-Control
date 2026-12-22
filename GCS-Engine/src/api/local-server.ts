@@ -1,3 +1,6 @@
+import { dispatchVehicleAction } from './vehicle-actions.js';
+import { encodeWsTextFrame } from './websocket-frame.js';
+import { AuthSchema, ParamSetBodySchema } from './request-schemas.js';
 import {px4Catalog} from '../services/parameters/px4-catalog.js';
 import {UsbDiscovery} from './usb.js';
 import { Recovery,inspectPackage } from './recovery.js';
@@ -19,12 +22,9 @@ import type stream from 'node:stream';
 import { z } from 'zod';
 import {
   GcsError,
-  type AuthorizationContext,
-  type CalibrationType,
   type LinkConfig,
   type VehicleKey,
 } from '../models/index.js';
-import type { CommandRequest, MissionPlan } from '../services/index.js';
 import type { GcsBackendApi } from './index.js';
 
 export interface LocalApiServerOptions {
@@ -33,47 +33,6 @@ export interface LocalApiServerOptions {
   authToken: string; // mandatory Bearer token (min 16 chars)
   maxBodyBytes?: number;
   allowCorsOrigin?: string; // optional e.g. 'http://localhost:5173' for local React dev server
-}
-
-const AuthSchema = z.object({
-  authorized: z.literal(true),
-  actor: z.string().min(1).max(128),
-  reason: z.string().max(512).optional(),
-});
-
-const ParamSetBodySchema = z.object({
-  value: z.number().finite(),
-  actor: z.string().min(1).max(128),
-  authorized: z.literal(true),
-});
-
-const CommandBodySchema = z.object({
-  command: z.number().int().min(1).max(65535),
-  params: z.array(z.number().finite().optional()).max(7).optional(),
-  actor: z.string().min(1).max(128).optional(),
-  authorized: z.boolean().optional(),
-});
-
-function encodeWsTextFrame(text: string): Buffer {
-  const payload = Buffer.from(text, 'utf8');
-  const len = payload.length;
-  let header: Buffer;
-  if (len < 126) {
-    header = Buffer.allocUnsafe(2);
-    header[0] = 0x81;
-    header[1] = len;
-  } else if (len < 65536) {
-    header = Buffer.allocUnsafe(4);
-    header[0] = 0x81;
-    header[1] = 126;
-    header.writeUInt16BE(len, 2);
-  } else {
-    header = Buffer.allocUnsafe(10);
-    header[0] = 0x81;
-    header[1] = 127;
-    header.writeBigUInt64BE(BigInt(len), 2);
-  }
-  return Buffer.concat([header, payload]);
 }
 
 function constantTimeEquals(a: string, b: string): boolean {
@@ -648,151 +607,12 @@ export class LocalApiServer {
           return;
         }
 
-        // Commands
-        if (method === 'POST' && subPath === 'commands') {
-          const parsed = CommandBodySchema.parse(await this.readJsonBody(req));
-          const auth: AuthorizationContext | undefined = parsed.authorized
-            ? { authorized: true, actor: parsed.actor ?? 'local-api' }
-            : undefined;
-          const out = await this.gcs.commands.sendCommand(
-            vKey,
-            { command: parsed.command, params: parsed.params as CommandRequest['params'] },
-            auth,
-          );
-          this.sendJson(res, 200, out);
-          return;
-        }
-
-        // Calibration
-        if (method === 'GET' && subPath === 'calibration/supported') {
-          this.sendJson(res, 200, { supported: this.gcs.calibration.getSupportedCalibrations(vKey) });
-          return;
-        }
-        if (method === 'GET' && subPath === 'calibration/sessions') {
-          this.sendJson(res, 200, { sessions: this.gcs.calibration.listSessions(vKey) });
-          return;
-        }
-        if (method === 'POST' && subPath === 'calibration/start') {
-          const body = z
-            .object({
-              headingDeg: z.number().min(0).lt(360).optional(),
-              latitude: z.number().min(-90).max(90).optional(),
-              longitude: z.number().min(-180).max(180).optional(),
-              propellersRemoved: z.literal(true).optional(),
-              batteryDisconnected: z.literal(true).optional(),
-              compassMask: z.number().int().min(0).max(255).optional(),
-              reviewCompass: z.boolean().optional(),
-              timeoutMs: z.number().int().min(1000).max(900000).optional(),
-              type: z.enum(['accelerometer', 'simple_accelerometer', 'fixed_yaw_compass', 'esc', 'gyroscope', 'compass', 'level_horizon', 'radio', 'barometer', 'airspeed']),
-              auth: AuthSchema,
-            })
-            .parse(await this.readJsonBody(req));
-          const session = await this.gcs.calibration.startCalibration(vKey, body.type as CalibrationType, body.auth, body);
-          this.sendJson(res, 200, session);
-          return;
-        }
-
-        // Missions
-        if (method === 'GET' && subPath === 'missions') {
-          const mType = z.enum(['mission','fence','rally']).parse(url.searchParams.get('type') ?? 'mission');
-          this.sendJson(res, 200, { plan: this.gcs.missions.getCachedMission(vKey, mType) });
-          return;
-        }
-        if (method === 'POST' && subPath === 'missions/upload') {
-          const body = z
-            .object({ plan: z.unknown(), auth: AuthSchema })
-            .parse(await this.readJsonBody(req));
-          await this.gcs.missions.uploadMission(vKey, body.plan as MissionPlan, body.auth);
-          this.sendJson(res, 200, { uploaded: true });
-          return;
-        }
-        if (method === 'POST' && subPath === 'missions/download') {
-          const body = await this.readJsonBody(req);
-          const mType = z.enum(['mission','fence','rally']).parse(body.type ?? 'mission');
-          this.sendJson(res, 200, { plan: await this.gcs.missions.downloadMission(vKey, mType) });
-          return;
-        }
-        if (method === 'POST' && subPath === 'missions/clear') {
-          const body = z
-            .object({ type: z.enum(['mission', 'fence', 'rally']).default('mission'), auth: AuthSchema })
-            .parse(await this.readJsonBody(req));
-          await this.gcs.missions.clearMission(vKey, body.type, body.auth);
-          this.sendJson(res, 200, { cleared: true });
-          return;
-        }
-
-        // Camera & Gimbal
-        if (method === 'POST' && subPath === 'camera/capture') {
-          const body = z
-            .object({ intervalS: z.number().min(0).optional(), totalImages: z.int().min(1).max(1000).optional(), targetCompId:z.int().min(1).max(255).optional(), auth: AuthSchema })
-            .parse(await this.readJsonBody(req));
-          this.sendJson(
-            res,
-            200,
-            await this.gcs.camera.startImageCapture(vKey, body.auth, {
-              intervalS: body.intervalS,
-              totalImages: body.totalImages,
-              targetCompId: body.targetCompId,
-            }),
-          );
-          return;
-        }
-        if (method === 'POST' && subPath === 'gimbal/pitch-yaw') {
-          const body = z
-            .object({ pitchDeg: z.number().min(-90).max(90), yawDeg: z.number().min(-180).max(180), targetCompId:z.int().min(1).max(255).optional(), auth: AuthSchema })
-            .parse(await this.readJsonBody(req));
-          this.sendJson(res, 200, await this.gcs.camera.setGimbalPitchYaw(vKey, body.pitchDeg, body.yawDeg, body.auth, body.targetCompId));
-          return;
-        }
-
-        // Flight Control (still gated by allowFlightControlCommands)
-        if (method === 'POST' && subPath === 'setup/motor-test') {
-          const body = z.strictObject({
-            auth: AuthSchema, motor: z.number(), percent: z.number(), durationMs: z.number(), propellersRemoved: z.literal(true),
-          }).parse(await this.readJsonBody(req));
-          if (this.gcs.calibration.listSessions(vKey).some(s => s.endedAtMs === null)) {
-            throw new GcsError('CONFLICT', 'Calibration in progress');
-          }
-          const { auth, ...request } = body;
-          const result = await this.gcs.flightControl.testMotor(vKey, request, auth);
-          this.sendJson(res, result.accepted ? 200 : 409, result);
-          return;
-        }
-        if (method === 'POST' && subPath === 'setup/esc-next-boot') {
-          const body = z.strictObject({
-            auth: AuthSchema, propellersRemoved: z.literal(true), confirmNextBoot: z.literal(true),
-            mode: z.union([z.literal(1), z.literal(2), z.literal(3)]),
-          }).parse(await this.readJsonBody(req));
-          if (this.gcs.vehicles.getVehicle(vKey).identity.firmwareFamily !== 'ardupilot') {
-            throw new GcsError('UNSUPPORTED', 'ESC startup modes require ArduPilot');
-          }
-          const parameter = await this.gcs.parameters.scheduleEscCalibration(vKey, body.mode, body.auth, body);
-          this.sendJson(res, 200, { parameter, rebooted: false, calibrationVerified: false });
-          return;
-        }
-        if (method === 'POST' && subPath === 'flight/arm') {
-          const body = z.object({ arm: z.boolean(), force: z.boolean().optional(), auth: AuthSchema }).parse(await this.readJsonBody(req));
-          this.sendJson(res, 200, await this.gcs.flightControl.armDisarm(vKey, body.arm, body.auth, body.force));
-          return;
-        }
-        if (method === 'POST' && subPath === 'flight/mode') {
-          const body = z.object({ mode: z.union([z.string(), z.number()]), auth: AuthSchema }).parse(await this.readJsonBody(req));
-          this.sendJson(res, 200, await this.gcs.flightControl.setFlightMode(vKey, body.mode, body.auth));
-          return;
-        }
-        if (method === 'POST' && subPath === 'flight/takeoff') {
-          const body = z.object({ altitudeM: z.number(), reference:z.enum(['firmware','above-launch']).optional(), auth: AuthSchema }).parse(await this.readJsonBody(req));
-          this.sendJson(res, 200, await this.gcs.flightControl.takeoff(vKey, body.altitudeM, body.auth, body.reference));
-          return;
-        }
-        if (method === 'POST' && subPath === 'flight/land') {
-          const body = z.object({ auth: AuthSchema }).parse(await this.readJsonBody(req));
-          this.sendJson(res, 200, await this.gcs.flightControl.land(vKey, body.auth));
-          return;
-        }
-        if (method === 'POST' && subPath === 'flight/rtl') {
-          const body = z.object({ auth: AuthSchema }).parse(await this.readJsonBody(req));
-          this.sendJson(res, 200, await this.gcs.flightControl.returnToLaunch(vKey, body.auth));
+        const actionResult = await dispatchVehicleAction({
+          gcs: this.gcs, vKey, method, subPath, url,
+          readBody: () => this.readJsonBody(req),
+        });
+        if (actionResult) {
+          this.sendJson(res, actionResult.status, actionResult.body);
           return;
         }
       }

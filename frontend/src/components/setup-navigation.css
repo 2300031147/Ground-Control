@@ -41,3 +41,14 @@ html[data-theme='light'] .setup-warnings,html[data-theme='light'] .setup-attenti
 .position-strip span,.cal-panel-stack>details>summary{font-size:13px;padding:12px;background:var(--bg-card);border:1px solid var(--border-subtle);border-radius:9px}
 .cal-panel-stack>details>summary{cursor:pointer;margin-bottom:6px}
 @media(max-width:660px){.setup-line{grid-template-columns:1fr;gap:6px}.frame-options .setup-line{grid-template-columns:1fr 1fr}.frame-options strong{grid-column:1/-1}}
+.compass-dialog{margin:auto;width:min(460px,94vw);max-height:92dvh;padding:0;background:var(--bg-card);color:var(--text-primary);border:1px solid var(--border-strong);border-radius:14px;box-shadow:0 18px 55px #0006}
+.compass-dialog[open]{display:flex;flex-direction:column}
+.compass-dialog::backdrop{background:#030610a8}
+.compass-dialog h2,.compass-dialog footer{padding:16px 20px;font-size:17px;flex:none;margin:0}
+.compass-dialog footer{display:flex;justify-content:flex-end;gap:10px}
+.compass-content{display:grid;gap:14px;padding:18px 20px;overflow:auto;border-block:1px solid var(--border-subtle);font-size:14px}
+.compass-dialog .compass-content p{font-size:13px;line-height:1.5;margin:0;color:var(--text-secondary)}
+.compass-dialog .compass-choice,.compass-dialog .compass-coordinates{display:flex;align-items:center;gap:10px}
+.compass-dialog .compass-choice input[type=checkbox]{width:17px;height:17px;accent-color:var(--accent-blue);margin:0}
+.compass-coordinates{justify-content:space-between;font-variant-numeric:tabular-nums;font-size:13px}
+.compass-dialog .compass-coordinates input{display:block;margin-top:6px;width:100%;padding:9px;border:1px solid var(--border-strong);border-radius:7px;background:var(--bg-input);color:inherit}

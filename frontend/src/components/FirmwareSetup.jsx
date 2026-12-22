@@ -1,6 +1,7 @@
+import {CompassControls} from './CompassCalibration.jsx';
 import React, { useState } from 'react';
 import { workflows, checkChanges } from '../planning/firmware.js';
-import { Fields, Section } from './Tools.jsx';
+import { Section } from './Tools.jsx';
 
 export function FirmwareSetup({ data, busy, review }) {
   const family = data.vehicle.identity.firmwareFamily;
@@ -101,8 +102,7 @@ export function FirmwareSetup({ data, busy, review }) {
   );
 }
 
-export function CalibrationChoices({ setup, disabled, start }) {
-  const [yaw, set] = useState({ headingDeg: NaN, latitude: NaN, longitude: NaN });
+export function CalibrationChoices({ setup, disabled, start, compassProps }) {
   const [props, removed] = useState(false),
     [battery, disconnected] = useState(false);
   const [mask,selectCompass] = useState(0);
@@ -115,36 +115,17 @@ export function CalibrationChoices({ setup, disabled, start }) {
           propulsion before bench calibration.
         </p>
         {setup?.calibrations.map(({ type, supported, reason }) => {
-          const fixed = type === 'fixed_yaw_compass',
-            esc = type === 'esc';
-          const invalid =
-            fixed &&
-            !(
-              yaw.headingDeg >= 0 &&
-              yaw.headingDeg < 360 &&
-              Math.abs(yaw.latitude) <= 90 &&
-              Math.abs(yaw.longitude) <= 180
-            );
+          if(type==='fixed_yaw_compass'&&supported)return <CompassControls key={type} fastOnly setup={setup} disabled={disabled} start={start} {...compassProps}/>;
+          const esc=type==='esc';
           return (
             <div key={type}>
-              {supported && !px4 && (type==='compass'||fixed) && <label>Compass selection
+              {supported && !px4 && (type==='compass') && <label>Compass selection
                 <select value={mask} onChange={e=>selectCompass(+e.target.value)}>
                   <option value={0}>All eligible compasses</option>
                   {[1,2,3].map(n=>{const device=setup.parameters['COMPASS_DEV_ID'+(n===1?'':n)]?.value;
                    return device>0?<option key={n} value={1<<(n-1)}>Compass {n} · device {device}</option>:null})}
                 </select>
               </label>}
-              {supported && fixed && (
-                <Fields
-                  values={yaw}
-                  change={set}
-                  titles={{
-                    headingDeg: 'Known heading (°)',
-                    latitude: 'Latitude (°)',
-                    longitude: 'Longitude (°)',
-                  }}
-                />
-              )}
               {supported && esc && px4 && (
                 <>
                   <label>
@@ -162,14 +143,14 @@ export function CalibrationChoices({ setup, disabled, start }) {
                 </>
               )}
               <button
-                disabled={disabled || !supported || invalid || (esc && (!px4 || !props || !battery))}
+                disabled={disabled || !supported || (esc && (!px4 || !props || !battery))}
                 onClick={() => {
                   if (esc) {
                     removed(false);
                     disconnected(false);
                   }
-                  const compass=!px4&&(type==='compass'||fixed)?{compassMask:mask}:{};
-                  start(type, fixed ? {...yaw,...compass} : esc ? { propellersRemoved: true, batteryDisconnected: true } : compass);
+                  const compass=!px4&&(type==='compass')?{compassMask:mask}:{};
+                  start(type, esc ? { propellersRemoved: true, batteryDisconnected: true } : compass);
                 }}
               >
                 {type.replaceAll('_', ' ')}

@@ -1,4 +1,4 @@
-import {waypoint,elevation,terrainProfile} from './terrain.js';
+import {waypoint,terrainProfile} from './terrain.js';
 const rad=Math.PI/180;
 function projection(origin){
  const north=111195,east=north*Math.cos(origin[0]*rad);

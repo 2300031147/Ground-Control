@@ -6,7 +6,7 @@ import ReplayPage from './components/ReplayPage.jsx';
 import Station from './components/Station.jsx';
 import FlightPanel from './components/FlightPanel.jsx';
 import { station } from './components/Tools.jsx';
-import { cancelRates, controllers, current, useFlightData } from './api/useFlightData.js';
+import { cancelRates, current, useFlightData } from './api/useFlightData.js';
 import React, { useCallback, useEffect, useState } from 'react';
 import TopNavbar from './components/TopNavbar.jsx';
 import DockingSidebar from './components/DockingSidebar.jsx';
@@ -16,9 +16,12 @@ import SpeedAltitudeChart from './components/SpeedAltitudeChart.jsx';
 import MapControls from './components/MapControls.jsx';
 import ConnectionDrawer from './components/ConnectionDrawer.jsx';
 import SecondaryViews from './components/SecondaryViews.jsx';
-import CalibrationDashboard from './components/CalibrationDashboard.jsx';
+
 import LoginModal, { loadOperatorSession } from './components/LoginModal.jsx';
-import { connectGcsEvents, gcsApi } from './api/gcsClient.js';
+import { useBackend } from './api/useBackend.js';
+import { gcsApi } from './api/gcsClient.js';
+const CalibrationDashboard = React.lazy(() => import('./components/CalibrationDashboard.jsx'));
+
 // Initial map viewport only. Aircraft positions require a live GPS fix.
 const activeSite={lat:21.1702,lon:72.8311};
 
@@ -50,13 +53,9 @@ export default function App() {
 
   const [history,setHistory]=useState([]);
   // Backend connectivity & real MAVLink state
-  const [backendStatus, setBackendStatus] = useState('disconnected');
-  const [backendError, setBackendError] = useState('');
+  const { backendStatus, backendError, links, liveVehicles, activeVehicleKey, setActiveVehicleKey,
+    recordings, setRecordings, connectionVersion, reconnect, alerts, bootstrapBackend } = useBackend();
   const [drawerMode, setDrawerMode] = useState(null); // null | 'connection' | 'alerts'
-  const [links, setLinks] = useState([]);
-  const [liveVehicles, setLiveVehicles] = useState([]);
-  const [activeVehicleKey, setActiveVehicleKey] = useState(null);
-  const [recordings, setRecordings] = useState([]);
   const [diagnostics, setDiagnostics] = useState([]);
   const activeVehicle = liveVehicles.find((v) => v.identity.vehicleKey === activeVehicleKey);
   const online =
@@ -65,7 +64,6 @@ export default function App() {
     activeVehicle.heartbeatAgeMs < 4000;
   const liveTelemetry = useFlightData(activeVehicleKey, online,
     links.some(link => link.linkId === activeVehicle?.identity.linkId && link.type === 'serial'));
-  const [connectionVersion, reconnect] = useState(0);
   const [prefs, setPrefs] = useState({});
   const [pack, selectPack] = useState(() => localStorage.getItem('offlinePack') || '');
   function setPack(value) {
@@ -140,7 +138,6 @@ export default function App() {
     };
   }, [connectionVersion]);
 
-  const [alerts, setAlerts] = useState([]);
   const [toast, setToast] = useState(null);
 
   const showToast = useCallback((msg) => {
@@ -154,77 +151,10 @@ export default function App() {
     localStorage.setItem('aerovhyn_theme', theme);
   }, [theme]);
 
-  // Sync with GCS-Engine HTTP + WebSocket when running
-  const bootstrapBackend = useCallback(async () => {
-    try {
-      await gcsApi.health();
-      const [linksRes, vehiclesRes, recRes] = await Promise.all([
-        gcsApi.links().catch(() => ({ links: [] })),
-        gcsApi.vehicles(),
-        gcsApi.recordings().catch(() => ({ recordings: [] })),
-      ]);
-      setLinks(linksRes.links || []);
-      const { list, key } = controllers(vehiclesRes);
-      setLiveVehicles(list);
-      setActiveVehicleKey((prev) =>
-        list.some(
-          (v) => v.identity.vehicleKey === prev && v.connectionStatus === 'connected' && v.heartbeatAgeMs < 4000,
-        )
-          ? prev
-          : key,
-      );
-      setRecordings(recRes.recordings || []);
-      setBackendStatus('connected');
-      setBackendError('');
-    } catch (err) {
-      setBackendStatus('disconnected');
-      setLiveVehicles([]);
-      setBackendError(err?.message || 'Unable to reach GCS-Engine');
-    }
-  }, []);
-
-  useEffect(() => {
-    bootstrapBackend();
-    const disconnectWs = connectGcsEvents(
-      (evt) => {
-        if (!evt?.type) return;
-        if (evt.type === 'VehicleDiscovered' || evt.type === 'VehicleDisconnected') {
-          bootstrapBackend();
-        } else if (evt.type === 'DiagnosticRaised') {
-          setAlerts((prev) => [
-            {
-              title: evt.payload?.code || 'Diagnostic Alert',
-              message: evt.payload?.message || 'Check vehicle state',
-              level: 'warn',
-              time: new Date().toLocaleTimeString(),
-            },
-            ...prev.slice(0, 19),
-          ]);
-        }
-      },
-      (status, msg) => {
-        if (status === 'connected') {
-          setBackendStatus('connected');
-          setBackendError('');
-          bootstrapBackend();
-        } else if (status === 'error' || status === 'disconnected') {
-          setBackendStatus('disconnected');
-          if (msg) setBackendError(msg);
-        }
-      },
-    );
-
-    const timer = setInterval(bootstrapBackend, 2000);
-    return () => {
-      clearInterval(timer);
-      disconnectWs();
-    };
-  }, [activeVehicleKey, bootstrapBackend, connectionVersion]);
 
   useEffect(() => {
     setDiagnostics([]);
     setHistory([]);
-    setAlerts([]);
   }, [activeVehicleKey]);
 
   const videoStream=current(Object.values(liveTelemetry?.videoStreams??{})[0]);
@@ -484,10 +414,12 @@ export default function App() {
           </main>
         </div>
       ) : activeTab === 'calibration' ? (
+        <React.Suspense fallback={<div role="status">Loading setup…</div>}>
         <CalibrationDashboard
+          flightMap={{lat:fix?pos.latDeg:activeSite.lat,lon:fix?pos.lonDeg:activeSite.lon,zoom,panOffset,mapStyle,pack,defaultSite:!fix&&!panOffset.x&&!panOffset.y}}
           section={setupSection}
           setSection={setSetupSection}
-          key={(activeVehicleKey || 'offline') + ':' + activeVehicle?.firstSeenAtMs}
+          key={setupSection==='firmware'?'firmware':(activeVehicleKey || 'offline') + ':' + activeVehicle?.firstSeenAtMs}
           joystickSettings={prefs.joystick}
           vehicle={activeVehicle}
           onRefresh={bootstrapBackend}
@@ -496,6 +428,7 @@ export default function App() {
           onShowToast={showToast}
           onBackToMission={() => setActiveTab('mission')}
         />
+        </React.Suspense>
       ) : (
         <SecondaryViews
           tab={activeTab}

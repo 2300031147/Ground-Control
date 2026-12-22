@@ -85,7 +85,8 @@ export function fixedWingFinal(items, family, limits, settings) {
 
 // Local limits are supplied only with this transfer. The controller stores mission commands.
 export function landingPlan(plan, family, wind, limits) {
-  const { landingEnvelope: ignored, ...clean } = plan;
+  const clean = { ...plan };
+  delete clean.landingEnvelope;
   if (!limits) return clean;
   const a = plan.items.at(-2),
     b = plan.items.at(-1);

@@ -1,35 +1,7 @@
+import { classifyUsb } from './usbIdentity.js';
+export { flightUsb, radioUsb } from './usbIdentity.js';
 import { randomUUID } from 'node:crypto';
 import type { GcsBackendApi } from './index.js';
-import type { SerialDeviceInfo } from '../transport/index.js';
-
-export function flightUsb(d: SerialDeviceInfo) {
-  const name = [d.manufacturer, d.pnpId].join(' ');
-  if (
-    /boot[ _-]?loader|[-_ ]BL(?=$|[^a-z0-9])|DFU|diagnostic|debug|gimbal|GPS|GNSS|console|jtag|rfd[ _-]?(900|868|433)|SiK|telemetry|radio|periph|mavlink.router|[-_]if(?!00(?:$|[^0-9a-f]))[0-9a-f]{2}/i.test(
-      name,
-    )
-  )
-    return false;
-  const vid = d.vendorId?.toLowerCase().replace(/^0x/, '');
-  const pid = d.productId?.toLowerCase().replace(/^0x/, '');
-  return (
-    (vid === '2dae' && ['1058', '1016', '1017'].includes(pid ?? '')) ||
-    // OEM firmware can use a board maker's VID. Confirm identity by MAVLink heartbeat.
-    /CubeOrange|CubePilot|pixhawk|ardupilot|crossflight|durandal|kakute|cuav[_ -]?(v5|v6|nora|x7|x25)|matek(h743|f405|f765)|speedybee[_ -]?(f4|f7)|px4[_ -]?(fmu|flight)|flight[_ -]?controller/i.test(name)
-  );
-}
-export function radioUsb(d: SerialDeviceInfo) {
-  const name = [d.manufacturer, d.pnpId].join(' ');
-  if (
-    /boot[ _-]?loader|[-_ ]BL(?=$|[^a-z0-9])|DFU|diagnostic|debug|gimbal|GPS|GNSS|periph|bluetooth|modem|printer|zigbee|jtag|console|[-_]if(?!00(?:$|[^0-9a-f]))[0-9a-f]{2}/i.test(
-      name,
-    )
-  )
-    return false;
-  if (/\bsik|[_-]sik|rfd[ _-]?(900|868|433)|telemetry|3dr[_ -]?radio|holybro[_ -]?radio/i.test(name)) return true;
-  const key = [d.vendorId, d.productId].map((x) => x?.toLowerCase().replace(/^0x/, '')).join(':');
-  return ['0403:6001', '10c4:ea60', '1a86:7523', '1a86:55d4', '067b:2303'].includes(key);
-}
 const rates = [57600, 115200, 38400, 19200, 9600, 230400];
 type Entry = {
   radio: boolean;
@@ -45,7 +17,7 @@ type Entry = {
   detail?: string;
 };
 export class UsbDiscovery {
-  private conflicts = new Map<string,number>();
+  private conflicts = new Map<string, number>();
   private records = new Map<string, Entry>();
   private timer?: NodeJS.Timeout;
   private pending?: Promise<void>;
@@ -179,10 +151,11 @@ export class UsbDiscovery {
       now = Date.now();
     const seen = new Set<string>();
     const devices = (await c.listSerialDevices())
-      .filter((d) => flightUsb(d) || radioUsb(d))
+      .map((device) => ({ ...device, role: classifyUsb(device).role }))
+      .filter((d) => d.role === 'controller' || d.role === 'radio')
       .sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }))
       .filter((d) => {
-        if (!d.serialNumber || radioUsb(d)) return true;
+        if (!d.serialNumber || d.role === 'radio') return true;
         const key = [d.vendorId, d.productId, d.serialNumber].join('/');
         if (seen.has(key)) return false;
         seen.add(key);
@@ -190,17 +163,22 @@ export class UsbDiscovery {
       });
     this.error = '';
     const present = new Map(
-      devices.map((d) => [d.path, [d.vendorId, d.productId, d.serialNumber, d.pnpId].join('/')]),
+      devices.map((d) => [
+        d.path,
+        {
+          fingerprint: [d.role, d.vendorId, d.productId, d.serialNumber, d.pnpId].join('/'),
+          radio: d.role === 'radio',
+        },
+      ]),
     );
     for (const [path, r] of this.records) {
-      if (present.get(path) !== r.device) {
+      if (present.get(path)?.fingerprint !== r.device) {
         this.conflicts.delete(path);
         await this.release(r);
         this.records.delete(path);
       }
     }
-    for (const [path, device] of present) {
-      const radio = !flightUsb(devices.find((d) => d.path === path)!);
+    for (const [path, { fingerprint: device, radio }] of present) {
       let r = this.records.get(path);
       let baudRate = r?.baudRate ?? (radio ? 57600 : 115200);
       if (r?.state === 'paused') continue;
@@ -212,7 +190,8 @@ export class UsbDiscovery {
             await this.release(r);
             r.detected = false;
             r.state = 'paused';
-            r.detail = 'Repeated identity conflict. Isolate one controller per system ID and retry USB connections.';
+            r.detail =
+              'Repeated identity conflict. Isolate one controller per system ID and retry USB connections.';
             continue;
           }
         }
@@ -283,7 +262,10 @@ export class UsbDiscovery {
         await this.release(r);
         r.state = 'retry';
         r.retry = now + 8000;
-        r.detail = e instanceof Error ? e.message : 'Port unavailable';
+        const reason = e instanceof Error ? e.message : 'Port unavailable';
+        r.detail = /EACCES|permission denied|access denied/i.test(reason)
+          ? 'Serial access denied on ' + path + '. Check device permissions and close other ground stations.'
+          : reason;
       }
     }
   }

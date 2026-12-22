@@ -180,3 +180,8 @@
   border-top: 1px solid var(--border-subtle);
 }
 .terrain-overlay{position:absolute;z-index:12;left:14px;top:12px;padding:9px 13px;border-radius:12px;background:var(--bg-surface);max-width:90%;max-height:90%;overflow:auto}.terrain-overlay[open]{width:520px}
+.firmware-flow {display:grid;gap:14px;max-width:920px;overflow-wrap:anywhere}
+.firmware-flow>fieldset{display:grid;gap:14px;padding:0;border:none;min-width:0}
+.firmware-flow .setup-choices{padding:0 0 10px}
+.firmware-flow progress{width:100%}
+.firmware-flow .tool-row button[aria-pressed=true]{border-color:var(--accent-blue);background:var(--accent-blue-glow)}

@@ -15,6 +15,7 @@ export interface VehicleIdentity {
   mavType: number;
   mavlinkVersion: number;
   firmwareVersion: FirmwareVersionInfo | null;
+  hardware?: {boardVersion:number;vendorId:number;productId:number;apjBoardId?:number};
   capabilities: VehicleCapabilities | null;
   trusted: boolean;
 }

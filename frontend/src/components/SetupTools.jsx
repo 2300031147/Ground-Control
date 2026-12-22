@@ -1,6 +1,6 @@
-import DfuRecovery from './DfuRecovery.jsx';
+
 import {onboardFrames} from '../planning/firmware.js';
-import {FirmwareLibrary} from './VehicleLab.jsx';
+
 import React, { useState } from 'react';
 import {
   Cpu,
@@ -16,7 +16,7 @@ import {
   HardDrive,
   Usb,
 } from 'lucide-react';
-import { auth, Section, Fields, fmt, vehicle, station, useTask, useRead, base64 } from './Tools.jsx';
+import { Section, fmt, vehicle, useTask } from './Tools.jsx';
 import { current } from '../api/useFlightData.js';
 export const extraSections = [
   ['overview', 'Vehicle Overview', 'Identity & sensor health', Activity],
@@ -150,121 +150,6 @@ export function Overview({ snap, vehicle: v, setup }) {
             </button>
           ))}
         </div>
-        {feedback}
-      </Section>
-    </div>
-  );
-}
-
-export function Firmware() {
-  const { run, busy, feedback } = useTask(),
-    { data } = useRead('recovery/devices', 4000),
-    status = useRead('recovery/status', 1000);
-  const [form, set] = useState({ port: '', boardId: 0, sha256: '', confirmBench: false }),
-    [file, pick] = useState(),
-    [ticket, review] = useState();
-  return (
-    <div className="tools">
-      <FirmwareLibrary boardId={form.boardId}/>
-      <DfuRecovery/>
-      <Section title="USB bootloader recovery">
-        <p>
-          Back up parameters, remove propellers, disconnect flight links and use a direct USB bootloader
-          connection. The engine rechecks board revision and flash capacity before erase. Supply the board ID and independently verified SHA-256 of the firmware file. Inspection does
-          not erase flash. Use the separate DfuSe panel for supported application images. Clear the serial board ID before inspecting a DFU package.
-        </p>
-        <fieldset disabled={busy}>
-          <Fields
-            values={form}
-            options={{ port: ['', ...(data?.devices ?? []).map((d) => d.path)] }}
-            titles={{ confirmBench: 'Bench secured and stable power confirmed', sha256: 'Expected SHA-256' }}
-            change={(next) => {
-              review(null);
-              set(next);
-            }}
-          />
-          <input
-            type="file"
-            accept=".px4,.apj,.dfu"
-            onChange={(e) => {
-              review(null);
-              pick(e.target.files[0]);
-            }}
-          />
-        </fieldset>
-        <div className="tool-row">
-          <button disabled={!file||busy} onClick={()=>run(async()=>{
-            review(null);
-            if(file.size>8*1024*1024)throw Error('Choose an APJ, PX4 or DFU file under 8 MB.');
-            const report=await station('firmware/inspect',{base64:await base64(file),boardId:form.boardId||undefined,sha256:form.sha256||undefined});
-            return {file:file.name,...report,notice:'Offline inspection only. Compare the SHA-256 independently before recovery.'};
-          })}>Inspect package offline</button>
-          <button
-            disabled={busy || !form.port || !file || /[.]dfu$/i.test(file.name) || !form.confirmBench}
-            onClick={() =>
-              run(async () => {
-                review(null);
-                const r = await station('recovery/inspect', { ...form, base64: await base64(file) });
-                review(r.ticket);
-                return {
-                  board: r.boardId,
-                  revision: r.boardRev,
-                  flashCapacityBytes: r.flashSize,
-                  description: r.description,
-                  bytes: r.imageSize,
-                  sha256: r.sha256,
-                };
-              })
-            }
-          >
-            Inspect firmware and board
-          </button>
-          <button disabled={busy||!form.port||!file||!form.confirmBench||!form.sha256} onClick={()=>run(async()=>{
-            review(null);
-            const result=await station('recovery/inspect',{...form,verifyInstalled:true,base64:await base64(file)});
-            if(result.ticket)throw Error('Update the recovery service before comparing flash.');
-            return result.crcVerified?'Installed flash matches the selected image CRC. No erase or reboot.':'Installed CRC differs. Verify the image and board before considering recovery.';
-          })}>Compare installed flash CRC</button>
-          {ticket && (
-            <>
-              <button
-                disabled={busy}
-                onClick={() =>
-                  run(async () => {
-                    if (
-                      !window.confirm(
-                        'Erase board ' +
-                          form.boardId +
-                          ' on ' +
-                          form.port +
-                          ' and flash the reviewed image? Confirm the backup is complete.',
-                      )
-                    )
-                      return;
-                    review(null);
-                    return station('recovery/execute', { ticket, auth, confirmErase: true, confirmBackup: true });
-                  })
-                }
-              >
-                Erase and flash
-              </button>
-              <button
-                disabled={busy}
-                onClick={() =>
-                  run(() => {
-                    review(null);
-                    return station('recovery/cancel', {});
-                  })
-                }
-              >
-                Discard review
-              </button>
-            </>
-          )}
-        </div>
-        <p>
-          {status.error || status.data?.state} · {status.data?.progress?.message}
-        </p>
         {feedback}
       </Section>
     </div>

@@ -1,52 +1,64 @@
+import MapCanvas from './MapCanvas.jsx';
+import {
+  mapCentre,
+  calibrationMap,
+  northCalibration,
+  validPosition,
+  compassFix,
+  installedCompasses,
+} from '../planning/quickCompass.js';
 import React, { useState } from 'react';
 import SetupFields from './SetupFields.jsx';
 import { catalogFor, choicesFor } from '../planning/parameterChoices.js';
 
-export function CompassControls({ setup, gps, receivers, gpsPage = false, disabled, start, save }) {
+export function CompassControls({
+  setup,
+  blocked,
+  receivers,
+  flightMap,
+  fastOnly = false,
+  gpsPage = false,
+  disabled,
+  start,
+  save,
+}) {
+  const [view, setView] = useState(null);
   const [fast, setFast] = useState(false);
-  const quick = gpsPage || fast;
-  const [positionError, setPositionError] = useState('');
-  function useLaptop() {
-    setPositionError('Locating this laptop…');
-    setLat('');
-    setLon('');
-    if (!navigator.geolocation) return setPositionError('Location unavailable');
-    navigator.geolocation.getCurrentPosition(
-      ({ coords }) => {
-        setLat(String(coords.latitude));
-        setLon(String(coords.longitude));
-        setPositionError(
-          'Laptop position · estimated accuracy ±' +
-            Math.round(coords.accuracy) +
-            ' m. Verify the vehicle is here.',
-        );
-      },
-      () => setPositionError('Location unavailable. Enter the vehicle coordinates.'),
-      { timeout: 10000, enableHighAccuracy: true },
-    );
-  }
+  const [adjust, setAdjust] = useState(false);
+  const [useMap, setUseMap] = useState(false);
   const [mask, setMask] = useState(0);
-  const [heading, setHeading] = useState('');
-  const [source, setSource] = useState('auto');
-  const manual = source === 'manual' || (source === 'auto' && !(gps?.fixType >= 3));
-  const [lat, setLat] = useState('');
-  const [lon, setLon] = useState('');
+  const [point, setPoint] = useState(['', '']);
+  const dialog = React.useRef(null);
+  const gps = compassFix(receivers);
+  const centre = view && mapCentre(calibrationMap(view));
+  const quickAvailable = setup?.calibrations.some((c) => c.type === 'fixed_yaw_compass' && c.supported);
+  const shortcut = gpsPage || fastOnly;
+  const position = gps
+    ? { latitude: gps.latDeg, longitude: gps.lonDeg }
+    : useMap
+      ? centre
+      : validPosition(...point)
+        ? { latitude: Number(point[0]), longitude: Number(point[1]) }
+        : null;
+  const options = northCalibration(position);
+  function open() {
+    setFast(shortcut);
+    setUseMap(false);
+    setAdjust(false);
+    setPoint(['', '']);
+    setView(calibrationMap(flightMap));
+    setMask(0);
+    dialog.current.showModal();
+  }
+  function zoomTo(zoom) {
+    setView({ ...view, zoom, lat: centre.latitude, lon: centre.longitude, panOffset: { x: 0, y: 0 } });
+  }
   if (!setup) return null;
   const px4 = setup.vehicle.identity.firmwareFamily === 'px4';
-  const type = quick ? 'fixed_yaw_compass' : 'compass';
+  const type = fast ? 'fixed_yaw_compass' : 'compass';
   const supported = setup.calibrations.some((c) => c.type === type && c.supported);
   const params = setup.parameters;
-  const devices = [1, 2, 3].map((n) => params['COMPASS_DEV_ID' + (n === 1 ? '' : n)]?.value);
-  const latitude = manual ? Number(lat) : gps?.latDeg,
-    longitude = manual ? Number(lon) : gps?.lonDeg;
-  const location =
-    (manual ? lat !== '' && lon !== '' : gps?.fixType >= 3) &&
-    Number.isFinite(latitude) &&
-    Number.isFinite(longitude) &&
-    Math.abs(latitude) <= 90 &&
-    Math.abs(longitude) <= 180 &&
-    (latitude !== 0 || longitude !== 0);
-  const valid = heading !== '' && Number(heading) >= 0 && Number(heading) < 360 && location;
+  const devices = installedCompasses(params);
   const catalog = catalogFor(setup.vehicle.identity);
   return (
     <div className="setup-form">
@@ -100,118 +112,144 @@ export function CompassControls({ setup, gps, receivers, gpsPage = false, disabl
           )}
         </>
       )}
-      {setup.calibrations.some((c) => c.type === 'fixed_yaw_compass' && c.supported) && (
-        <button className="btn-ghost" aria-expanded={fast} onClick={() => setFast(!fast)}>
-          {fast ? 'Back' : 'Fast compass calibration…'}
+      {(!shortcut || quickAvailable) && (
+        <button className={shortcut ? 'btn-ghost' : 'btn-primary'} onClick={open}>
+          {shortcut ? 'Fast calibration…' : 'Calibrate Compass…'}
         </button>
       )}
-      {(!gpsPage || fast) && (
-        <>
-          {supported ? (
-            <>
-              {quick && (
-                <>
-                  <h3>Fast compass calibration</h3>
-                  <p className="cal-desc">
-                    For vehicles that are difficult to rotate. Keep the vehicle level and still. Enter its known
-                    heading relative to true north, measured independently of this compass. Facing true north is
-                    0°.
-                  </p>
-                  <label className="setup-line">
-                    True heading (°)
+      <dialog className="compass-dialog" ref={dialog} aria-label="Calibrate Compass" onClose={() => setView(null)}>
+        {view && (
+          <>
+            <h2>Calibrate Compass</h2>
+            <div className="compass-content">
+              {!px4 &&
+                devices.map((d) => (
+                  <label className="compass-choice" key={d.id}>
                     <input
-                      className="site-select"
-                      type="number"
-                      min="0"
-                      max="359.999"
-                      step="any"
-                      value={heading}
-                      onChange={(e) => setHeading(e.target.value)}
+                      type="checkbox"
+                      checked={d.enabled && (!mask || !!(mask & d.mask))}
+                      disabled={!d.enabled || devices.filter((x) => x.enabled).length === 1}
+                      onChange={() => {
+                        const all = devices.reduce((bits, x) => (x.enabled ? bits | x.mask : bits), 0);
+                        const next = (mask || all) ^ d.mask;
+                        if (next) setMask(next === all ? 0 : next);
+                      }}
                     />
+                    Compass {d.number} {d.primary ? '· Primary' : ''} · {d.location} {!d.enabled && '· Disabled'}
                   </label>
-                  <label className="setup-line">
-                    Location
-                    <select
-                      className="site-select"
-                      value={manual ? 'manual' : 'gps'}
-                      onChange={(e) => setSource(e.target.value)}
-                    >
-                      <option disabled={!(gps?.fixType >= 3)} value="gps">
-                        {gps?.fixType >= 3 ? 'Controller GPS' : 'Controller GPS · No 3D fix'}
-                      </option>
-                      <option value="manual">Enter known coordinates</option>
-                    </select>
-                  </label>
-                  {manual ? (
-                    <>
-                      <button type="button" className="btn-ghost" onClick={useLaptop}>
-                        Use laptop position
-                      </button>
-                      {positionError && <p role="status">{positionError}</p>}
-                      {[
-                        ['Latitude', lat, setLat],
-                        ['Longitude', lon, setLon],
-                      ].map(([label, value, set]) => (
-                        <label key={label} className="setup-line">
-                          {label} (°)
-                          <input
-                            type="number"
-                            className="site-select"
-                            step="any"
-                            value={value}
-                            onChange={(e) => set(e.target.value)}
-                          />
-                        </label>
-                      ))}
-                    </>
-                  ) : (
-                    location && (
-                      <p>
-                        {latitude.toFixed(6)}, {longitude.toFixed(6)}
-                      </p>
-                    )
-                  )}
-                  {!location && <p className="cal-desc">A 3D fix or valid known coordinates are required.</p>}
-                </>
-              )}
-              {!px4 && (
-                <label className="setup-line">
-                  Compass
-                  <select
-                    className="site-select"
-                    disabled={disabled}
-                    value={mask}
-                    onChange={(e) => setMask(Number(e.target.value))}
-                  >
-                    <option value={0}>All eligible compasses</option>
-                    {devices.map((device, i) =>
-                      device > 0 ? (
-                        <option key={i} value={1 << i}>
-                          Compass {i + 1} · Device {device}
-                        </option>
-                      ) : null,
-                    )}
-                  </select>
+                ))}
+              {quickAvailable && (
+                <label className="compass-choice">
+                  <input type="checkbox" checked={fast} onChange={(e) => setFast(e.target.checked)} />
+                  Fast Calibration
                 </label>
               )}
+              {fast ? (
+                <>
+                  <p>
+                    Point the Cube’s arrow toward <strong>true north</strong>. Keep it level and still.
+                  </p>
+                  {gps ? (
+                    <p>
+                      Vehicle GPS · {gps.latDeg.toFixed(6)}, {gps.lonDeg.toFixed(6)}
+                    </p>
+                  ) : (
+                    <>
+                      <p>No GPS fix. Choose the vehicle’s location.</p>
+                      <label className="compass-choice">
+                        <input type="checkbox" checked={useMap} onChange={(e) => setUseMap(e.target.checked)} />
+                        Use current map position
+                      </label>
+                      {useMap ? (
+                        <>
+                          <div className="compass-coordinates">
+                            <span>
+                              {centre.latitude.toFixed(6)}°, {centre.longitude.toFixed(6)}°
+                            </span>
+                            <button className="btn-ghost" onClick={() => setAdjust(!adjust)}>
+                              {adjust ? 'Hide map' : 'Adjust map'}
+                            </button>
+                          </div>
+                          {adjust && (
+                            <div
+                              style={{ position: 'relative', height: 170, overflow: 'hidden', borderRadius: 8 }}
+                            >
+                              <MapCanvas
+                                centerLat={view.lat}
+                                centerLon={view.lon}
+                                zoom={view.zoom}
+                                mapStyle={view.mapStyle}
+                                pack={view.pack}
+                                panOffset={view.panOffset}
+                                onPanChange={(panOffset) => setView({ ...view, panOffset, defaultSite: false })}
+                                onZoomChange={zoomTo}
+                              />
+                              <span
+                                aria-hidden="true"
+                                style={{
+                                  position: 'absolute',
+                                  top: '50%',
+                                  left: '50%',
+                                  transform: 'translate(-50%,-50%)',
+                                  fontSize: 32,
+                                  color: 'white',
+                                  textShadow: '0 0 4px black',
+                                  pointerEvents: 'none',
+                                }}
+                              >
+                                ⊕
+                              </span>
+                            </div>
+                          )}
+                          {!options && <p role="alert">Position unset. Adjust the map to the vehicle’s location.</p>}
+                        </>
+                      ) : (
+                        <div className="compass-coordinates">
+                          {['Latitude', 'Longitude'].map((label, i) => (
+                            <label key={label}>
+                              {label}
+                              <input
+                                type="number"
+                                step="any"
+                                placeholder="0.00"
+                                value={point[i]}
+                                onChange={(e) => setPoint(point.map((v, j) => (i === j ? e.target.value : v)))}
+                              />
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </>
+              ) : (
+                <p>Rotate the vehicle as prompted. Keep it away from metal and magnetic interference.</p>
+              )}
+              {blocked && <p role="status">{blocked}</p>}
+            </div>
+            <footer>
+              <button className="btn-ghost" onClick={() => dialog.current.close()}>
+                Cancel
+              </button>
               <button
                 className="btn-primary"
-                disabled={disabled || (quick && !valid)}
-                onClick={() =>
-                  start(type, {
-                    ...(px4 ? {} : { compassMask: mask }),
-                    ...(quick ? { headingDeg: Number(heading), latitude, longitude } : {}),
-                  })
+                disabled={
+                  disabled ||
+                  !supported ||
+                  (fast && !options) ||
+                  (!px4 && devices.length > 0 && !devices.some((d) => d.enabled && (!mask || mask & d.mask)))
                 }
+                onClick={() => {
+                  dialog.current.close();
+                  start(type, { ...(px4 ? {} : { compassMask: mask }), ...(fast ? options : {}) });
+                }}
               >
-                {quick ? 'Start quick calibration' : 'Calibrate Compass'}
+                Start calibration
               </button>
-            </>
-          ) : (
-            <p>{quick ? 'Fast compass calibration' : 'Compass calibration'} unavailable on this firmware.</p>
-          )}
-        </>
-      )}
+            </footer>
+          </>
+        )}
+      </dialog>
       {gpsPage && (
         <details>
           <summary>Receiver settings</summary>

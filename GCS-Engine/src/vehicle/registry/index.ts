@@ -121,6 +121,7 @@ export class VehicleRegistry implements ManagedService {
       } else {
         const wasDisconnected = session.connectionStatus === 'disconnected';
         session.connectionStatus = 'connected';
+        if (wasDisconnected || session.identity.autopilotCode !== autopilot) delete session.identity.hardware;
         session.identity.autopilotCode = autopilot;
         session.identity.firmwareFamily = adapter.family;
         session.identity.mavType = mavType;
@@ -151,11 +152,15 @@ export class VehicleRegistry implements ManagedService {
     if (packet.msgName === 'AUTOPILOT_VERSION') {
       const caps = Number(packet.fields.capabilities ?? 0);
       const sw = Number(packet.fields.flight_sw_version ?? 0);
+      const boardVersion = Number(packet.fields.board_version ?? 0) >>> 0;
+      // ArduPilot publishes APJ_BOARD_ID in the high word. PX4 uses a different encoding.
+      const apjBoardId=session.identity.firmwareFamily==='ardupilot' ? boardVersion>>>16 : 0;
+      session.identity.hardware={boardVersion,vendorId:Number(packet.fields.vendor_id??0),productId:Number(packet.fields.product_id??0),...(apjBoardId?{apjBoardId}:{})};
       session.identity.capabilities = decodeCapabilities(caps);
       session.identity.firmwareVersion = session.adapter.decodeFirmwareVersion(sw);
       this.eventBus.emit('VehicleStateUpdated', {
         vehicleKey: key,
-        fields: ['capabilities', 'firmwareVersion'],
+        fields: ['capabilities', 'firmwareVersion', 'hardware'],
         timestampMs: now,
       });
     }
