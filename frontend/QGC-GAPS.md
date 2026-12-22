@@ -54,7 +54,7 @@ Under **Parameters**, use **Read onboard metadata** for PX4 controllers with MAV
 
 ## Verification
 
-Run `npm run typecheck`, `npm test`, `npm run sitl:verify` and `npm run build` in GCS-Engine. In frontend run `node --test test/*.test.js` and `npm run build`. The USB integration tests use SerialPortMock and encoded MAVLink frames. Browser checks exercised the simulated plug and replug flow, planner, terrain and navigation. UDP preview was checked with synthetic video. Two local Chrome pages exchanged a simulated status summary over a direct WebRTC data channel. This pass used no physical devices. Physical RC binding, configured failsafe behavior, motor outputs, joystick hardware, firmware recovery, Remote ID reception, paired radio switching, NTRIP corrections and actual flight remain unverified.
+Run `npm run typecheck`, `npm test`, `npm run sitl:verify` and `npm run build` in GCS-Engine. In frontend run `npm test` and `npm run build`. The USB integration tests use SerialPortMock and encoded MAVLink frames. Browser checks exercised the simulated plug and replug flow, planner, terrain and navigation. UDP preview was checked with synthetic video. Two local Chrome pages exchanged a simulated status summary over a direct WebRTC data channel. This pass used no physical devices. Physical RC binding, configured failsafe behavior, motor outputs, joystick hardware, firmware recovery, Remote ID reception, paired radio switching, NTRIP corrections and actual flight remain unverified.
 
 ### Isolated regression on 20 December 2026
 

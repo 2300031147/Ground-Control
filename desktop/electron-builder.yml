@@ -1,0 +1,26 @@
+icon: icon.png
+appId: com.aerovhyn.gcs
+productName: Aerovhyn GCS
+directories:
+  output: artifacts
+files:
+  - main.cjs
+  - preload.cjs
+  - from: ../frontend/dist
+    to: ui
+extraResources:
+  - from: stage
+    to: engine
+    filter:
+      - "**/*"
+      - "!**/*.map"
+      - "!**/*.d.ts"
+npmRebuild: false
+linux:
+  target: AppImage
+  category: Utility
+  artifactName: Aerovhyn-GCS-0.1.3-linux-x64.AppImage
+win:
+  target: portable
+  artifactName: Aerovhyn-GCS-0.1.3-windows-x64.exe
+afterPack: ./afterPack.cjs

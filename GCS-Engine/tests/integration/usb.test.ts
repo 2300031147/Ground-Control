@@ -286,3 +286,64 @@ it('classifies Windows COM descriptors without a Linux product string',()=>{
  expect(radioUsb({path:'COM13',pnpId:'FTDIBUS\\VID_0403+PID_6001+ABC'})).toBe(true);
  expect(radioUsb({path:'COM14',pnpId:'USB\\VID_10C4&PID_EA60&MI_01'})).toBe(false);
 });
+
+it.each([
+  {path:'/dev/ttyACM8', vendorId:'2dae', productId:'1058', manual:false},
+  {path:'COM28', vendorId:'0483', productId:'5740', manual:true},
+])('scans direct USB rates passively on $path and locks on heartbeat', async ({manual,...device})=>{
+  SerialPortMock.binding.createPort(device.path,{record:true});
+  let port:SerialPortMock;
+  const opened:number[]=[];
+  const g=createGcsEngine({dbPath:':memory:',logLevel:'silent'},{
+    serialPortFactory:c=>{
+      opened.push(c.baudRate);
+      port=new SerialPortMock({path:c.path,baudRate:c.baudRate,autoOpen:false});
+      return port as never;
+    }
+  });
+  await g.engine.start();
+  const usb=new UsbDiscovery(g);
+  let attached=true;
+  g.connections.listSerialDevices=async()=>attached?[device]:[];
+  let now=Date.now();
+  const clock=vi.spyOn(Date,'now').mockImplementation(()=>now);
+  try {
+    await usb.scan();
+    const id=usb.status().candidates[0]?.id;
+    if(manual){
+      expect(opened).toEqual([]);
+      await usb.scanController(id!);
+    }
+    expect(opened).toEqual([115200]);
+    const first=usb.status().ports[0]!;
+    expect(g.connections.getLinkStats(first.linkId).bytesSent).toBe(0);
+    now+=13000;
+    await usb.scan();
+    expect(opened).toEqual([115200,57600]);
+    const second=usb.status().ports[0]!;
+    expect(second.radio).toBe(false);
+    expect(g.connections.getLinkStats(second.linkId).bytesSent).toBe(0);
+    const encoder=new MavlinkEncoder(new DialectRegistry());
+    for(let seq=0;seq<8;seq++){
+      now+=1000;
+      port!.emit('data',Buffer.from(encoder.encode('HEARTBEAT',
+        {type:2,autopilot:3,base_mode:81,custom_mode:0,system_status:3,mavlink_version:3},
+        {version:2,sysId:1,compId:1,seq})));
+      await usb.scan();
+    }
+    expect(usb.status().ports[0]).toMatchObject({state:'connected',baudRate:57600,linkId:second.linkId});
+    expect(g.vehicles.getActiveVehicle()?.identity.linkId).toBe(second.linkId);
+    attached=false;
+    await usb.scan();
+    if(manual){
+      attached=true;
+      await usb.scan();
+      expect(usb.status().ports).toHaveLength(0);
+      await expect(usb.scanController(id!)).rejects.toThrow();
+    }
+  } finally {
+    clock.mockRestore();
+    await usb.stop();
+    await g.engine.stop();
+  }
+});

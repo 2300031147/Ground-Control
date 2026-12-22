@@ -247,6 +247,10 @@ export class LocalApiServer {
         proc.once('error',()=>res.destroy());
         proc.stdout.pipe(res);return;
       }
+      if(p==='/api/usb/scan-controller'&&method==='POST'){
+        const {id}=z.strictObject({id:z.string().uuid()}).parse(await this.readJsonBody(req));
+        this.sendJson(res,200,await this.usb.scanController(id));return;
+      }
       if(p==='/api/usb/switch'&&method==='POST'){
         const {linkId}=z.strictObject({linkId:z.string().min(1)}).parse(await this.readJsonBody(req));
         this.sendJson(res,200,await this.usb.switchController(linkId));return;

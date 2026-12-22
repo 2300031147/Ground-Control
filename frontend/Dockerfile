@@ -8,13 +8,13 @@ ARG VITE_GCS_API_TOKEN=dev-local-secret-token-change-me
 ENV VITE_GCS_API_URL=$VITE_GCS_API_URL \
     VITE_GCS_API_TOKEN=$VITE_GCS_API_TOKEN
 
-COPY package.json ./
-RUN npm install
+COPY package.json package-lock.json ./
+RUN npm ci --include=dev --include=optional
 
-COPY index.html vite.config.js ./
+COPY index.html vite.config.ts tsconfig.json ./
 COPY src ./src
 
-RUN npm run build
+RUN npm run typecheck:app && npm run build
 
 # Stage 2: Serve static UI + reverse proxy /api & /ws via Nginx
 FROM nginx:1.27-alpine AS runtime

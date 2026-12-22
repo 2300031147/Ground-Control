@@ -37,3 +37,11 @@ jobs:
         working-directory: GCS-Engine
       - run: npm run build
         working-directory: GCS-Engine
+      - name: Test frontend and backend together
+        run: node --test scripts/client-integration.test.mjs
+      - name: Install Chromium for browser tests
+        working-directory: frontend
+        run: npx playwright install chromium --only-shell
+      - name: Check production navigation in Chromium
+        working-directory: frontend
+        run: npm run e2e

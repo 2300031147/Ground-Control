@@ -20,3 +20,23 @@ Open Calibration & Setup → Firmware. The GCS uses the controller version messa
 The GCS never starts flashing automatically. Back up parameters and verify the expected package digest from a trusted source. Use direct USB bootloader mode with stable power, propellers removed and flight links disconnected. A telemetry radio can identify an aircraft but cannot install its firmware. USB recovery requires a functioning compatible serial bootloader.
 
 Controller records and settings stay on the machine under %LOCALAPPDATA%\aerovhyn-gcs on Windows or the XDG data directory on Linux.
+
+## Automated verification
+
+Use Node 24 with FFmpeg and FFprobe on PATH. Run these commands from the extracted project root in PowerShell or Bash. The integration and browser tests use a temporary database with USB discovery disabled. They require the backend and frontend builds from the preceding steps.
+
+```sh
+cd GCS-Engine
+npm ci --include=dev --include=optional
+npm run typecheck
+npm test
+npm run build
+cd ../frontend
+npm ci --include=dev --include=optional
+npm run check
+node --test ../scripts/client-integration.test.mjs
+npx playwright install chromium --only-shell
+npm run e2e
+```
+
+Frontend type checks cover the application, Vite configuration, unit tests and Chromium navigation test. Native USB, radio, calibration and firmware operations require separate hardware verification.

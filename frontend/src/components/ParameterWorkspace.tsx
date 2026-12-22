@@ -1,0 +1,1008 @@
+import { filterParameters, type ParameterRow } from '../planning/parameterFilter.ts';
+import type { Fields, Setup } from '../contracts.ts';
+import SetupFields from './SetupFields.tsx';
+import AircraftSettings from './AircraftSettings.tsx';
+import { base64 } from './Tools.tsx';
+import { MotorMapper } from './Commissioning.tsx';
+import { AutoTuneReview } from './AutoTuneReview.tsx';
+import { catalogFor, choicesFor, displayValue, toggleFlag, optionFor } from '../planning/parameterChoices.ts';
+import { TuningLab } from './TuningLab.tsx';
+import { Geometry } from './VehicleLab.tsx';
+import { FirmwareSetup } from './FirmwareSetup.tsx';
+import { copter } from '../planning/firmware.ts';
+import { FramePicker, Px4FramePicker } from './SetupTools.tsx';
+import React, { memo, useEffect, useMemo, useState } from 'react';
+import { Download, RefreshCw, Search, Database, History, ListFilter } from 'lucide-react';
+import { loadSetup, vehicleRequest } from '../api/gcsClient.ts';
+import './parameters.css';
+
+const types = ['', 'UINT8', 'INT8', 'UINT16', 'INT16', 'UINT32', 'INT32', 'UINT64', 'INT64', 'FLOAT32', 'FLOAT64'];
+const stamp = (t: number) => new Date(t).toLocaleString();
+const exact = (n: unknown) => (n == null ? '—' : String(n));
+const auth = { authorized: true, actor: 'operator' };
+const views = [
+  ['Parameter List', ListFilter],
+  ['Change History', History],
+  ['Backups', Database],
+] as const;
+const pageSize = 75;
+
+interface ParameterWorkspaceProps {
+  vehicleKey: string | null;
+  online: boolean;
+  trusted: boolean;
+  disarmed: boolean;
+  onRefresh: () => void;
+  category: any;
+  openParameters: () => void;
+}
+
+function ParameterWorkspace({
+  vehicleKey,
+  online,
+  trusted,
+  disarmed,
+  onRefresh,
+  category,
+  openParameters,
+}: ParameterWorkspaceProps) {
+  if (!online || !vehicleKey)
+    return (
+      <main className="view-panel">
+        <h2>{category?.label || 'Parameter List'}</h2>
+        <p>Connect a flight controller to read its parameters.</p>
+      </main>
+    );
+  return (
+    <Workspace
+      openParameters={openParameters}
+      key={vehicleKey}
+      category={category}
+      id={vehicleKey}
+      trusted={trusted}
+      disarmed={disarmed}
+      onRefresh={onRefresh}
+    />
+  );
+}
+
+interface WorkspaceProps {
+  openParameters: () => void;
+  category: any;
+  id: string;
+  trusted: boolean;
+  disarmed: boolean;
+  onRefresh: () => void;
+}
+
+function Workspace({ openParameters, category, id, trusted, disarmed, onRefresh }: WorkspaceProps) {
+  const [data, setData] = useState<Setup | null>(null);
+  const [reference, setReference] = useState<Fields | null>(null);
+  const [view, setView] = useState(0);
+  const [query, setQuery] = useState('');
+  const [group, setGroup] = useState('');
+  const [page, setPage] = useState(0);
+  const [selected, select] = useState('');
+  const [draft, setDraft] = useState('');
+  const [busy, setBusy] = useState('Loading parameters…');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [history, setHistory] = useState<Fields[]>([]);
+  const [backups, setBackups] = useState<Fields[]>([]);
+  const [comparison, setComparison] = useState<Fields | null>(null);
+  const [pending, stage] = useState<Fields>({});
+  const [different, setDifferent] = useState(false);
+  const [reboot, setReboot] = useState(false);
+  const [review, setReview] = useState<Fields | null>(null);
+  const request = <T extends string>(route: T, body?: unknown) =>
+    vehicleRequest<T extends 'setup' ? Setup : Fields>(id, route, body);
+  const params = useMemo(() => Object.values<ParameterRow & Fields>(data?.parameters ?? {}), [data]);
+  const choices = useMemo(() => {
+    const catalog = catalogFor(data?.vehicle.identity);
+    return Object.fromEntries(params.map((p) => [p.name, choicesFor(p, catalog)]));
+  }, [data, params]);
+  const filtered = useMemo(() => {
+    const names = group ? new Set<string>(data?.groups.find((g: Fields) => g.id === group)?.names) : undefined;
+    return filterParameters(params, choices, { query, names, scope: category?.scope, different });
+  }, [params, query, group, data, category, different, choices]);
+  const rows = filtered.slice(page * pageSize, (page + 1) * pageSize);
+  const param = rows.find((p) => p.name === selected) ?? rows[0];
+  const meta = param?.metadata;
+  const choice = param ? choices[param.name] : undefined;
+  const options = choice?.options ?? [];
+  const bits = choice?.bits ?? [];
+  const [raw, setRaw] = useState(false);
+  const selectedValue = draft || exact(param?.value);
+  const matchedOption = optionFor(choice, selectedValue);
+  const documentation = reference?.entries.find((p: any) => p.name === param?.name);
+  const loadReference = () => {
+    if (!data) return;
+    const version = data.vehicle.identity.firmwareVersion;
+    const release = prompt(
+      'Download a display-only ArduPilot release catalog from autotest.ardupilot.org? Enter major.minor.patch.',
+      version ? [version.major, version.minor, version.patch].join('.') : '',
+    );
+    if (release)
+      run('Loading release catalog…', async () => {
+        const result = await request('parameters/reference', { release: release.trim() });
+        setReference(result);
+        setNotice(result.matched + ' matching entries. Reference only. Active parameter limits remain unchanged.');
+      });
+  };
+
+  const canApply =
+    trusted && disarmed && !!data?.indexed && !busy && !data.sessions.some((s) => s.endedAtMs === null);
+  const editable = canApply && !choice?.readOnly;
+  const preview = (plan: Fields) => {
+    if (plan.errors.length) throw Error(plan.errors.slice(0, 5).join(' · '));
+    if (!plan.changes.length) return setNotice('No changes');
+    setReview(plan);
+  };
+  const applyBatch = () =>
+    run('Writing and verifying…', async () => {
+      if (
+        !canApply ||
+        !review ||
+        !window.confirm(
+          (review.resetsDefaults ? 'Reset PX4 defaults on restart? ' : '') +
+            'Write ' +
+            review.changes.length +
+            ' reviewed changes to ' +
+            id +
+            '? Partial writes are possible. A backup will be created.',
+        )
+      )
+        return;
+      setReview(null);
+      try {
+        await request('parameters/apply', { text: review.text, revision: review.revision, auth });
+        if (review.requiresRestart || review.changes.some((c: any) => c.rebootRequired)) setReboot(true);
+        stage({});
+        setDraft('');
+        setNotice('Changes verified by readback');
+      } finally {
+        setData(await request('setup'));
+        setComparison(null);
+      }
+    });
+  const importFile = (e: any) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    run('Reading file…', async () => {
+      if (file.size > 10 * 1024 * 1024) throw Error('Choose a file below 10 MB.');
+      if (file.name.toLowerCase().endsWith('.xz')) {
+        if (!confirm('Use matching PX4 parameter metadata from this compressed file?')) return;
+        const r = await request('parameters/component-json', { base64: await base64(file), auth });
+        setData(await request('setup'));
+        setNotice(r.matched + ' parameters matched the compressed metadata');
+        return;
+      }
+      const text = await file.text();
+      if (file.name.toLowerCase().endsWith('.json')) {
+        if (data?.vehicle.identity.firmwareFamily !== 'px4') throw Error('Component parameter JSON requires PX4.');
+        if (!confirm('Use this PX4 parameter metadata for ' + id + '? Verify the firmware build first.')) return;
+        const r = await request('parameters/component-json', { json: text, auth });
+        setData(await request('setup'));
+        setNotice(r.loaded + ' PX4 metadata entries loaded');
+        return;
+      }
+      if (file.name.toLowerCase().endsWith('.xml')) {
+        if (!confirm('Use this XML as the active metadata for ' + id + '? Only use a matching firmware catalog.'))
+          return;
+        const result = await request('parameters/catalog', { xml: text, auth });
+        setData(await request('setup'));
+        setNotice(result.loaded + ' catalog entries loaded');
+        return;
+      }
+      preview(await request('parameters/preview', { text }));
+    });
+  };
+  useEffect(() => {
+    setDraft('');
+    setRaw(false);
+  }, [param?.name, param?.value, view]);
+  useEffect(() => {
+    let disposed = false;
+    loadSetup(id)
+      .then((s) => {
+        if (!disposed) setData(s);
+      })
+      .catch((e) => {
+        if (!disposed) setError(e.message);
+      })
+      .finally(() => {
+        if (!disposed) setBusy('');
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [id]);
+  const run = async (label: string, fn: () => Promise<unknown>) => {
+    if (busy) return;
+    setBusy(label);
+    setError('');
+    setNotice('');
+    try {
+      await fn();
+    } catch (cause) {
+      const e = cause instanceof Error ? cause : new Error(String(cause));
+
+      setError(e.message);
+    } finally {
+      setBusy('');
+    }
+  };
+  const open = (i: number) =>
+    run('Loading…', async () => {
+      setComparison(null);
+      setView(i);
+      if (i === 1) setHistory((await request('parameters/history')).history);
+      if (i === 2) setBackups((await request('parameters/backups')).backups);
+    });
+  const sync = () =>
+    run('Downloading from controller…', async () => {
+      setDraft('');
+      setComparison(null);
+      setReview(null);
+      const s = await loadSetup(id, true);
+      setData(s);
+      setPage(0);
+      setNotice('Received ' + s.total + ' parameters');
+    });
+  const refresh = () =>
+    param &&
+    run('Reading ' + param.name + '…', async () => {
+      const p = await request('parameters/refresh', { name: param.name });
+      setData((d) => d && { ...d, parameters: { ...d.parameters, [p.name]: p } });
+      setDraft('');
+      setNotice('Controller returned ' + p.name + ' = ' + exact(p.value));
+    });
+  const save = () =>
+    run('Checking change…', async () => {
+      const input = draft.trim();
+      if (!param || !editable || !/^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?$/i.test(input))
+        throw Error('Enter a numeric value.');
+      const value = param.wireType === 9 ? Math.fround(Number(input)) : Number(input);
+      if (!Number.isFinite(value)) throw Error('Value is out of range.');
+      const plan = await request('settings/preview', { values: { [param.name]: value } });
+      if (plan.errors.length) throw Error(plan.errors.join(' · '));
+      const change = plan.changes[0];
+      if (!change) return setNotice('The controller already has this value.');
+      if (change.previous !== param.value || change.name !== param.name)
+        throw Error('The value changed. Read it again before editing.');
+      if (
+        !window.confirm(
+          [
+            'Write to ' + id + '?',
+            param.name +
+              '   ' +
+              displayValue(choice, change.previous) +
+              ' → ' +
+              displayValue(choice, change.value),
+            change.rebootRequired || choice?.reboot ? 'Requires reboot' : '',
+            change.safetyCritical ? 'Safety-critical parameter' : '',
+            !meta ? 'No controller-supplied limits. Check the firmware limits before writing.' : '',
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        )
+      )
+        return;
+      setBusy('Writing and verifying…');
+      try {
+        await request('parameters/apply', { text: plan.text, revision: plan.revision, auth });
+        if (change.rebootRequired) setReboot(true);
+        setNotice(param.name + ' verified by controller readback');
+        setDraft('');
+      } finally {
+        setData(await request('setup'));
+      }
+    });
+  const download = () =>
+    run('Preparing file…', async () => {
+      const file = await request('parameters/export');
+      const url = URL.createObjectURL(new Blob([file.text], { type: 'text/plain' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = id.replaceAll(':', '-') + '.param';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+  return (
+    <main className="param-page">
+      <header>
+        <div>
+          <h2>{category?.label || 'Vehicle parameters'}</h2>
+          {!category && (
+            <small>
+              {id} · {data?.vehicle.identity.firmwareFamily} · {params.length} parameters ·{' '}
+              {data?.indexed ? 'Complete snapshot' : 'Not synced'}
+            </small>
+          )}
+        </div>
+        <div className="param-actions">
+          {!category && (
+            <details className="param-tools">
+              <summary className="btn-ghost">Tools ▾</summary>
+              <div>
+                {!category && data?.vehicle.identity.firmwareFamily === 'px4' && (
+                  <button
+                    disabled={!canApply || !!review || !!Object.keys(pending).length}
+                    className="btn-ghost"
+                    onClick={() =>
+                      run('Reading PX4 metadata via MAVFTP…', async () => {
+                        const r = await request('parameters/component-json', {
+                          auth,
+                          onboard: true,
+                          firstSeenAtMs: data.vehicle.firstSeenAtMs,
+                        });
+                        setData(await request('setup'));
+                        setNotice(r.matched + ' matching PX4 parameters. Metadata loaded from this controller.');
+                      })
+                    }
+                  >
+                    Read onboard metadata
+                  </button>
+                )}
+                {!category && data?.vehicle.identity.firmwareFamily === 'ardupilot' && (
+                  <button
+                    className="btn-ghost"
+                    disabled={
+                      !canApply ||
+                      data.vehicle.identity.firmwareVersion?.releaseType !== 'official' ||
+                      !!review ||
+                      !!Object.keys(pending).length
+                    }
+                    onClick={() =>
+                      run('Checking firmware catalog…', async () => {
+                        if (
+                          !confirm(
+                            'Load exact release metadata from autotest.ardupilot.org for ' +
+                              id +
+                              '? This updates parameter choices and validation for this session.',
+                          )
+                        )
+                          return;
+                        const r = await request('parameters/matching-catalog', {
+                          auth,
+                          firstSeenAtMs: data.vehicle.firstSeenAtMs,
+                        });
+                        setData(await request('setup'));
+                        setReference(null);
+                        setNotice(r.family + ' ' + r.release + ' · ' + r.loaded + ' catalog entries loaded');
+                      })
+                    }
+                  >
+                    Load matching metadata
+                  </button>
+                )}
+                {!category && data?.vehicle.identity.firmwareFamily === 'ardupilot' && (
+                  <button className="btn-ghost" disabled={!!busy} onClick={loadReference}>
+                    Release reference{reference ? ' ' + reference.release : ''}
+                  </button>
+                )}
+                {!category && (
+                  <label className="btn-ghost" style={{ cursor: 'pointer' }}>
+                    Import .param / XML / JSON / XZ
+                    <input
+                      hidden
+                      type="file"
+                      disabled={!!busy || !data?.indexed}
+                      accept=".param,.params,.txt,.xml,.json,.xz"
+                      onChange={importFile}
+                    />
+                  </label>
+                )}
+              </div>
+            </details>
+          )}
+          {category && (
+            <button className="btn-ghost" onClick={openParameters}>
+              Parameters
+            </button>
+          )}
+          {!!Object.keys(pending).length && (
+            <>
+              <button className="btn-ghost" disabled={!!busy} onClick={() => stage({})}>
+                Clear pending
+              </button>
+              <button
+                className="btn-primary"
+                disabled={!!busy}
+                onClick={() =>
+                  run('Previewing…', async () => preview(await request('settings/preview', { values: pending })))
+                }
+              >
+                Review {Object.keys(pending).length} pending
+              </button>
+            </>
+          )}
+          {!category && (
+            <button className="btn-ghost" disabled={!!busy || !data?.indexed} onClick={download}>
+              <Download size={14} />
+              Export
+            </button>
+          )}
+          {(!category || !data?.indexed) && (
+            <button className="btn-primary" disabled={!!busy} onClick={sync}>
+              <RefreshCw size={14} />
+              Sync Parameters
+            </button>
+          )}
+        </div>
+      </header>
+      {!category && (
+        <nav aria-label="Parameter views">
+          {views.map(([label, Icon], i) => (
+            <button key={label} disabled={!!busy} aria-pressed={view === i} onClick={() => open(i)}>
+              <Icon size={15} />
+              {label}
+            </button>
+          ))}
+        </nav>
+      )}
+      <div role="status" className={error ? 'param-error' : ''}>
+        {busy ||
+          error ||
+          notice ||
+          (category && !trusted ? 'Read only · Trust the controller in Summary to edit.' : '')}
+      </div>
+      {data && category && !review && (
+        <>
+          {category?.id === 'airframe' && data?.vehicle.identity.firmwareFamily === 'px4' && (
+            <Px4FramePicker
+              key={id + data.vehicle.firstSeenAtMs}
+              id={id}
+              parameters={data.parameters}
+              enabled={canApply && !review}
+              apply={(body: unknown) =>
+                run('Reviewing PX4 settings…', async () => preview(await request('setup/preview', body)))
+              }
+            />
+          )}
+          {category?.id === 'airframe' && copter(data?.vehicle.identity) && (
+            <FramePicker
+              parameters={data.parameters}
+              enabled={canApply}
+              apply={(body?: unknown) =>
+                run('Previewing…', async () => preview(await request('setup/preview', body)))
+              }
+            />
+          )}
+          <SetupFields
+            section={category.id}
+            parameters={data.parameters}
+            choices={choices}
+            enabled={canApply}
+            review={(values: Fields) =>
+              run('Checking settings…', async () => preview(await request('settings/preview', { values })))
+            }
+          />
+        </>
+      )}
+      {data && view === 0 && !review && category?.id === 'airframe' && (
+        <AircraftSettings
+          key={id + ':' + data.vehicle.firstSeenAtMs + ':' + data.total}
+          id={id}
+          session={data.vehicle.firstSeenAtMs}
+          enabled={canApply}
+          preview={preview}
+        />
+      )}
+      {data && view === 0 && !review && ['motors', 'outputs'].includes(category?.id) && (
+        <MotorMapper id={id} data={data} enabled={canApply} review={preview} />
+      )}
+      {data && view === 0 && !review && category?.id === 'autotune' && (
+        <AutoTuneReview
+          data={data}
+          canApply={canApply}
+          review={async (values: Fields) => preview(await request('settings/preview', { values }))}
+          key={id + ':' + data.vehicle.firstSeenAtMs}
+          id={id}
+          run={run}
+          disabled={!!busy || !disarmed || data.sessions.some((s) => s.endedAtMs === null)}
+          setData={setData}
+        />
+      )}
+      {data && view === 0 && !review && category?.id === 'pid' && (
+        <TuningLab
+          key={id}
+          id={id}
+          params={params}
+          busy={!!busy}
+          review={(values: Fields) =>
+            run('Checking gains…', async () => preview(await request('settings/preview', { values })))
+          }
+        />
+      )}
+      {data && view === 0 && !review && category?.id === 'firmwareSetup' && (
+        <FirmwareSetup
+          data={data}
+          busy={!!busy}
+          review={(values: () => Fields) =>
+            run('Checking firmware settings…', async () =>
+              preview(await request('settings/preview', { values: values() })),
+            )
+          }
+        />
+      )}
+      {data &&
+        view === 0 &&
+        !review &&
+        data.vehicle.identity.firmwareFamily === 'px4' &&
+        ['motors', 'outputs', 'airframe', 'firmwareSetup'].includes(category?.id) && (
+          <Geometry
+            data={data}
+            review={(make: any, geometry: any) =>
+              run('Checking actuator settings…', async () =>
+                preview(
+                  await request(
+                    geometry ? 'setup/preview' : 'settings/preview',
+                    geometry ? make() : { values: make() },
+                  ),
+                ),
+              )
+            }
+          />
+        )}
+      {reboot && (
+        <strong style={{ color: 'var(--accent-amber)' }}>Reboot required for changes to take effect</strong>
+      )}
+      {review ? (
+        <section className="param-scroll">
+          <footer>
+            <strong>
+              Review {review.changes.length} changes · {id}
+            </strong>
+            <button className="btn-ghost" onClick={() => setReview(null)}>
+              Cancel
+            </button>
+            <button className="btn-primary" disabled={!canApply} onClick={applyBatch}>
+              Apply reviewed changes
+            </button>
+          </footer>
+          {review.resetsDefaults && (
+            <p role="alert">
+              PX4 will reset configuration defaults on restart. Verify airframe, motor mapping and calibration
+              before use.
+            </p>
+          )}
+          {review.requiresRestart && <p>Restart required. Recheck configuration after restarting.</p>}
+          <table>
+            <thead>
+              <tr>
+                <th>Parameter</th>
+                <th>Current</th>
+                <th>Proposed</th>
+                <th>Flags</th>
+              </tr>
+            </thead>
+            <tbody>
+              {review.changes.map((c: any) => (
+                <tr key={c.name}>
+                  <td>{c.name}</td>
+                  <td>{displayValue(choices[c.name], c.previous)}</td>
+                  <td>{displayValue(choices[c.name], c.value)}</td>
+                  <td>
+                    {c.rebootRequired ? 'Reboot ' : ''}
+                    {c.safetyCritical ? 'Safety-critical' : ''}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      ) : (
+        !category &&
+        view === 0 && (
+          <>
+            <div className="param-actions">
+              <label className="search-box">
+                <Search size={15} />
+                <input
+                  aria-label="Search parameters"
+                  placeholder="Search names, labels, units or descriptions"
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setPage(0);
+                    select('');
+                  }}
+                />
+              </label>
+              <button
+                className="btn-ghost"
+                onClick={() => {
+                  setQuery('');
+                  setGroup('');
+                  setDifferent(false);
+                  setPage(0);
+                  select('');
+                }}
+              >
+                Clear
+              </button>
+              <select
+                className="site-select group-picker"
+                aria-label="Parameter group"
+                value={group}
+                onChange={(e) => {
+                  setGroup(e.target.value);
+                  setPage(0);
+                  select('');
+                }}
+              >
+                <option value="">All groups</option>
+                {data?.groups
+                  .filter((g) => g.names.length)
+                  .map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.id.toUpperCase()} ({g.names.length})
+                    </option>
+                  ))}
+              </select>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={different}
+                  onChange={(e) => {
+                    setDifferent(e.target.checked);
+                    setPage(0);
+                  }}
+                />{' '}
+                Different from known defaults
+              </label>
+              <small>
+                {filtered.length} of {params.length}
+              </small>
+            </div>
+            <div className="param-layout">
+              <div className="group-rail" aria-label="Parameter groups">
+                {[{ id: '', names: params }, ...(data?.groups ?? []).filter((g) => g.names.length)].map((g) => (
+                  <button
+                    key={g.id}
+                    aria-pressed={group === g.id}
+                    onClick={() => {
+                      setGroup(g.id);
+                      setPage(0);
+                      select('');
+                    }}
+                  >
+                    {g.id.toUpperCase() || 'All'} <small>{g.names.length}</small>
+                  </button>
+                ))}
+              </div>
+              <section className="param-list">
+                <div className="param-scroll" key={page + group + query}>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Name</th>
+                        <th>Value</th>
+                        <th>Unit</th>
+                        <th>Description</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((p) => (
+                        <tr key={p.name} aria-selected={p.name === param?.name} onClick={() => select(p.name)}>
+                          <td>
+                            <button onClick={() => select(p.name)}>{p.name}</button>
+                          </td>
+                          <td>
+                            {displayValue(choices[p.name], p.value)}
+                            {Object.hasOwn(pending, p.name) && (
+                              <small> → {displayValue(choices[p.name], pending[p.name])}</small>
+                            )}
+                          </td>
+                          <td>{p.metadata?.units || '—'}</td>
+                          <td className="param-description" title={p.metadata?.description}>
+                            {choices[p.name]?.title || p.metadata?.description || '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {!rows.length && !busy && <p>No matching parameters</p>}
+                </div>
+                <footer>
+                  <button className="btn-ghost" disabled={!page} onClick={() => setPage(page - 1)}>
+                    Previous
+                  </button>
+                  <small>
+                    Page {page + 1} of {Math.max(1, Math.ceil(filtered.length / pageSize))}
+                  </small>
+                  <button
+                    className="btn-ghost"
+                    disabled={(page + 1) * pageSize >= filtered.length}
+                    onClick={() => setPage(page + 1)}
+                  >
+                    Next
+                  </button>
+                </footer>
+              </section>
+              {param && (
+                <aside>
+                  <small>PARAMETER DETAILS</small>
+                  <h3>{param.name}</h3>
+                  <output>
+                    {displayValue(choice, param.value)} {meta?.units}
+                  </output>
+                  <p>
+                    {choice?.title && <strong>{choice.title} </strong>}
+                    {meta?.description || (choice?.title ? '' : 'No description supplied by the backend.')}
+                  </p>
+                  {reference && (
+                    <div className="tools">
+                      <strong>
+                        Reference only · {reference.family} {reference.release}
+                      </strong>
+                      <p>Connected release · {reference.connectedVersion || 'Unknown'}</p>
+                      <p>{documentation?.description || 'No matching description in this release.'}</p>
+                      {documentation && (
+                        <p>
+                          {documentation.enumValues?.[param.value]} {documentation.units} · Range{' '}
+                          {exact(documentation.min)} to {exact(documentation.max)}
+                        </p>
+                      )}
+                      <button onClick={() => setReference(null)}>Clear reference</button>
+                    </div>
+                  )}
+                  <dl>
+                    {[
+                      ['Wire type', types[param.wireType]],
+                      ['Default', meta?.defaultValue],
+                      ['Minimum', meta?.min],
+                      ['Maximum', meta?.max],
+                      ['Last read', stamp(param.updatedAtMs)],
+                    ].map(([label, v]) => (
+                      <React.Fragment key={label}>
+                        <dt>{label}</dt>
+                        <dd>{exact(v)}</dd>
+                      </React.Fragment>
+                    ))}
+                  </dl>
+                  <button className="btn-ghost" disabled={!!busy} onClick={refresh}>
+                    <RefreshCw size={13} />
+                    Read from controller
+                  </button>
+                  <hr />
+                  <small>
+                    {!trusted
+                      ? 'Read only · Trust the controller to edit'
+                      : !disarmed
+                        ? 'Waiting for disarmed telemetry'
+                        : choice?.readOnly
+                          ? 'Read only'
+                          : data?.indexed
+                            ? 'Review changes before writing'
+                            : 'Complete a full sync to edit'}
+                  </small>
+                  {!!options.length && (
+                    <label className="param-choice">
+                      {bits.length ? 'Preset' : 'Choose value'}
+                      <select
+                        aria-label="Choose value"
+                        disabled={!editable}
+                        value={matchedOption?.[0] ?? selectedValue}
+                        onChange={(e) => setDraft(e.target.value)}
+                      >
+                        {!matchedOption && (
+                          <option disabled value={selectedValue}>
+                            {bits.length ? 'Custom mask' : 'Unlisted value'} ({selectedValue})
+                          </option>
+                        )}
+                        {options.map(([code, label]: any[]) => (
+                          <option key={code} disabled={/\bremoved\b/i.test(label)} value={code}>
+                            {label} ({code})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  {!!bits.length && (
+                    <fieldset className="param-flags" disabled={!editable}>
+                      <legend>Enabled options · {selectedValue}</legend>
+                      {bits.map(([index, label]: any[]) => (
+                        <label key={index}>
+                          <input
+                            type="checkbox"
+                            checked={!!(Number(selectedValue) & (1 << Number(index)))}
+                            onChange={() => setDraft(String(toggleFlag(selectedValue, +index, param.wireType)))}
+                          />
+                          {label}
+                        </label>
+                      ))}
+                    </fieldset>
+                  )}
+                  {!!(bits.length || options.length) && (
+                    <button className="btn-ghost" aria-expanded={raw} onClick={() => setRaw(!raw)}>
+                      {raw ? 'Hide numeric input' : 'Advanced numeric input'}
+                    </button>
+                  )}
+                  {meta?.defaultValue != null && (
+                    <button
+                      className="btn-ghost"
+                      disabled={!editable}
+                      onClick={() => setDraft(String(meta.defaultValue))}
+                    >
+                      Use default
+                    </button>
+                  )}
+                  {(raw || (!options.length && !bits.length)) && (
+                    <input
+                      aria-label="New parameter value"
+                      disabled={!editable}
+                      value={draft}
+                      placeholder={exact(param.value)}
+                      onChange={(e) => setDraft(e.target.value)}
+                    />
+                  )}
+                  <button
+                    className="btn-ghost"
+                    disabled={!editable || !draft.trim() || !Number.isFinite(Number(draft))}
+                    onClick={() => {
+                      stage({
+                        ...pending,
+                        [param.name]: param.wireType === 9 ? Math.fround(Number(draft)) : Number(draft),
+                      });
+                      setDraft('');
+                    }}
+                  >
+                    Stage change
+                  </button>
+                  {Object.hasOwn(pending, param.name) && (
+                    <button
+                      className="btn-ghost"
+                      disabled={!!busy}
+                      onClick={() => {
+                        const next = { ...pending };
+                        delete next[param.name];
+                        stage(next);
+                        setReview(null);
+                      }}
+                    >
+                      Remove staged change
+                    </button>
+                  )}
+                  <div className="param-actions">
+                    <button className="btn-primary" disabled={!editable || !draft.trim()} onClick={save}>
+                      Review change
+                    </button>
+                    <button
+                      className="btn-ghost"
+                      disabled={!!busy}
+                      onClick={() =>
+                        run('Updating trust…', async () => {
+                          if (!trusted && !window.confirm('Trust ' + id + ' for configuration changes?')) return;
+                          await request('trust', { trusted: !trusted });
+                          await onRefresh();
+                        })
+                      }
+                    >
+                      {trusted ? 'Revoke trust' : 'Trust controller'}
+                    </button>
+                  </div>
+                </aside>
+              )}
+            </div>
+          </>
+        )
+      )}
+      {!review && view === 1 && (
+        <section className="param-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Parameter</th>
+                <th>Before</th>
+                <th>After</th>
+                <th>Actor</th>
+              </tr>
+            </thead>
+            <tbody>
+              {history.map((r) => (
+                <tr key={r.id}>
+                  <td>{stamp(r.changedAtMs)}</td>
+                  <td>{r.paramName}</td>
+                  <td>{exact(r.oldValue)}</td>
+                  <td>{exact(r.newValue)}</td>
+                  <td>{r.actor}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!history.length && !busy && <p>No writes recorded for this controller in this database.</p>}
+        </section>
+      )}
+      {!review && view === 2 && (
+        <section className="param-scroll">
+          <footer>
+            <small>Backups use the last synced values. Sync first to include external changes.</small>
+            <button
+              className="btn-primary"
+              disabled={!!busy || !data?.indexed}
+              onClick={() =>
+                run('Saving backup…', async () => {
+                  await request('parameters/backup', { label: 'Manual snapshot' });
+                  setBackups((await request('parameters/backups')).backups);
+                })
+              }
+            >
+              Create backup
+            </button>
+          </footer>
+          {backups.map((b) => (
+            <footer key={b.backupId}>
+              <span>
+                {b.label} · {stamp(b.createdAtMs)} · {b.paramCount} parameters
+              </span>
+              <button
+                className="btn-ghost"
+                disabled={!canApply}
+                onClick={() =>
+                  run('Preparing restore…', async () => {
+                    const { changes } = await request(
+                      'parameters/compare?backupId=' + encodeURIComponent(b.backupId),
+                    );
+                    const values = Object.fromEntries(
+                      changes.filter((c: any) => c.status === 'changed').map((c: any) => [c.name, c.valueA]),
+                    );
+                    if (!Object.keys(values).length) return setNotice('No matching differences to restore');
+                    preview(await request('settings/preview', { values }));
+                  })
+                }
+              >
+                Review restore
+              </button>
+              <button
+                className="btn-ghost"
+                disabled={!!busy || !data?.indexed}
+                onClick={() =>
+                  run('Comparing…', async () => {
+                    const { changes } = await request(
+                      'parameters/compare?backupId=' + encodeURIComponent(b.backupId),
+                    );
+                    setComparison({ changes, b });
+                  })
+                }
+              >
+                Compare
+              </button>
+            </footer>
+          ))}
+          {!backups.length && !busy && <p>No backups yet.</p>}
+          {comparison && (
+            <>
+              <p>
+                Compared with {stamp(comparison.b.createdAtMs)} · {comparison.changes.length} differences reported
+                by the engine (tolerance 0.00001)
+              </p>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Parameter</th>
+                    <th>Backup</th>
+                    <th>Controller snapshot</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {comparison.changes.map((c: any) => (
+                    <tr key={c.name}>
+                      <td>{c.name}</td>
+                      <td>{exact(c.valueA)}</td>
+                      <td>{exact(c.valueB)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
+        </section>
+      )}
+    </main>
+  );
+}
+export default memo(ParameterWorkspace);

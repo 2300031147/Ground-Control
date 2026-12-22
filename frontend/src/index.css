@@ -1546,3 +1546,33 @@ button {
     grid-template-columns: repeat(3, 1fr);
   }
 }
+
+/* Reserve the upper-right corner for the flight instrument. */
+.map-viewport {
+  container-type: size;
+}
+.map-instrument {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: clamp(128px, 18cqh, 152px);
+  z-index: 20;
+  filter: drop-shadow(0 4px 9px #0006);
+  pointer-events: none;
+}
+.map-instrument svg {
+  display: block;
+  width: 100%;
+}
+@container (max-height: 640px) {
+  .map-controls-stack {
+    top: 14px;
+    right: 156px;
+    transform: none;
+  }
+}
+@container (max-width: 670px) {
+  .hud-chart-card {
+    width: min(318px, 100cqw - 348px);
+  }
+}

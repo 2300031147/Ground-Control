@@ -2,7 +2,22 @@ import { classifyUsb } from './usbIdentity.js';
 export { flightUsb, radioUsb } from './usbIdentity.js';
 import { randomUUID } from 'node:crypto';
 import type { GcsBackendApi } from './index.js';
-const rates = [57600, 115200, 38400, 19200, 9600, 230400];
+import type { SerialDeviceInfo } from '../transport/index.js';
+
+const radioRates = [57600, 115200, 38400, 19200, 9600, 230400];
+const directRates = [115200, 57600, 230400, 460800, 921600, 38400, 19200, 9600];
+function fingerprint(d: SerialDeviceInfo) {
+  return JSON.stringify([
+    d.path,
+    d.vendorId,
+    d.productId,
+    d.serialNumber,
+    d.pnpId,
+    d.friendlyName,
+    d.manufacturer,
+  ]);
+}
+type Candidate = { path: string; label: string; id: string; fingerprint: string };
 type Entry = {
   radio: boolean;
   baudRate: number;
@@ -17,6 +32,19 @@ type Entry = {
   detail?: string;
 };
 export class UsbDiscovery {
+  private candidates = new Map<string, Candidate>();
+  private selected = new Set<string>();
+
+  async scanController(id: string) {
+    await this.pending;
+    const candidate = [...this.candidates.values()].find((d) => d.id === id);
+    if (!this.enabled || !candidate) throw new Error('Refresh USB devices and enable automatic connections.');
+    if (this.g.connections.serialInUse(candidate.path))
+      throw new Error('Port already registered. Remove its manual link first.');
+    this.selected.add(candidate.fingerprint);
+    await this.scan();
+    return this.status();
+  }
   private conflicts = new Map<string, number>();
   private records = new Map<string, Entry>();
   private timer?: NodeJS.Timeout;
@@ -45,6 +73,7 @@ export class UsbDiscovery {
       enabled: this.enabled,
       radios: this.radios,
       error: this.error,
+      candidates: [...this.candidates.values()].map(({ path, label, id }) => ({ path, label, id })),
       ports: [...this.records.values()].map(({ path, state, linkId, detail, radio, baudRate }) => ({
         radio,
         baudRate,
@@ -67,6 +96,12 @@ export class UsbDiscovery {
       .run('usb.discovery', JSON.stringify(enabled), Date.now());
     this.enabled = enabled;
     await this.pending;
+    if (!enabled) {
+      this.candidates.clear();
+      for (const key of this.selected) {
+        if (![...this.records.values()].some((r) => r.detected && r.device === key)) this.selected.delete(key);
+      }
+    }
     if (!enabled || !radios) {
       for (const [path, r] of this.records) {
         if ((!enabled || r.radio) && !r.detected && r.state !== 'paused') {
@@ -150,8 +185,34 @@ export class UsbDiscovery {
     const c = this.g.connections,
       now = Date.now();
     const seen = new Set<string>();
-    const devices = (await c.listSerialDevices())
-      .map((device) => ({ ...device, role: classifyUsb(device).role }))
+    const attached = await c.listSerialDevices();
+    const candidates = new Map<string, Candidate>();
+    const presentSelections = new Set<string>();
+    const devices = attached
+      .map((device) => {
+        let { role } = classifyUsb(device);
+        const { path, vendorId, productId, pnpId, friendlyName, manufacturer } = device;
+        if (
+          role === 'unknown' &&
+          (vendorId || /VID_[0-9a-f]{4}/i.test(pnpId ?? '') || /^\/dev\/tty(ACM|USB)\d+$/.test(path))
+        ) {
+          const key = fingerprint(device);
+          // Permission is scoped to this attachment. Never probe arbitrary serial devices automatically.
+          if (this.selected.has(key)) {
+            presentSelections.add(key);
+            role = 'controller';
+          } else {
+            const previous = this.candidates.get(path);
+            candidates.set(path, {
+              path,
+              fingerprint: key,
+              label: friendlyName || manufacturer || [vendorId, productId].filter(Boolean).join(':'),
+              id: previous?.fingerprint === key ? previous.id : randomUUID(),
+            });
+          }
+        }
+        return { ...device, role };
+      })
       .filter((d) => d.role === 'controller' || d.role === 'radio')
       .sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }))
       .filter((d) => {
@@ -161,12 +222,14 @@ export class UsbDiscovery {
         seen.add(key);
         return true;
       });
+    this.candidates = candidates;
+    this.selected = presentSelections;
     this.error = '';
     const present = new Map(
       devices.map((d) => [
         d.path,
         {
-          fingerprint: [d.role, d.vendorId, d.productId, d.serialNumber, d.pnpId].join('/'),
+          fingerprint: fingerprint(d),
           radio: d.role === 'radio',
         },
       ]),
@@ -180,7 +243,8 @@ export class UsbDiscovery {
     }
     for (const [path, { fingerprint: device, radio }] of present) {
       let r = this.records.get(path);
-      let baudRate = r?.baudRate ?? (radio ? 57600 : 115200);
+      const rates = radio ? radioRates : directRates;
+      let baudRate = r?.baudRate ?? rates[0]!;
       if (r?.state === 'paused') continue;
       if (r && c.identityChanged(r.linkId)) {
         if (radio && c.identityConflict(r.linkId)) {
@@ -230,15 +294,16 @@ export class UsbDiscovery {
           r.state = 'heartbeat lost';
           continue;
         }
-        if (link?.state === 'connected' && now - r.since < (radio ? 4600 : 12500)) continue;
+        if (link?.state === 'connected' && now - r.since < (!radio && baudRate === 115200 ? 12500 : 4600))
+          continue;
         await this.release(r);
         r.state = 'retry';
         r.detail = 'No flight controller heartbeat. Retrying.';
-        if (radio) {
+        if (!r.detected) {
           baudRate = rates[(rates.indexOf(baudRate) + 1) % rates.length]!;
           r.baudRate = baudRate;
         }
-        r.retry = now + (radio ? 0 : 4000);
+        r.retry = now;
       }
       if (!this.enabled || (radio && !this.radios) || this.pauses || (r && now < r.retry) || c.serialInUse(path))
         continue;
@@ -263,6 +328,10 @@ export class UsbDiscovery {
         r.state = 'retry';
         r.retry = now + 8000;
         const reason = e instanceof Error ? e.message : 'Port unavailable';
+        if (/invalid baud|unsupported baud|invalid argument|EINVAL/i.test(reason)) {
+          r.baudRate = rates[(rates.indexOf(baudRate) + 1) % rates.length]!;
+          r.retry = now;
+        }
         r.detail = /EACCES|permission denied|access denied/i.test(reason)
           ? 'Serial access denied on ' + path + '. Check device permissions and close other ground stations.'
           : reason;
