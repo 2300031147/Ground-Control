@@ -304,23 +304,23 @@ export default function App() {
             draft={draft}
             setDraft={setDraft}
           />
-          ) : activeTab === 'station' ? (
-          <Station
-            logFolder={logFolder?.id === id ? logFolder?.handle : null}
-            selectLogFolder={selectLogFolder}
-            transferStatus={transferStatus}
-            family={activeVehicle?.identity.firmwareFamily}
-            key={id}
-            id={id}
-            prefs={prefs}
-            setPrefs={updatePrefs}
-            pack={pack}
-            change={setPack}
-            source={source}
-            setSource={setSource}
-            links={() => setDrawerMode('connection')}
-          />
         </React.Suspense>
+      ) : activeTab === 'station' ? (
+        <Station
+          logFolder={logFolder?.id === id ? logFolder?.handle : null}
+          selectLogFolder={selectLogFolder}
+          transferStatus={transferStatus}
+          family={activeVehicle?.identity.firmwareFamily}
+          key={id}
+          id={id}
+          prefs={prefs}
+          setPrefs={updatePrefs}
+          pack={pack}
+          change={setPack}
+          source={source}
+          setSource={setSource}
+          links={() => setDrawerMode('connection')}
+        />
       ) : activeTab === 'recordings' ? (
         <Analyze
           controller={activeVehicle}
