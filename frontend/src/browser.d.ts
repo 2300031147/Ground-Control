@@ -1,4 +1,5 @@
 interface Window {
+  requestSerialAccess?: (path: string) => Promise<string>;
   showDirectoryPicker?(options?: { mode?: 'read' | 'readwrite' }): Promise<FileSystemDirectoryHandle>;
 }
 interface Uint8ArrayConstructor {

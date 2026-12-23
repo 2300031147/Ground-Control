@@ -36,6 +36,15 @@ test('production UI connects and opens planner, setup and parameter deep links',
     const map = await page.locator('.map-viewport').boundingBox();
     const dial = await page.locator('.map-instrument').boundingBox();
     assert.ok(map && dial);
+    const compass = page.getByRole('button', { name: 'Heading unavailable · Recenter map' });
+    const rose = await compass.boundingBox();
+    const chart = await page.locator('.hud-chart-card').boundingBox();
+    const controls = await page.locator('.map-controls-stack').boundingBox();
+    assert.ok(rose && chart && controls);
+    assert.ok(Math.abs(rose.x + rose.width - chart.x - chart.width) < 1);
+    assert.ok(rose.y + rose.height < chart.y);
+    assert.ok(controls.y + controls.height < rose.y);
+    assert.equal(await compass.textContent(), 'NESW—');
     assert.ok(Math.abs(dial.y - map.y - 15) <= 1);
     assert.ok(Math.abs(map.x + map.width - dial.x - dial.width - 15) <= 1);
     for (const selector of ['.map-controls-stack', '.hud-chart-card']) {

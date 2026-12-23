@@ -23,7 +23,7 @@ export function classifyUsb(device: SerialDeviceInfo) {
   const key = usbKey(device);
   // A bridge stays ineligible for recovery even if a label also mentions a bootloader.
   const adapter = bridges.has(key) || radioName.test(name);
-  const ignored = secondary.test(name) || peripheral.test(name) || device.path.startsWith('/dev/tty.');
+  const ignored = /^\/dev\/ttyS\d+$/.test(device.path) || secondary.test(name) || peripheral.test(name) || device.path.startsWith('/dev/tty.');
   const recoveryEligible = !!(
     device.serialNumber &&
     device.vendorId &&

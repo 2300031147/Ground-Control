@@ -1,3 +1,4 @@
+import MapCompass from './components/MapCompass.tsx';
 import MapInstrument from './components/MapInstrument.tsx';
 import type { Fields } from './contracts.ts';
 import { transferLogs } from './api/logTransfer.ts';
@@ -452,9 +453,17 @@ export default function App() {
                   showToast(draft.mission.items.length ? 'Showing local draft mission' : 'No draft waypoints');
                 setShowSurveyOverlay((v) => !v);
               }}
-              headingDeg={heading}
             />
 
+            {prefs.fly?.showCompass !== false && (
+              <MapCompass
+                heading={online && liveTelemetry?.vehicleKey === id ? heading : null}
+                onResetCenter={() => {
+                  setPanOffset({ x: 0, y: 0 });
+                  setZoom(17);
+                }}
+              />
+            )}
             {prefs.fly?.showTelemetry !== false && (
               <MapInstrument snapshot={online && liveTelemetry?.vehicleKey === id ? liveTelemetry : null}
                 imperial={prefs.general?.units === 'imperial'} />

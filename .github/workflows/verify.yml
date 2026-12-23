@@ -23,6 +23,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - if: runner.os == 'Windows'
         run: choco install ffmpeg -y --no-progress
+      - run: node --test desktop/windows-driver.test.cjs
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: ./desktop/windows-driver.test.ps1
       - run: ffmpeg -version
       - run: ffprobe -version
       - run: npm ci --include=dev --include=optional

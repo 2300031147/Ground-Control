@@ -30,6 +30,7 @@ type Entry = {
   retry: number;
   detected: boolean;
   detail?: string;
+  accessDenied?: boolean;
 };
 export class UsbDiscovery {
   private candidates = new Map<string, Candidate>();
@@ -74,13 +75,14 @@ export class UsbDiscovery {
       radios: this.radios,
       error: this.error,
       candidates: [...this.candidates.values()].map(({ path, label, id }) => ({ path, label, id })),
-      ports: [...this.records.values()].map(({ path, state, linkId, detail, radio, baudRate }) => ({
+      ports: [...this.records.values()].map(({ path, state, linkId, detail, accessDenied, radio, baudRate }) => ({
         radio,
         baudRate,
         path,
         state,
         linkId,
         detail,
+        accessDenied,
       })),
     };
   }
@@ -332,7 +334,8 @@ export class UsbDiscovery {
           r.baudRate = rates[(rates.indexOf(baudRate) + 1) % rates.length]!;
           r.retry = now;
         }
-        r.detail = /EACCES|permission denied|access denied/i.test(reason)
+        r.accessDenied = /EACCES|permission denied|access denied/i.test(reason);
+        r.detail = r.accessDenied
           ? 'Serial access denied on ' + path + '. Check device permissions and close other ground stations.'
           : reason;
       }

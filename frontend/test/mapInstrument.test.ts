@@ -35,3 +35,20 @@ test('map instrument separates pressure and relative altitude and drops stale re
   assert.match(render('stale'), /Attitude unavailable/);
   assert.doesNotMatch(render('stale'), /1001.2|10.0 m|NaN/);
 });
+
+test('map compass normalizes yaw and hides its pointer without a heading', async t => {
+  const server = await createServer({
+    configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  });
+  t.after(() => server.close());
+  const { default: Compass } = await server.ssrLoadModule('/src/components/MapCompass.tsx');
+  const render = (heading: number | null) =>
+    renderToStaticMarkup(React.createElement(Compass, { heading, onResetCenter: () => {} }));
+  assert.match(render(-45), /Heading 315°/);
+  assert.match(render(359.9), /Heading 0°/);
+  assert.match(render(90), /<g transform="rotate\(90\)"/);
+  assert.doesNotMatch(render(null), /<g transform=|Heading 0°/);
+  assert.match(render(NaN), /Heading unavailable/);
+});

@@ -1,11 +1,6 @@
 import React from 'react';
 import { Maximize2, Scan, Plus, Minus, Navigation, Waves, Wifi } from 'lucide-react';
 
-function getCardinal(deg: any) {
-  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
-  return dirs[Math.round((((deg % 360) + 360) % 360) / 45) % 8];
-}
-
 interface MapControlsProps {
   zoom: number;
   onZoomIn: () => void;
@@ -14,7 +9,7 @@ interface MapControlsProps {
   onToggleMapStyle: () => void;
   showSurveyOverlay: boolean;
   onToggleSurveyOverlay: () => void;
-  headingDeg: number;
+
 }
 
 export default function MapControls({
@@ -25,11 +20,8 @@ export default function MapControls({
   onToggleMapStyle,
   showSurveyOverlay,
   onToggleSurveyOverlay,
-  headingDeg,
-}: MapControlsProps) {
-  const normalized = Number.isFinite(headingDeg) ? Math.round(((headingDeg % 360) + 360) % 360) % 360 : 0;
-  const cardinal = getCardinal(normalized);
 
+}: MapControlsProps) {
   return (
     <div className="map-controls-stack" aria-label="Map Zoom and Orientation Controls">
       <div className="map-top-pills">
@@ -75,34 +67,6 @@ export default function MapControls({
         <button type="button" className="map-tool-btn" onClick={onResetCenter} title="Telemetry Link Active">
           <Wifi size={13} />
         </button>
-      </div>
-
-      <div
-        className="glass-panel compass-widget tabular"
-        title={`Heading ${normalized}° ${cardinal}`}
-        onClick={onResetCenter}
-        style={{ cursor: 'pointer', visibility: !Number.isFinite(headingDeg) ? 'hidden' : 'visible' }}
-      >
-        <svg width="54" height="54" viewBox="0 0 54 54" style={{ position: 'absolute', inset: 0 }}>
-          <circle
-            cx="27"
-            cy="27"
-            r="23"
-            fill="none"
-            stroke="var(--border-strong)"
-            strokeWidth="1"
-            strokeDasharray="2 3"
-          />
-          <g transform={`rotate(${normalized} 27 27)`}>
-            <polygon points="27,4 29.5,10 24.5,10" fill="#D94E28" />
-          </g>
-        </svg>
-        <span style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--text-primary)', lineHeight: 1.1 }}>
-          {normalized}°
-        </span>
-        <span style={{ fontSize: 9.5, fontWeight: 600, color: 'var(--text-secondary)', lineHeight: 1.1 }}>
-          {cardinal}
-        </span>
       </div>
     </div>
   );

@@ -5,14 +5,14 @@ Use the x64 portable EXE on Windows or the x64 AppImage on Linux. Both include E
 On Linux use the following commands from the download directory.
 
 ```sh
-chmod +x Aerovhyn-GCS-0.1.3-linux-x64.AppImage
-./Aerovhyn-GCS-0.1.3-linux-x64.AppImage
+chmod +x Aerovhyn-GCS-0.1.6-linux-x64.AppImage
+./Aerovhyn-GCS-0.1.6-linux-x64.AppImage
 ```
 
 If FUSE mounting is unavailable, launch with the built-in extraction flag.
 
 ```sh
-./Aerovhyn-GCS-0.1.3-linux-x64.AppImage --appimage-extract-and-run
+./Aerovhyn-GCS-0.1.6-linux-x64.AppImage --appimage-extract-and-run
 ```
 
 Desktop data is stored in Electron's per-user app directory. The bundled API listens on loopback with a fresh token and port per launch. The app restores the bundled API connection on every startup. Flight control commands and bench outputs default to disabled as in the standalone server.
@@ -34,3 +34,26 @@ Outputs are in desktop/artifacts. The packaging hook copies production dependenc
 ## Smoke test
 
 Pass `--smoke-test` to either executable. This starts a temporary profile with discovery disabled for the API, loads the serial binding and checks the UI connection to the bundled engine. It exits after the check. Review the latest lines in aerovhyn-test.log in the operating system's temporary directory for `PASS UI connected`. This does not verify physical serial I/O or flight functions.
+
+## Linux USB access
+
+Open the AppImage and plug in the controller. If automatic discovery reports permission denied, the focused app offers setup once per port per launch. To reopen the prompt, use Connections → Set up USB access.
+
+- **Set up once** adds the current user to the detected serial group (dialout or uucp) with administrator approval. This gives all applications running under that account access to devices managed by the group. Sign out completely and sign back in for Linux to apply the membership.
+- **Until unplugged** grants access to the selected device for the current user through setfacl.
+- **Cancel** leaves permissions unchanged.
+
+The permanent option requires Linux group read/write permissions, getent, id, pkexec, an authentication agent and usermod. It is unavailable on systems with other device groups. The app itself always runs as the desktop user. Automatic connection requires an accessible serial port and a valid autopilot heartbeat.
+
+## Windows USB detection
+
+The Windows desktop app checks for missing drivers at startup and after device changes. Keep the controller plugged in. Windows normally handles USB serial automatically. If Windows reports Code 28 for a known controller USB ID, choose **Find and install driver** and approve the Windows administrator prompt. The app checks Windows Update for an applicable exact hardware match with an accepted license and no interactive installer. It leaves unrelated drivers alone and does not reboot the PC.
+
+The check needs Windows PowerShell, CIM, an accessible update service and permission to install drivers. Unknown devices, driver errors other than Code 28, and vendor-only packages may require Device Manager or the manufacturer's installer. An assigned COM port and a valid controller heartbeat are still required. For managed PCs, contact the administrator if policy blocks installation.
+
+Run the desktop tests using Node and PowerShell. They substitute test devices and a mock update service, without installing a driver.
+
+```powershell
+node --test desktop/windows-driver.test.cjs
+./desktop/windows-driver.test.ps1
+```

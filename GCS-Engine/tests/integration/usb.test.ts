@@ -347,3 +347,32 @@ it.each([
     await g.engine.stop();
   }
 });
+
+it('excludes legacy UARTs from USB discovery even with a misleading descriptor', () => {
+  expect(flightUsb({ ...cube, path: '/dev/ttyS4' })).toBe(false);
+  expect(radioUsb({ path: '/dev/ttyS4', manufacturer: 'SiK' })).toBe(false);
+});
+
+it('reports denied access and retries the same rate after access is restored', async () => {
+  const g = createGcsEngine({ dbPath: ':memory:', logLevel: 'silent' });
+  await g.engine.start();
+  const usb = new UsbDiscovery(g);
+  const path = '/dev/ttyACM0';
+  g.connections.listSerialDevices = async () => [{ ...cube, path }];
+  const open = vi.fn().mockRejectedValueOnce(new Error('EACCES')).mockResolvedValue(undefined);
+  g.connections.openUsb = open;
+  const clock = vi.spyOn(Date, 'now');
+  try {
+    await usb.scan();
+    expect(usb.status().ports[0]).toMatchObject({ path, accessDenied: true, state: 'retry' });
+    clock.mockReturnValue(Date.now() + 9000);
+    await usb.scan();
+    expect(usb.status().ports[0]).toMatchObject({ path, state: 'waiting', baudRate: 115200 });
+    expect(usb.status().ports[0]?.accessDenied).toBeFalsy();
+    expect(open).toHaveBeenCalledTimes(2);
+  } finally {
+    clock.mockRestore();
+    await usb.stop();
+    await g.engine.stop();
+  }
+});

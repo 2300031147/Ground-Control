@@ -35,8 +35,8 @@ function UsbStatus({ links }: { links: any }) {
           </label>
           <small>
             Listens for an autopilot heartbeat before sending. Disable radio scanning for unrelated serial
-            equipment. For a rapid swap on one radio, disconnect the old aircraft and start a new session before
-            powering the next one.
+            equipment. For a rapid swap on one radio, disconnect the old aircraft and start a new session
+            before powering the next one.
           </small>
           {data.enabled &&
             data.candidates?.map((device: { id: string; path: string; label: string }) => (
@@ -83,7 +83,23 @@ function UsbStatus({ links }: { links: any }) {
                 </p>
               )}
               <small style={{ display: 'block' }}>{p.linkId}</small>
-              {data.enabled && (!p.radio || data.radios) && p.baudRate && (
+              {p.accessDenied && window.requestSerialAccess && /^\/dev\/tty(?:ACM|USB)\d+$/.test(p.path) && (
+                <div>
+                  <p>Linux blocked this port before the controller could respond.</p>
+                  <button
+                    className="btn-primary"
+                    disabled={busy || !data.enabled}
+                    onClick={() => run(() => window.requestSerialAccess!(p.path))}
+                  >
+                    Set up USB access
+                  </button>
+                  <small style={{ display: 'block' }}>
+                    Choose temporary access or one-time setup where supported. Linux will ask for
+                    administrator approval.
+                  </small>
+                </div>
+              )}
+              {!p.accessDenied && data.enabled && (!p.radio || data.radios) && p.baudRate && (
                 <button
                   disabled={busy}
                   onClick={() =>
@@ -293,17 +309,27 @@ export default function ConnectionDrawer({
                     <div>
                       <div style={{ fontWeight: 600, fontSize: 11.5 }}>{link.linkId}</div>
                       <div style={{ fontSize: 10, color: '#9CA3AF' }}>
-                        {link.linkId.startsWith('usb-') && link.state === 'connected' ? 'Port open' : link.state} ·
-                        RX {link.bytesReceived ?? 0}B
+                        {link.linkId.startsWith('usb-') && link.state === 'connected'
+                          ? 'Port open'
+                          : link.state}{' '}
+                        · RX {link.bytesReceived ?? 0}B
                       </div>
                     </div>
                     <div style={{ display: 'flex', gap: 6 }}>
                       {link.state === 'connected' ? (
-                        <button type="button" className="btn-ghost" onClick={() => onDisconnectLink(link.linkId)}>
+                        <button
+                          type="button"
+                          className="btn-ghost"
+                          onClick={() => onDisconnectLink(link.linkId)}
+                        >
                           Disconnect
                         </button>
                       ) : (
-                        <button type="button" className="btn-ghost" onClick={() => onConnectLink(link.linkId)}>
+                        <button
+                          type="button"
+                          className="btn-ghost"
+                          onClick={() => onConnectLink(link.linkId)}
+                        >
                           Connect
                         </button>
                       )}

@@ -73,6 +73,79 @@ async function start() {
       e.returnValue = { token, baseUrl: 'http://127.0.0.1:' + port };
     else e.returnValue = null;
   });
+  if (process.platform === 'linux' && !smoke) {
+    const { requestAccess } = require('./serial-access.cjs');
+    let requesting = false;
+    const prompted = new Set();
+    async function setup(path) {
+      if (requesting || stopping || !win || win.isDestroyed()) return;
+      requesting = true;
+      try {
+        const response = await fetch('http://127.0.0.1:' + port + '/api/usb', {
+          headers: { Authorization: 'Bearer ' + token },
+          signal: AbortSignal.timeout(3500),
+        });
+        if (!response.ok) throw Error('Unable to verify the local port.');
+        const { ports, enabled } = await response.json();
+        if (!enabled) return;
+        if (!path) {
+          path = ports.find(
+            (p) =>
+              p.accessDenied &&
+              p.state === 'retry' &&
+              !prompted.has(p.path) &&
+              /^\/dev\/tty(?:ACM|USB)\d+$/.test(p.path),
+          )?.path;
+          if (!path) return;
+        }
+        prompted.add(path);
+        const result = await requestAccess(path, ports, async (device, group, user) => {
+          const buttons = ['Cancel', 'Until unplugged'];
+          if (group) buttons.push('Set up once');
+          const answer = await dialog.showMessageBox(win, {
+            type: 'question',
+            buttons,
+            defaultId: 0,
+            cancelId: 0,
+            message: 'Allow USB access on ' + device + '?',
+            detail:
+              'Confirm this is your controller or telemetry adapter. Linux will request administrator approval. Until unplugged grants your account access to this port only.' +
+              (group
+                ? '\n\nSet up once adds ' +
+                  user +
+                  ' to ' +
+                  group +
+                  ' permanently. All apps running as this user can access devices in that group. Sign out and back in once to activate.'
+                : '\n\nOne-time group setup is unavailable or already configured on this PC.'),
+          });
+          return [null, 'temporary', 'permanent'][answer.response];
+        }).catch((err) => err.message);
+        if (result !== 'Access request cancelled.')
+          await dialog.showMessageBox(win, { type: 'info', message: result });
+        return result;
+      } finally {
+        requesting = false;
+      }
+    }
+    ipcMain.handle('serial-access', (event, path) => {
+      if (
+        event.sender !== win.webContents ||
+        event.senderFrame !== win.webContents.mainFrame ||
+        !event.senderFrame.url.startsWith(origin + '/') ||
+        typeof path !== 'string'
+      )
+        throw Error('Request unavailable.');
+      return setup(path);
+    });
+    const timer = setInterval(() => {
+      if (!win?.isFocused()) return;
+      void setup().catch((err) => {
+        if (!stopping && prompted.size && !String(err.message).includes('fetch'))
+          console.warn('USB setup:', err.message);
+      });
+    }, 4000);
+    app.once('before-quit', () => clearInterval(timer));
+  }
   win = new BrowserWindow({
     width: 1450,
     height: 900,
@@ -95,6 +168,19 @@ async function start() {
       if (details.level === 'error') report(details.message);
     });
   await win.loadURL(origin + '/');
+  if (process.platform === 'win32') {
+    const { monitorDrivers, scanCommand } = require('./windows-driver.cjs');
+    const ids = [
+      ...JSON.parse(
+        fs.readFileSync(join(process.resourcesPath, 'engine/dist/api/flightUsbIds.json'), 'utf8'),
+      ),
+      '2dae:1017',
+    ];
+    if (smoke) {
+      scanCommand(ids);
+      report('PASS driver catalog loaded');
+    } else monitorDrivers(win, dialog, ids);
+  }
   if (smoke) {
     for (let i = 0; i < 40; i++) {
       if (
