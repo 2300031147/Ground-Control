@@ -5,7 +5,9 @@ Use Node.js 24 LTS with npm. Extract the project into a writable local folder. I
 - On Windows, double click **start-local.cmd**.
 - On Linux, run **bash start-local.sh**.
 
-Leave the terminal open. The launcher builds the native backend, starts the interface and opens http://127.0.0.1:5173/ in the default browser. Stop both services with Ctrl+C. The active services bind to this laptop only. A browser on a second machine cannot enumerate its local USB ports through the first laptop's backend. The default Docker configuration does not forward USB devices.
+The launcher builds the current frontend and backend and opens the same Electron application used in the EXE and AppImage. Leave the terminal open until you close the desktop window. Close any running copy before launching updated source. The local API uses a private loopback port and a fresh token.
+
+For a hardware-free startup check, run `bash start-local.sh --smoke-test` or `.\start-local.cmd --smoke-test`. The check uses a temporary profile, disables USB discovery and driver setup, verifies that the UI connects and exits automatically.
 
 ## Auto-connect
 
@@ -19,7 +21,7 @@ Open Calibration & Setup → Firmware. The GCS uses the controller version messa
 
 The GCS never starts flashing automatically. Back up parameters and verify the expected package digest from a trusted source. Use direct USB bootloader mode with stable power, propellers removed and flight links disconnected. A telemetry radio can identify an aircraft but cannot install its firmware. USB recovery requires a functioning compatible serial bootloader.
 
-Controller records and settings stay on the machine under %LOCALAPPDATA%\aerovhyn-gcs on Windows or the XDG data directory on Linux.
+Local and packaged launches use Electron's per-user application data directory. The previous browser launcher stored data under %LOCALAPPDATA%\aerovhyn-gcs on Windows or the XDG data directory on Linux. Those files are left untouched. Browser preferences and saved trust are not automatically migrated. See [desktop setup](desktop/README.md) for Linux permissions and Windows driver installation.
 
 ## Automated verification
 

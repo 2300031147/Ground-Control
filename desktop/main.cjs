@@ -5,6 +5,8 @@ const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const smoke = process.argv.includes('--smoke-test');
 const origin = 'gcs://app';
+const engineRoot = app.isPackaged ? join(process.resourcesPath, 'engine') : resolve(__dirname, '../GCS-Engine');
+const ui = app.isPackaged ? join(__dirname, 'ui') : resolve(__dirname, '../frontend/dist');
 if (smoke) app.setPath('userData', fs.mkdtempSync(join(app.getPath('temp'), 'aerovhyn-smoke-')));
 protocol.registerSchemesAsPrivileged([
   { scheme: 'gcs', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
@@ -14,6 +16,7 @@ let server,
   win,
   stopping = false;
 function report(value) {
+  if (smoke) console.log(value);
   if (smoke) fs.appendFileSync(join(app.getPath('temp'), 'aerovhyn-test.log'), value + '\n');
 }
 async function shutdown(code = 0) {
@@ -33,10 +36,10 @@ function fail(err) {
 }
 async function start() {
   report('starting');
-  if (smoke) require(join(process.resourcesPath, 'engine/node_modules/serialport'));
+  if (smoke) require(join(engineRoot, 'node_modules/serialport'));
   const base = app.getPath('userData');
   const { createGcsEngine, LocalApiServer } = await import(
-    pathToFileURL(join(process.resourcesPath, 'engine/dist/index.js')).href
+    pathToFileURL(join(engineRoot, 'dist/index.js')).href
   );
   const token = randomBytes(32).toString('hex');
   const gcs = createGcsEngine({
@@ -57,7 +60,6 @@ async function start() {
   server = new LocalApiServer(gcs, { host: '127.0.0.1', port: 0, authToken: token, allowCorsOrigin: origin });
   const { port } = await server.start();
   report('backend ready');
-  const ui = join(__dirname, 'ui');
   protocol.handle('gcs', (req) => {
     const url = new URL(req.url);
     const file = resolve(ui, '.' + decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname));
@@ -172,7 +174,7 @@ async function start() {
     const { monitorDrivers, scanCommand } = require('./windows-driver.cjs');
     const ids = [
       ...JSON.parse(
-        fs.readFileSync(join(process.resourcesPath, 'engine/dist/api/flightUsbIds.json'), 'utf8'),
+        fs.readFileSync(join(engineRoot, 'dist/api/flightUsbIds.json'), 'utf8'),
       ),
       '2dae:1017',
     ];

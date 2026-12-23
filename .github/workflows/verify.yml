@@ -49,3 +49,10 @@ jobs:
       - name: Check production navigation in Chromium
         working-directory: frontend
         run: npm run e2e
+      - name: Launch local Electron on Windows
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: start-local.cmd --smoke-test
+      - name: Launch local Electron on Linux
+        if: runner.os == 'Linux'
+        run: xvfb-run -a bash start-local.sh --smoke-test
