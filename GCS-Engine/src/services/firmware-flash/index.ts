@@ -1,3 +1,4 @@
+import {externalImage,externalTransfer} from './external.js';
 import zlib from 'node:zlib';
 import type { ManagedService } from '../../core/index.js';
 import { GcsError, type ServiceHealth } from '../../models/index.js';
@@ -11,6 +12,7 @@ export interface ParsedFirmwareImage {
   flashSize?: number;
   description?: string;
   imageBytes: Uint8Array;
+  externalBytes?: Uint8Array;
   crc32: number;
 }
 
@@ -82,25 +84,14 @@ export function parseFirmwareImage(rawJsonBytes: Uint8Array): ParsedFirmwareImag
   if (!imageBytes.length || (doc.image_size !== undefined && doc.image_size !== imageBytes.length)) {
     throw new GcsError('VALIDATION_ERROR', 'Empty firmware or image_size mismatch');
   }
-  // Current APJ tools include a compressed empty stream on internal-only boards.
-  // Accept only a declared zero length with a complete, genuinely empty stream.
-  let external = Boolean(doc.extf_image || doc.extf_image_size);
-  if (doc.extf_image_size === 0 && typeof doc.extf_image === 'string' &&
-      /^[a-zA-Z0-9+/]{1,126}={0,2}$/.test(doc.extf_image)) {
-    try {
-      const packed = Buffer.from(doc.extf_image, 'base64');
-      const empty = zlib.inflateSync(packed, { maxOutputLength: 1, info: true }) as unknown as {
-        buffer: Buffer; engine: { bytesWritten: number };
-      };
-      external = empty.buffer.length !== 0 || empty.engine.bytesWritten !== packed.length;
-    } catch { external = true; }
-  }
-  if (external) {
-    throw new GcsError('UNSUPPORTED', 'External flash images require a different uploader');
-  }
-  const format: 'apj' | 'px4' = doc.mav_autopilot === 3 || doc.format === 'apj' || doc.magic === 'APJFWv1' ? 'apj' : 'px4';
+  const externalBytes=externalImage(doc);
+  const format: 'apj' | 'px4' =
+    doc.mav_autopilot === 3 || doc.format === 'apj' || doc.magic === 'APJFWv1' ? 'apj' : 'px4';
   const flashSize = typeof doc.image_maxsize === 'number' ? doc.image_maxsize : undefined;
-  if (flashSize !== undefined && (!Number.isSafeInteger(flashSize) || flashSize < imageBytes.length || flashSize > 16777216)) {
+  if (
+    flashSize !== undefined &&
+    (!Number.isSafeInteger(flashSize) || flashSize < imageBytes.length || flashSize > 16777216)
+  ) {
     throw new GcsError('VALIDATION_ERROR', 'Invalid firmware capacity');
   }
   return {
@@ -108,6 +99,7 @@ export function parseFirmwareImage(rawJsonBytes: Uint8Array): ParsedFirmwareImag
     boardId,
     boardRevision: typeof doc.board_revision === 'number' ? doc.board_revision : undefined,
     imageSize: imageBytes.length,
+    externalBytes,
     flashSize,
     description: typeof doc.description === 'string' ? doc.description : undefined,
     imageBytes,
@@ -119,32 +111,51 @@ export function parseFirmwareImage(rawJsonBytes: Uint8Array): ParsedFirmwareImag
  * Serial Bootloader Flashing Service supporting .apj / .px4 firmware images.
  * Requires explicit bench/operator authorization and board ID match.
  */
+type FlashOptions = {
+  portPath: string;
+  baudRate?: number;
+  firmwareBytes: Uint8Array;
+  expectedBoardId: number;
+  inspectedGeometry?: { boardRev: number; flashSize: number; externalCapacity?: number };
+  confirmErase: boolean;
+  inspectOnly?: boolean;
+  verifyInstalled?: boolean;
+  eraseTimeoutMs?: number;
+  onProgress?: (p: FlashProgress) => void;
+  signal?: AbortSignal;
+};
+
 export class FirmwareFlashService implements ManagedService {
   public readonly name = 'svc-firmware-flash';
 
   constructor(private readonly portFactory: SerialPortFactory = createDefaultSerialPort) {}
 
-  async flashFirmware(opts: {
-    portPath: string;
-    baudRate?: number;
-    firmwareBytes: Uint8Array;
-    expectedBoardId: number;
-    inspectedGeometry?: {boardRev:number;flashSize:number};
-    confirmErase: boolean;
-    inspectOnly?: boolean;
-    verifyInstalled?: boolean;
-    eraseTimeoutMs?: number;
-    onProgress?: (p: FlashProgress) => void;
-    signal?: AbortSignal;
-  }): Promise<{ boardId: number; boardRev: number; flashSize: number; crcVerified: boolean }> {
-    if(opts.verifyInstalled && (!opts.inspectOnly || opts.confirmErase)) throw new GcsError('UNAUTHORIZED','CRC inspection must be read-only');
-    if ((opts.inspectOnly !== true && opts.confirmErase !== true) || !Number.isSafeInteger(opts.expectedBoardId)) {
+  async identify(portPath: string) {
+    return this.transfer({ portPath, inspectOnly: true, confirmErase: false, identifyOnly: true });
+  }
+  async flashFirmware(opts: FlashOptions) {
+    return this.transfer({ ...opts, identifyOnly: false });
+  }
+  private async transfer(
+    opts:
+      | (FlashOptions & { identifyOnly: false })
+      | (Omit<FlashOptions, 'firmwareBytes' | 'expectedBoardId'> & { identifyOnly: true }),
+  ) {
+    if (opts.verifyInstalled && (!opts.inspectOnly || opts.confirmErase))
+      throw new GcsError('UNAUTHORIZED', 'CRC inspection must be read-only');
+    if (
+      (opts.inspectOnly !== true && opts.confirmErase !== true) ||
+      (!opts.identifyOnly && !Number.isSafeInteger(opts.expectedBoardId))
+    ) {
       throw new GcsError('UNAUTHORIZED', 'Board ID and explicit erase confirmation required');
     }
     if (opts.signal?.aborted) throw new GcsError('CANCELLED', 'Firmware flash cancelled');
-    const fw = parseFirmwareImage(opts.firmwareBytes);
-    if (fw.boardId !== opts.expectedBoardId) {
-      throw new GcsError('VALIDATION_ERROR', `Firmware board_id ${fw.boardId} does not match expected ${opts.expectedBoardId}`);
+    const fw = opts.identifyOnly ? null : parseFirmwareImage(opts.firmwareBytes);
+    if (fw && !opts.identifyOnly && fw.boardId !== opts.expectedBoardId) {
+      throw new GcsError(
+        'VALIDATION_ERROR',
+        `Firmware board_id ${fw.boardId} does not match expected ${opts.expectedBoardId}`,
+      );
     }
 
     const port = this.portFactory({
@@ -154,6 +165,15 @@ export class FirmwareFlashService implements ManagedService {
       baudRate: opts.baudRate ?? 115200,
     });
 
+    let disconnected: Error | undefined;
+    port.on('error', (cause: Error) => {
+      disconnected = cause;
+      waiter?.();
+    });
+    port.on('close', () => {
+      disconnected = Error('USB disconnected');
+      waiter?.();
+    });
     const rxBuffer: number[] = [];
     let waiter: (() => void) | null = null;
     port.on('data', (chunk: Buffer | Uint8Array) => {
@@ -165,13 +185,17 @@ export class FirmwareFlashService implements ManagedService {
       const deadline = Date.now() + timeoutMs;
       while (rxBuffer.length < count) {
         if (opts.signal?.aborted) throw new GcsError('CANCELLED', 'Firmware flash cancelled');
+        if (disconnected) throw new GcsError('TRANSPORT_ERROR', disconnected.message);
         const rem = deadline - Date.now();
         if (rem <= 0) throw new GcsError('TIMEOUT', `Bootloader response timed out waiting for ${count} bytes`);
         await new Promise<void>((resolve) => {
-          const t = setTimeout(() => {
-            waiter = null;
-            resolve();
-          }, Math.min(rem, 50));
+          const t = setTimeout(
+            () => {
+              waiter = null;
+              resolve();
+            },
+            Math.min(rem, 50),
+          );
           waiter = () => {
             clearTimeout(t);
             waiter = null;
@@ -194,7 +218,10 @@ export class FirmwareFlashService implements ManagedService {
         if (resp[0] === BL_INSYNC && resp[1] === BL_FAILED) {
           throw new GcsError('PROTOCOL_ERROR', 'Bootloader reported FAILED');
         }
-        throw new GcsError('PROTOCOL_ERROR', `Unexpected bootloader sync bytes: 0x${resp[0]!.toString(16)} 0x${resp[1]!.toString(16)}`);
+        throw new GcsError(
+          'PROTOCOL_ERROR',
+          `Unexpected bootloader sync bytes: 0x${resp[0]!.toString(16)} 0x${resp[1]!.toString(16)}`,
+        );
       }
     };
 
@@ -220,37 +247,59 @@ export class FirmwareFlashService implements ManagedService {
       const boardRev = await getInfo(INFO_BOARD_REV);
       const flashSize = await getInfo(INFO_FLASH_SIZE);
 
+      if (!boardId || blRev < 3 || !flashSize || flashSize > 16777216 || flashSize % 4 !== 0)
+        throw new GcsError('UNSUPPORTED', 'Unsupported board ID, bootloader revision or flash size');
+      if (!fw) return { boardId, boardRev, flashSize, blRev, crcVerified: false };
       if (boardId !== fw.boardId) {
         throw new GcsError('VALIDATION_ERROR', `Connected board ID ${boardId} != firmware board ID ${fw.boardId}`);
       }
-      if (opts.inspectedGeometry && (boardRev!==opts.inspectedGeometry.boardRev||flashSize!==opts.inspectedGeometry.flashSize)) {
-        throw new GcsError('CONFLICT','Board revision or flash capacity changed after inspection');
-      }
-      if (blRev < 3 || !flashSize || flashSize > 16777216 || flashSize % 4 !== 0) {
-        throw new GcsError('UNSUPPORTED', 'Unsupported bootloader revision or flash size');
+      if (
+        opts.inspectedGeometry &&
+        (boardRev !== opts.inspectedGeometry.boardRev || flashSize !== opts.inspectedGeometry.flashSize)
+      ) {
+        throw new GcsError('CONFLICT', 'Board revision or flash capacity changed after inspection');
       }
       if (fw.imageBytes.length > flashSize) {
-        throw new GcsError('VALIDATION_ERROR', `Firmware size ${fw.imageBytes.length} exceeds board flash ${flashSize}`);
+        throw new GcsError(
+          'VALIDATION_ERROR',
+          `Firmware size ${fw.imageBytes.length} exceeds board flash ${flashSize}`,
+        );
       }
 
-      const compareFlash=async()=>{
-      opts.onProgress?.({ phase: 'verify', progressPct: 90, message: 'Verifying flash CRC32' });
-      await writeBytes(new Uint8Array([BL_GET_CRC, BL_EOC]));
-      const crcBytes = await readBytes(4, 3000);
-      await getSync();
-      const deviceCrc = new DataView(crcBytes.buffer,crcBytes.byteOffset,4).getUint32(0, true);
-      const expectedCrc = computeCrc32(fw.imageBytes, flashSize > 0 ? flashSize : fw.flashSize);
-        return {deviceCrc,expectedCrc};
+      const externalCapacity = fw.externalBytes ? await getInfo(6) : 0;
+      if (fw.externalBytes && (!externalCapacity || externalCapacity > 256*1024*1024 ||
+          externalCapacity < fw.externalBytes.length ||
+          (opts.inspectedGeometry?.externalCapacity !== undefined &&
+           opts.inspectedGeometry.externalCapacity !== externalCapacity)))
+        throw new GcsError('UNSUPPORTED','External storage is missing, changed or too small');
+      const ext=fw.externalBytes ? externalTransfer(fw.externalBytes,computeCrc32(fw.externalBytes),
+        {read:readBytes,write:writeBytes,sync:getSync}) : undefined;
+      const compareFlash = async () => {
+        opts.onProgress?.({ phase: 'verify', progressPct: 90, message: 'Verifying flash CRC32' });
+        await writeBytes(new Uint8Array([BL_GET_CRC, BL_EOC]));
+        const crcBytes = await readBytes(4, 3000);
+        await getSync();
+        const deviceCrc = new DataView(crcBytes.buffer, crcBytes.byteOffset, 4).getUint32(0, true);
+        const expectedCrc = computeCrc32(fw.imageBytes, flashSize > 0 ? flashSize : fw.flashSize);
+        return { deviceCrc, expectedCrc };
       };
-      if(opts.verifyInstalled){
-        const {deviceCrc,expectedCrc}=await compareFlash();
-        return {boardId,boardRev,flashSize,crcVerified:deviceCrc===expectedCrc};
+      if (opts.verifyInstalled) {
+        const { deviceCrc, expectedCrc } = await compareFlash();
+        return { boardId, boardRev, flashSize, blRev, externalCapacity,
+          crcVerified: deviceCrc === expectedCrc && (!ext || await ext.verify()) };
       }
-      if (opts.inspectOnly === true) return { boardId, boardRev, flashSize, crcVerified:false };
+      if (opts.inspectOnly === true) return { boardId, boardRev, flashSize, externalCapacity, crcVerified: false };
+      if (ext && opts.inspectedGeometry?.externalCapacity !== externalCapacity)
+        throw new GcsError('PRECONDITION_FAILED','Inspect both flash banks before erasing');
       opts.onProgress?.({ phase: 'erase', progressPct: 20, message: `Erasing flash (blRev=${blRev})` });
       if (opts.signal?.aborted) throw new GcsError('CANCELLED', 'Cancelled before erase');
       await writeBytes(new Uint8Array([BL_CHIP_ERASE, BL_EOC]));
       await getSync(opts.eraseTimeoutMs ?? 15000);
+
+      if(ext){
+        opts.onProgress?.({phase:'program',progressPct:20,message:'Programming and verifying external flash'});
+        await ext.program();
+      }
 
       // Program in aligned chunks <= 252 bytes
       let offset = 0;
@@ -269,20 +318,39 @@ export class FirmwareFlashService implements ManagedService {
         await getSync(2000);
         offset += chunkLen;
         const pct = 20 + Math.round((offset / fw.imageBytes.length) * 65);
-        opts.onProgress?.({ phase: 'program', progressPct: pct, message: `Programmed ${offset}/${fw.imageBytes.length} bytes` });
+        opts.onProgress?.({
+          phase: 'program',
+          progressPct: pct,
+          message: `Programmed ${offset}/${fw.imageBytes.length} bytes`,
+        });
       }
 
-      const {deviceCrc,expectedCrc}=await compareFlash();
+      const { deviceCrc, expectedCrc } = await compareFlash();
       if (deviceCrc !== expectedCrc) {
-        throw new GcsError('PROTOCOL_ERROR', `Flash CRC mismatch: device=0x${deviceCrc.toString(16)}, expected=0x${expectedCrc.toString(16)}`);
+        throw new GcsError(
+          'PROTOCOL_ERROR',
+          `Flash CRC mismatch: device=0x${deviceCrc.toString(16)}, expected=0x${expectedCrc.toString(16)}`,
+        );
       }
 
       opts.onProgress?.({ phase: 'boot', progressPct: 98, message: 'Booting flight controller' });
       await writeBytes(new Uint8Array([BL_BOOT, BL_EOC]));
-      await getSync(1500);
-      opts.onProgress?.({ phase: 'done', progressPct: 100, message: 'Firmware flash verified and booted' });
+      // Some bootloaders remove the serial port before the final ACK.
+      // A new telemetry session must independently confirm the running version.
+      let bootAcknowledged = true;
+      try {
+        await getSync(1500);
+      } catch (error) {
+        if (!disconnected && !(error instanceof GcsError && error.code === 'TIMEOUT')) throw error;
+        bootAcknowledged = false;
+      }
+      opts.onProgress?.({
+        phase: 'done',
+        progressPct: 100,
+        message: 'Flash verified. Waiting for controller restart.',
+      });
 
-      return { boardId, boardRev, flashSize, crcVerified: true };
+      return { boardId, boardRev, flashSize, blRev, bootAcknowledged, crcVerified: true };
     } finally {
       await closePort(port);
     }

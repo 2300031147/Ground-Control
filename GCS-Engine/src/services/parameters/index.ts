@@ -138,9 +138,10 @@ export class ParameterService implements ManagedService {
       targetSystem: session.identity.systemId,
       targetComponent: session.identity.componentId,
       timeoutMs: options?.timeoutMs,
-      signal: options?.signal,
+      signal: options?.signal ? AbortSignal.any([session.lifetime.signal, options.signal]) : session.lifetime.signal,
     });
 
+    session.lifetime.signal.throwIfAborted();
     session.parameterCountExpected = res.totalExpected;
     if (res.complete) session.parameterCache.clear();
     const now = Date.now();
@@ -191,6 +192,7 @@ export class ParameterService implements ManagedService {
       vehicleKey: key, linkId: vehicle.identity.linkId, targetSystem: vehicle.identity.systemId,
       targetComponent: vehicle.identity.componentId, name,
     });
+    vehicle.lifetime.signal.throwIfAborted();
     const previous = vehicle.parameterCache.get(name);
     vehicle.parameterCache.set(name, {
       name, value: vehicle.adapter.decodeParamWireValue(p.value, p.wireType, p.rawValue),
@@ -322,6 +324,7 @@ export class ParameterService implements ManagedService {
     }
 
     // A PARAM_VALUE echo alone does not prove a subsequent read agrees.
+    session.lifetime.signal.throwIfAborted();
     const readback = await this.refreshParameter(vehicleKey, name).catch((cause: unknown) => {
       throw new GcsError('PRECONDITION_FAILED', 'Write acknowledged but unverified for ' + name +
         '. Refresh before retrying. ' + (cause instanceof Error ? cause.message : 'Read failed'));

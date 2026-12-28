@@ -1,3 +1,4 @@
+import type { UsbDiscovery } from './usb.js';
 import { classifyUsb } from './usbIdentity.js';
 import { inspectDfu } from '../services/firmware-flash/dfu.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -7,7 +8,10 @@ import { GcsError } from '../models/index.js';
 import { parseFirmwareImage, type FlashProgress } from '../services/firmware-flash/index.js';
 
 const port = z.string().min(1).max(256);
+const target = z.strictObject({ port, serial: z.string().min(1), confirmBench: z.literal(true) });
 const review = z.strictObject({
+  session: z.uuid().optional(),
+  skipMatching: z.boolean().optional(),
   verifyInstalled: z.boolean().optional(),
   port,
   boardId: z.int().positive(),
@@ -22,6 +26,103 @@ const execute = z.strictObject({
   auth: z.strictObject({ actor: z.string().trim().min(1), authorized: z.literal(true) }),
 });
 export class Recovery {
+  private session?: {
+    id: string;
+    serial: string;
+    timer: NodeJS.Timeout;
+    probe?: {
+      port: string;
+      boardId: number;
+      boardRev: number;
+      flashSize: number;
+      vendorId: string;
+      productId?: string;
+    };
+  };
+  constructor(
+    private readonly usb?: Pick<UsbDiscovery, 'suspend' | 'resume' | 'releaseForFirmware' | 'status'> &
+      Partial<Pick<UsbDiscovery, 'expectRestart'>>,
+  ) {}
+  get exclusive() {
+    return this.busy || !!this.session;
+  }
+  private cancelWhenIdle = false;
+  endSession() {
+    if (!this.session) return;
+    clearTimeout(this.session.timer);
+    this.cancelWhenIdle = false;
+    this.session = undefined;
+    this.pending = undefined;
+    this.usb?.resume();
+  }
+  private async begin(g: GcsBackendApi, body: unknown) {
+    const { serial, port } = target.parse(body);
+    if (!this.usb || this.session) throw new GcsError('CONFLICT', 'Finish the current USB session first.');
+    await this.usb.suspend();
+    try {
+      const devices = await g.connections.listSerialDevices();
+      const device = devices.find((d) => d.path === port && d.serialNumber === serial);
+      if (devices.filter((d) => d.serialNumber === serial && classifyUsb(d).recoveryEligible).length > 1)
+        throw new GcsError('CONFLICT', 'Multiple boards have this USB serial number. Disconnect the others.');
+      if (!device || !classifyUsb(device).recoveryEligible)
+        throw new GcsError('PRECONDITION_FAILED', 'Select the direct USB controller again.');
+      const link = this.usb.status().ports.find((d) => d.path === port && !d.radio);
+      if (
+        g.vehicles
+          .listVehicles()
+          .some(
+            (v) =>
+              v.connectionStatus !== 'disconnected' &&
+              (v.connectionStatus !== 'connected' ||
+                !link ||
+                v.identity.linkId !== link.linkId ||
+                v.armed !== false),
+          )
+      )
+        throw new GcsError('PRECONDITION_FAILED', 'Disarm and disconnect other vehicles before updating.');
+      await this.usb.releaseForFirmware(port);
+      if (g.connections.serialInUse(port)) throw new GcsError('CONFLICT', 'Close the manual USB link first.');
+      this.pending = undefined;
+      this.progress = undefined;
+      this.state = 'waiting';
+      const id = randomUUID();
+      const timer = setTimeout(() => {
+        if (this.busy) {
+          timer.refresh();
+          return;
+        }
+        this.state = 'session expired';
+        this.endSession();
+      }, 300000);
+      timer.unref();
+      this.session = { id, serial, timer };
+      return { session: id };
+    } catch (e) {
+      this.usb.resume();
+      throw e;
+    }
+  }
+  private async probe(g: GcsBackendApi, body: unknown) {
+    const params = target.extend({ session: z.uuid() }).parse(body);
+    const session = this.session;
+    if (!session || session.id !== params.session || session.serial !== params.serial)
+      throw new GcsError('UNAUTHORIZED', 'Start a new session for this USB device.');
+    session.probe = undefined;
+    this.pending = undefined;
+    if (g.vehicles.listVehicles().some((v) => v.connectionStatus === 'connected'))
+      throw new GcsError('PRECONDITION_FAILED', 'Waiting for vehicle links to close.');
+    const device = (await g.connections.listSerialDevices()).find(
+      (d) => d.path === params.port && d.serialNumber === session.serial,
+    );
+    if (!device?.vendorId || !classifyUsb(device).recoveryEligible || g.connections.serialInUse(device.path))
+      throw new GcsError('PRECONDITION_FAILED', 'Reconnect the selected USB controller in bootloader mode.');
+    session.timer.refresh();
+    const info = await g.firmwareFlash.identify(device.path);
+    session.probe = { ...info, port: device.path, vendorId: device.vendorId, productId: device.productId };
+    this.state = 'identified';
+    return { ...info, serial: session.serial, port: device.path };
+  }
+
   private pending?: {
     ticket: string;
     expires: number;
@@ -29,12 +130,14 @@ export class Recovery {
     serial: string;
     vendorId: string;
     productId: string | undefined;
-    geometry: { boardRev: number; flashSize: number };
+    geometry: { boardRev: number; flashSize: number; externalCapacity?: number };
     bytes: Buffer;
     boardId: number;
   };
   private progress?: FlashProgress;
   private busy = false;
+  get installing() { return this.busy && this.state === 'flashing'; }
+  get active() { return this.exclusive || (!!this.pending && Date.now() < this.pending.expires); }
   private state = 'idle';
   async handle(g: GcsBackendApi, route: string, body: unknown) {
     if (route === 'GET status') {
@@ -51,8 +154,30 @@ export class Recovery {
           return { ...d, radioAdapter: info.adapter, recoveryEligible: info.recoveryEligible };
         }),
       };
+    if (
+      this.busy &&
+      route === 'POST cancel' &&
+      this.session &&
+      this.state !== 'flashing' &&
+      z.strictObject({ session: z.uuid() }).parse(body).session === this.session.id
+    ) {
+      this.cancelWhenIdle = true;
+      return { cancelled: true };
+    }
     if (this.busy) throw new GcsError('CONFLICT', 'Recovery already running');
+    if (route === 'POST begin' || route === 'POST probe') {
+      this.busy = true;
+      try {
+        return await (route === 'POST begin' ? this.begin(g, body) : this.probe(g, body));
+      } finally {
+        this.busy = false;
+        if (this.cancelWhenIdle) this.endSession();
+      }
+    }
     if (route === 'POST cancel') {
+      if (this.session && z.strictObject({ session: z.uuid() }).parse(body).session !== this.session.id)
+        throw new GcsError('UNAUTHORIZED', 'Session changed');
+      this.endSession();
       this.pending = undefined;
       this.state = 'cancelled';
       return { cancelled: true };
@@ -62,6 +187,13 @@ export class Recovery {
     try {
       const inspect = route === 'POST inspect';
       const b = inspect ? review.parse(body) : undefined;
+      if (
+        b &&
+        (this.session || b.session || b.skipMatching) &&
+        (!this.session?.probe || this.session.id !== b.session)
+      )
+        throw new GcsError('PRECONDITION_FAILED', 'Identify this USB controller again.');
+      this.session?.timer.refresh();
       const previous = this.pending;
       this.pending = undefined;
       this.progress = undefined;
@@ -93,6 +225,17 @@ export class Recovery {
         );
       if (g.vehicles.listVehicles().some((v) => v.connectionStatus === 'connected'))
         throw new GcsError('PRECONDITION_FAILED', 'Disconnect vehicle links before recovery');
+      if (g.connections.serialInUse(path)) throw new GcsError('CONFLICT', 'Close the USB telemetry link first.');
+      const probe = this.session?.probe;
+      if (
+        probe &&
+        (probe.port !== path ||
+          this.session?.serial !== device.serialNumber ||
+          probe.vendorId !== device.vendorId ||
+          probe.productId !== device.productId ||
+          probe.boardId !== (b?.boardId ?? previous?.boardId))
+      )
+        throw new GcsError('CONFLICT', 'Controller changed since identification.');
       const bytes = b ? Buffer.from(b.base64, 'base64') : previous!.bytes;
       const digest = createHash('sha256').update(bytes).digest('hex');
       if (b && digest !== b.sha256) throw new GcsError('VALIDATION_ERROR', 'Firmware digest mismatch');
@@ -103,17 +246,25 @@ export class Recovery {
         firmwareBytes: bytes,
         expectedBoardId: b?.boardId ?? previous!.boardId,
         inspectOnly: inspect,
-        ...(!inspect ? { inspectedGeometry: previous!.geometry } : {}),
-        verifyInstalled: b?.verifyInstalled === true,
+        inspectedGeometry: inspect ? probe : previous!.geometry,
+        verifyInstalled: b?.verifyInstalled === true || b?.skipMatching === true,
         confirmErase: !inspect,
         onProgress: (p) => (this.progress = p),
       });
+      if (b?.skipMatching && result.crcVerified) {
+        this.state = 'matched';
+        this.usb?.expectRestart?.(device.serialNumber);
+        this.endSession();
+        return { ...result, sha256: digest, alreadyInstalled: true };
+      }
       if (b?.verifyInstalled) {
         this.state = result.crcVerified ? 'matched' : 'mismatch';
         return { ...result, sha256: digest };
       }
       if (!inspect) {
         this.state = 'verified';
+        this.usb?.expectRestart?.(device.serialNumber);
+        this.endSession();
         return result;
       }
       const ticket = randomUUID(),
@@ -125,7 +276,8 @@ export class Recovery {
         serial: device.serialNumber,
         vendorId: device.vendorId,
         productId: device.productId,
-        geometry: { boardRev: result.boardRev, flashSize: result.flashSize },
+        geometry: { boardRev: result.boardRev, flashSize: result.flashSize,
+          externalCapacity: 'externalCapacity' in result ? result.externalCapacity : undefined },
         bytes,
         boardId: image.boardId,
       };
@@ -137,13 +289,16 @@ export class Recovery {
         sha256: digest,
         format: image.format,
         imageSize: image.imageSize,
+        externalSize: image.externalBytes?.length ?? 0,
         description: image.description,
       };
     } catch (e) {
       this.state = 'failed';
+      if (route === 'POST execute') this.endSession();
       throw e;
     } finally {
       this.busy = false;
+      if (this.cancelWhenIdle) this.endSession();
     }
   }
 }

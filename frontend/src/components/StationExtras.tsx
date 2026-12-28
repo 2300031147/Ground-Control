@@ -1,3 +1,4 @@
+import { regionalFormat } from '../api/locale.ts';
 import type { Fields } from '../contracts.ts';
 import React, { useEffect, useRef, useState } from 'react';
 import { auth, Fields as FieldEditor, Section, station, vehicle, useTask, base64 } from './Tools.tsx';
@@ -352,7 +353,7 @@ export function Broadcast({ id, form }: { id: string; form: any }) {
         session.full = Date.now();
       } else await vehicle(id, 'remote-id/update', update);
       if (session.cancel) return;
-      set('Last update ' + new Date().toLocaleTimeString());
+      set('Last update ' + new Date().toLocaleTimeString(regionalFormat));
       session.timer = setTimeout(() => send(session), 1000);
     } catch (cause) {
       const e = cause instanceof Error ? cause : new Error(String(cause));

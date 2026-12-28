@@ -1,0 +1,64 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { optionsFor, rebootStatus, type Installed } from '../src/planning/firmwareUpdate.ts';
+import type { Vehicle } from '../src/contracts.ts';
+test('matching requires a fresh controller on the same USB serial and firmware stack', () => {
+  const installed: Installed = {
+    started: 200,
+    serial: 'N',
+    image: {
+      boardId: 1009,
+      version: '4.7.3',
+      stack: 'ardupilot',
+      model: 'Nora',
+      imageSize: 44,
+      channel: 'Stable',
+      family: 'Plane',
+      integrity: 'checked',
+      sha256: 'a'.repeat(64),
+    },
+  };
+  const vehicle: Vehicle = {
+    armed: false,
+    firstSeenAtMs: 210,
+    heartbeatAgeMs: 100,
+    connectionStatus: 'connected',
+    identity: {
+      vehicleKey: 'test',
+      mavType: 1,
+      componentId: 1,
+      autopilotCode: 3,
+      firmwareFamily: 'ardupilot',
+      linkId: 'new',
+      firmwareVersion: { major: 4, minor: 7, patch: 3, formatted: '4.7.3-official', releaseType: 'official' },
+    },
+  };
+  const status = (v: Vehicle, serial = 'N', radio = false) =>
+    rebootStatus(
+      installed,
+      [{ path: 'COM8', serialNumber: serial, vendorId: 'fff0' }],
+      [{ radio, linkId: 'new', path: 'COM8' }],
+      [v],
+    );
+  assert.equal(status({ ...vehicle, firstSeenAtMs: 180 }), null);
+  assert.equal(status(vehicle, 'other'), null);
+  assert.equal(status(vehicle, 'N', true), null);
+  assert.match(status(vehicle)!, /confirmed/);
+  assert.match(status({...vehicle, identity:{...vehicle.identity, mavType:2}})!, /Vehicle mismatch/);
+  assert.match(status({...vehicle, identity:{...vehicle.identity, mavType:0}})!, /unavailable/);
+  assert.match(status({...vehicle, identity:{...vehicle.identity, hardware:{apjBoardId:56}}})!, /differs/);
+  installed.image.version = '4.7.3-beta1';
+  assert.match(status(vehicle)!, /mismatch/);
+  installed.image.version = '4.7.2';
+  assert.match(status(vehicle)!, /mismatch/);
+});
+test('a shared board ID does not preselect a variant or an unrelated family', () => {
+  const entry = { model: 'NewBoard', channel: 'Stable' as const, family: 'Plane', version: '4.8.0', id: 'a' };
+  const rows = [entry, { ...entry, id: 'b', model: 'NewBoard-bdshot' }, { ...entry, id: 'c', family: 'Rover' }];
+  assert.equal(optionsFor(rows, 'Stable', 'Copter', '').vehicle, '');
+  assert.equal(optionsFor([entry], 'Stable', 'Copter', '').vehicle, '');
+  assert.equal(optionsFor([entry], 'Stable', 'Plane', 'Other').variant, '');
+  assert.equal(optionsFor(rows, 'Stable', 'Plane', '').variant, '');
+  assert.equal(optionsFor(rows, 'Stable', 'Plane', 'NewBoard-bdshot').versions[0]?.id, 'b');
+  assert.deepEqual(optionsFor(rows, 'Beta', 'Plane', 'NewBoard').versions, []);
+});

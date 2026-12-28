@@ -38,18 +38,40 @@ async function start() {
   report('starting');
   if (smoke) require(join(engineRoot, 'node_modules/serialport'));
   const base = app.getPath('userData');
-  const { createGcsEngine, LocalApiServer } = await import(
-    pathToFileURL(join(engineRoot, 'dist/index.js')).href
-  );
+  const { createGcsEngine, LocalApiServer } = await import(pathToFileURL(join(engineRoot, 'dist/index.js')).href);
   const token = randomBytes(32).toString('hex');
-  const gcs = createGcsEngine({
-    dbPath: join(base, 'gcs.sqlite'),
-    recordingsDir: join(base, 'recordings'),
-    security: {
-      allowFlightControlCommands: !smoke && process.env.GCS_ALLOW_FLIGHT_CONTROL === 'true',
-      allowBenchOutputs: !smoke && process.env.GCS_ALLOW_BENCH_OUTPUTS === 'true',
+  const gcs = createGcsEngine(
+    {
+      dbPath: join(base, 'gcs.sqlite'),
+      recordingsDir: join(base, 'recordings'),
+      security: {
+        allowFlightControlCommands: !smoke && process.env.GCS_ALLOW_FLIGHT_CONTROL === 'true',
+        allowBenchOutputs: !smoke && process.env.GCS_ALLOW_BENCH_OUTPUTS === 'true',
+      },
     },
-  });
+    smoke
+      ? {}
+      : {
+          approveMotor: async (key, motor, percent, duration) => {
+            if (!win?.isFocused() || stopping || gcs.vehicles.getActiveVehicle()?.identity.vehicleKey !== key)
+              return false;
+            const answer = await dialog.showMessageBox(win, {
+              type: 'warning',
+              buttons: ['Cancel', 'Run one pulse'],
+              defaultId: 0,
+              cancelId: 0,
+              message: 'Test motor position ' + motor + ' at ' + percent + '% for ' + duration / 1000 + ' s?',
+              detail: key + '\nConfirm all propellers are removed, the frame is secured and everyone is clear.',
+            });
+            return (
+              answer.response === 1 &&
+              !stopping &&
+              gcs.vehicles.getActiveVehicle()?.identity.vehicleKey === key &&
+              !gcs.calibration.listSessions(key).some((s) => s.endedAtMs === null)
+            );
+          },
+        },
+  );
   engine = gcs.engine;
   await engine.start();
   if (smoke)
@@ -72,7 +94,7 @@ async function start() {
       e.senderFrame === win.webContents.mainFrame &&
       e.senderFrame.url.startsWith(origin + '/')
     )
-      e.returnValue = { token, baseUrl: 'http://127.0.0.1:' + port };
+      e.returnValue = { token, version: app.getVersion(), baseUrl: 'http://127.0.0.1:' + port };
     else e.returnValue = null;
   });
   if (process.platform === 'linux' && !smoke) {
@@ -161,6 +183,14 @@ async function start() {
       nodeIntegration: false,
     },
   });
+  win.on('close', (event) => {
+    if (!server?.updatingFirmware) return;
+    event.preventDefault();
+    dialog.showMessageBoxSync(win, {
+      type: 'warning',
+      message: 'Firmware maintenance is in progress. Keep this window open until it finishes.',
+    });
+  });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e, url) => {
     if (!url.startsWith(origin + '/')) e.preventDefault();
@@ -173,9 +203,7 @@ async function start() {
   if (process.platform === 'win32') {
     const { monitorDrivers, scanCommand } = require('./windows-driver.cjs');
     const ids = [
-      ...JSON.parse(
-        fs.readFileSync(join(engineRoot, 'dist/api/flightUsbIds.json'), 'utf8'),
-      ),
+      ...JSON.parse(fs.readFileSync(join(engineRoot, 'dist/api/flightUsbIds.json'), 'utf8')),
       '2dae:1017',
     ];
     if (smoke) {
@@ -185,9 +213,7 @@ async function start() {
   }
   if (smoke) {
     for (let i = 0; i < 40; i++) {
-      if (
-        await win.webContents.executeJavaScript(`!!document.querySelector('[title*="GCS-Engine Connected"]')`)
-      ) {
+      if (await win.webContents.executeJavaScript(`!!document.querySelector('[title*="GCS-Engine Connected"]')`)) {
         report('PASS UI connected');
         return shutdown();
       }
@@ -207,6 +233,7 @@ else {
   app.on('before-quit', (e) => {
     if (!stopping) {
       e.preventDefault();
+      if (server?.updatingFirmware) return;
       void shutdown();
     }
   });

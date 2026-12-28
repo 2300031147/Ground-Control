@@ -6,6 +6,9 @@ interface MotorSetupProps {
   activeMotors: readonly number[];
   triggerMotorTest(motor: number): void;
   quad: boolean;
+  rows?: {test:number;position:string;direction:string|null}[];
+  px?: boolean;
+  layoutError?: string;
   motorPropsRemoved: boolean;
   setMotorPropsRemoved(value: boolean): void;
   motorThrottlePct: number;
@@ -17,7 +20,7 @@ export function MotorSetupPanel({
   p,
   activeMotors,
   triggerMotorTest,
-  quad,
+  quad, rows = [], px = false, layoutError,
   motorPropsRemoved,
   setMotorPropsRemoved,
   motorThrottlePct,
@@ -25,11 +28,12 @@ export function MotorSetupPanel({
   ready,
   active,
 }: MotorSetupProps) {
+  const canPulse = ready && !active && (quad || !!rows.length) && motorPropsRemoved && !activeMotors.length;
   return (
     <div className="cal-panel-stack">
       <div className="cal-header-row">
         <div>
-          <h2 className="cal-title">Motors Setup &amp; Spin Test</h2>
+          <h2 className="cal-title">Motor test</h2>
           <p className="cal-desc">Remove all propellers before testing motor order and direction.</p>
         </div>
         <span>
@@ -42,7 +46,7 @@ export function MotorSetupPanel({
           className="strip-card"
           style={{ padding: 18, alignItems: 'center', justifyContent: 'center', gap: 12 }}
         >
-          <svg width="320" height="264" viewBox="0 0 320 264">
+          {quad ? <svg width="320" height="264" viewBox="0 0 320 264">
             {/* Quad-X Arms */}
             <line
               x1="80"
@@ -101,7 +105,11 @@ export function MotorSetupPanel({
               const strokeColor = spinning ? '#4ADE80' : m.cw ? '#60A5FA' : '#F59E0B';
 
               return (
-                <g key={m.idx} onClick={() => triggerMotorTest(m.idx)} style={{ cursor: 'pointer' }}>
+                <g
+                  key={m.idx}
+                  onClick={canPulse ? () => triggerMotorTest(m.idx) : undefined}
+                  style={{ cursor: canPulse ? 'pointer' : 'default' }}
+                >
                   {/* Outer curved rotation arrow */}
                   <path
                     d={`M ${sx.toFixed(2)} ${sy.toFixed(2)} A ${arcR} ${arcR} 0 1 ${m.cw ? 1 : 0} ${ex.toFixed(2)} ${ey.toFixed(2)}`}
@@ -147,11 +155,13 @@ export function MotorSetupPanel({
                 </g>
               );
             })}
-          </svg>
+          </svg> : rows.length ? <div>
+            {rows.map(({test,position,direction})=><p key={test}>Test {test} · {position} · {direction || 'Direction unreported'}</p>)}
+          </div> : <p>{layoutError || 'Sync all parameters to identify motor outputs.'}</p>}
           <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
             {quad
-              ? 'Quad X · Test positions in clockwise order · 1 second pulse'
-              : 'Quad X example only · tests unavailable'}
+              ? 'Quad X · Test positions in clockwise order · 10 second test'
+              : rows.length ? (px ? 'PX4 · 1 second pulse' : 'ArduPilot · 10 second pulse') : 'Tests unavailable'}
           </div>
         </div>
 
@@ -169,7 +179,11 @@ export function MotorSetupPanel({
           >
             <ShieldAlert size={16} color="#F59E0B" />
             <span style={{ fontSize: 11 }}>
-              Safety interlock active: confirm propellers are removed to enable motor spin tests.
+              {activeMotors.length
+                ? 'Pulse accepted · wait for the motor to stop'
+                : motorPropsRemoved
+                  ? 'Choose one test position. Each pulse requires confirmation.'
+                  : 'Remove all propellers before enabling motor tests.'}
             </span>
           </div>
 
@@ -185,6 +199,7 @@ export function MotorSetupPanel({
           >
             <input
               type="checkbox"
+              disabled={!quad || !ready || active || !!activeMotors.length}
               checked={motorPropsRemoved}
               onChange={(e) => setMotorPropsRemoved(e.target.checked)}
             />
@@ -192,10 +207,12 @@ export function MotorSetupPanel({
           </label>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Test Throttle:</span>
+            <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Throttle</span>
             <input
               type="range"
-              min={5}
+              aria-label="Motor test throttle percent"
+              disabled={!!activeMotors.length}
+              min={1}
               max={10}
               value={motorThrottlePct}
               onChange={(e) => setMotorThrottlePct(Number(e.target.value))}
@@ -207,16 +224,17 @@ export function MotorSetupPanel({
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
-            {[1, 2, 3, 4].map((idx) => (
+            {(quad ? [1, 2, 3, 4] : rows.map(r=>r.test).sort((a,b)=>a-b)).map((idx) => (
               <button
                 key={idx}
+                aria-label={'Test motor ' + idx + ' at ' + motorThrottlePct + '%'}
                 type="button"
                 className="btn-ghost"
-                disabled={!ready || active || !quad || !motorPropsRemoved || !!activeMotors.length}
+                disabled={!canPulse}
                 onClick={() => triggerMotorTest(idx)}
                 style={{ opacity: motorPropsRemoved ? 1 : 0.45 }}
               >
-                <Fan size={13} /> Test position {idx}
+                <Fan size={13} /> {activeMotors.includes(idx) ? 'Testing' : 'Test'} {idx} · {motorThrottlePct}%
               </button>
             ))}
           </div>

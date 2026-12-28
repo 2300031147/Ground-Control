@@ -1,3 +1,5 @@
+import { validateWaypointFields } from './waypoints.js';
+import { addHome, removeHome, verifyItems } from './transfer.js';
 import {landingCheck} from './landing.js';
 import { z } from 'zod';
 import type { ManagedService } from '../../core/index.js';
@@ -35,7 +37,10 @@ const landingEnvelope=z.strictObject({
  maxCrosswindMps:z.number().min(0).max(100),
  reserveM:z.number().min(0).max(10000),
 });
+const plannedHome = z.tuple([z.number().min(-90).max(90),z.number().min(-180).max(180),z.number().min(-1000).max(50000)]);
+
 export interface MissionPlan {
+  plannedHomePosition?: z.infer<typeof plannedHome>;
   landingEnvelope?:z.infer<typeof landingEnvelope>;
   type: MissionPlanType;
   items: MissionPlanItem[];
@@ -57,6 +62,7 @@ const MissionItemSchema = z.object({
 });
 
 const MissionPlanSchema = z.object({
+  plannedHomePosition: plannedHome.optional(),
   landingEnvelope:landingEnvelope.optional(),
   type: z.enum(['mission', 'fence', 'rally']),
   items: z.array(MissionItemSchema).max(65535),
@@ -72,7 +78,26 @@ function planTypeToMav(type: MissionPlanType): number {
  */
 export class MissionDataService implements ManagedService {
   public readonly name = 'svc-missions';
-  private readonly cache = new Map<string, MissionPlan>();
+  private readonly cache = new WeakMap<object, Map<MissionPlanType, MissionPlan>>();
+
+  private plans(key: VehicleKey) {
+    const session = this.vehicles.getSession(key);
+    let plans = this.cache.get(session);
+    if (!plans) {
+      plans = new Map();
+      this.cache.set(session, plans);
+    }
+    return plans;
+  }
+
+  private requireSafeChange(key: VehicleKey) {
+    const session = this.vehicles.getSession(key);
+    const age = Date.now() - session.lastHeartbeatAtMs;
+    if (!session.identity.trusted || session.state.armed !== false ||
+        session.connectionStatus !== 'connected' || !(age >= 0 && age <= 3000))
+      throw new GcsError('PRECONDITION_FAILED', 'Mission change requires a fresh trusted disarmed vehicle');
+    return session;
+  }
 
   constructor(
     private readonly vehicles: VehicleRegistry,
@@ -96,7 +121,9 @@ export class MissionDataService implements ManagedService {
   }
 
   getCachedMission(vehicleKey: VehicleKey, type: MissionPlanType = 'mission'): MissionPlan | null {
-    return this.cache.get(`${vehicleKey}:${type}`) ?? null;
+    const session = this.vehicles.findSession(vehicleKey);
+    if (!session || session.connectionStatus === 'disconnected') return null;
+    return structuredClone(this.cache.get(session)?.get(type) ?? null);
   }
 
   checkLanding(key: VehicleKey, plan: MissionPlan) {
@@ -107,16 +134,9 @@ export class MissionDataService implements ManagedService {
   async uploadMission(vehicleKey: VehicleKey, plan: MissionPlan, auth: AuthorizationContext): Promise<void> {
     this.security.assertAuthorized(auth, `mission_upload:${plan.type}`, vehicleKey);
     this.validatePlan(plan);
-    const session = this.vehicles.getSession(vehicleKey);
-
-    if (
-      landingCheck(plan, session) &&
-      (!session.identity.trusted ||
-        session.state.armed !== false ||
-        session.connectionStatus !== 'connected' ||
-        Date.now() - session.lastHeartbeatAtMs > 3000)
-    )
-      throw new GcsError('PRECONDITION_FAILED', 'Landing upload requires a fresh trusted disarmed aircraft');
+    const session = this.requireSafeChange(vehicleKey);
+    landingCheck(plan, session);
+    if (session.identity.firmwareFamily === 'ardupilot') validateWaypointFields(plan, session.identity.mavType);
     const caps = session.identity.capabilities;
     if (plan.type === 'fence' && caps && !caps.missionFence && session.adapter.family !== 'ardupilot') {
       throw new GcsError('UNSUPPORTED', 'Vehicle does not advertise mission fence capability');
@@ -137,7 +157,7 @@ export class MissionDataService implements ManagedService {
       param3: it.param3,
       param4:
         it.param4 ??
-        (it.command === 189 || (session.identity.firmwareFamily === 'ardupilot' && [84, 85].includes(it.command))
+        (it.command === 189 || (session.identity.firmwareFamily === 'ardupilot' && ![16, 17, 21, 22].includes(it.command))
           ? 0
           : Number.NaN),
       x: Math.round(it.latDeg * 1e7),
@@ -146,53 +166,47 @@ export class MissionDataService implements ManagedService {
       missionType: mType,
     }));
 
-    // ArduPlane reserves wire index zero for home. Do not drop the approach
-    // from a standalone pattern or the initial VTOL takeoff on transfer.
-    if (
-      plan.type === 'mission' &&
-      session.identity.firmwareFamily === 'ardupilot' &&
-      [1, 19, 20, 21, 22, 23, 24].includes(session.identity.mavType) &&
-      [21, 85].includes(mavItems.at(-1)?.command ?? 0) &&
-      (mavItems.length === 2 ||
-        mavItems[0]?.command === 84 ||
-        (mavItems.length === 3 && mavItems[0]?.command === 189))
-    ) {
-      if (mavItems.some((i) => i.command === 177))
-        throw new GcsError('VALIDATION_ERROR', 'Include an explicit home row before using jump indices');
-      mavItems.forEach((item) => item.seq++);
-      mavItems.unshift({
-        ...mavItems[0]!,
-        seq: 0,
-        command: 16,
-        frame: 0,
-        current: 0,
-        x: 0,
-        y: 0,
-        z: 0,
-        param4: 0,
-      });
+    const reserveHome = plan.type === 'mission' && session.identity.firmwareFamily === 'ardupilot';
+    const preferInt = session.adapter.family === 'px4' || (caps?.missionInt ?? session.adapter.family === 'ardupilot');
+    const target = {
+      vehicleKey, linkId: session.identity.linkId, targetSystem: session.identity.systemId,
+      targetComponent: session.identity.componentId, missionType: mType,
+    };
+    const items = reserveHome ? addHome(mavItems) : mavItems;
+    this.plans(vehicleKey).delete(plan.type);
+    await this.msMissions.upload({ ...target, items, preferInt });
+    const checkSession = () => {
+      if (session.connectionStatus === 'disconnected' || this.vehicles.getSession(vehicleKey) !== session)
+        throw new GcsError('CONFLICT', 'Controller changed during mission transfer');
+    };
+    checkSession();
+    let readback: MavMissionItem[];
+    try {
+      readback = await this.msMissions.download(target);
+    } catch (error) {
+      throw new GcsError('PROTOCOL_ERROR', 'Upload acknowledged but readback failed. Inspect before use. ' +
+        (error instanceof Error ? error.message : ''));
     }
-    await this.msMissions.upload({
-      vehicleKey,
-      linkId: session.identity.linkId,
-      targetSystem: session.identity.systemId,
-      targetComponent: session.identity.componentId,
-      missionType: mType,
-      items: mavItems,
-      preferInt: caps?.missionInt || session.identity.firmwareFamily === 'px4',
-    });
-    this.cache.set(`${vehicleKey}:${plan.type}`, plan);
+    checkSession();
+    verifyItems(mavItems, reserveHome ? removeHome(readback) : readback, !preferInt, reserveHome);
+    // PX4 can acknowledge storage before its navigator has loaded the new mission.
+    if (plan.type === 'mission' && session.identity.firmwareFamily === 'px4')
+      session.pendingMissionCount = plan.items.length;
+    this.plans(vehicleKey).set(plan.type, structuredClone(plan));
   }
 
   async downloadMission(vehicleKey: VehicleKey, type: MissionPlanType = 'mission'): Promise<MissionPlan> {
     const session = this.vehicles.getSession(vehicleKey);
-    const mavItems = await this.msMissions.download({
+    const wire = await this.msMissions.download({
       vehicleKey,
       linkId: session.identity.linkId,
       targetSystem: session.identity.systemId,
       targetComponent: session.identity.componentId,
       missionType: planTypeToMav(type),
     });
+    if (session.connectionStatus === 'disconnected' || this.vehicles.getSession(vehicleKey) !== session)
+      throw new GcsError('CONFLICT', 'Controller changed during mission download');
+    const mavItems = type === 'mission' && session.identity.firmwareFamily === 'ardupilot' ? removeHome(wire) : wire;
 
     const plan: MissionPlan = {
       type,
@@ -212,13 +226,14 @@ export class MissionDataService implements ManagedService {
       })),
     };
     this.validatePlan(plan);
-    this.cache.set(`${vehicleKey}:${type}`, plan);
+    this.plans(vehicleKey).set(type, structuredClone(plan));
     return plan;
   }
 
   async clearMission(vehicleKey: VehicleKey, type: MissionPlanType, auth: AuthorizationContext): Promise<void> {
     this.security.assertAuthorized(auth, `mission_clear:${type}`, vehicleKey);
-    const session = this.vehicles.getSession(vehicleKey);
+    const session = this.requireSafeChange(vehicleKey);
+    this.plans(vehicleKey).delete(type);
     await this.msMissions.clear({
       vehicleKey,
       linkId: session.identity.linkId,
@@ -226,7 +241,11 @@ export class MissionDataService implements ManagedService {
       targetComponent: session.identity.componentId,
       missionType: planTypeToMav(type),
     });
-    this.cache.set(`${vehicleKey}:${type}`, { type, items: [] });
+    if (this.requireSafeChange(vehicleKey) !== session)
+      throw new GcsError('CONFLICT', 'Controller changed during mission clear');
+    const remaining = await this.downloadMission(vehicleKey, type);
+    if (type === 'mission' && !remaining.items.length) session.pendingMissionCount = null;
+    if (remaining.items.length) throw new GcsError('PROTOCOL_ERROR', 'Clear acknowledged but items remain');
   }
 
   exportJson(plan: MissionPlan): string {
@@ -243,14 +262,17 @@ export class MissionDataService implements ManagedService {
   exportWpl(plan: MissionPlan): string {
     this.validatePlan(plan);
     const lines = ['QGC WPL 110'];
+    const home = plan.type === 'mission' ? plan.plannedHomePosition : undefined;
+    const offset = home ? 1 : 0;
+    if (home) lines.push([0,1,0,16,0,0,0,0,...home,1].join('\t'));
     for (const it of plan.items) {
       lines.push(
         [
-          it.seq,
+          it.seq + offset,
           it.current ? 1 : 0,
           it.frame,
           it.command,
-          it.param1,
+          it.command === 177 ? it.param1 + offset : it.param1,
           it.param2,
           it.param3,
           it.param4 ?? 'NaN',
@@ -264,7 +286,7 @@ export class MissionDataService implements ManagedService {
     return lines.join('\n') + '\n';
   }
 
-  importWpl(wplText: string, type: MissionPlanType = 'mission'): MissionPlan {
+  importWpl(wplText: string, type: MissionPlanType = 'mission', firstRow?: 'home' | 'action'): MissionPlan {
     const lines = wplText
       .split(/\r?\n/)
       .map((l) => l.trim())
@@ -275,7 +297,7 @@ export class MissionDataService implements ManagedService {
     const items: MissionPlanItem[] = [];
     for (let i = 1; i < lines.length; i++) {
       const cols = lines[i]!.split(/\s+/);
-      if (cols.length < 12) {
+      if (cols.length !== 12 || !['0','1'].includes(cols[1]!) || !['0','1'].includes(cols[11]!)) {
         throw new GcsError('VALIDATION_ERROR', `Malformed WPL row at line ${i + 1}`);
       }
       items.push({
@@ -293,16 +315,28 @@ export class MissionDataService implements ManagedService {
         autocontinue: Number(cols[11]) !== 0,
       });
     }
-    const plan: MissionPlan = { type, items };
-    this.validatePlan(plan);
-    return plan;
+    this.validatePlan({ type, items });
+    const first = items[0];
+    const ambiguous = type === 'mission' && first?.command === 16 && [0, 5].includes(first.frame);
+    if (ambiguous && !firstRow)
+      throw new GcsError('VALIDATION_ERROR', 'Choose whether the first global waypoint is home or an action');
+    if (firstRow !== 'home') return { type, items };
+    if (!ambiguous || items.length < 2)
+      throw new GcsError('VALIDATION_ERROR', 'Expected a global home followed by at least one action');
+    const actions = items.slice(1).map((item, seq) => {
+      if (item.command !== 177) return { ...item, seq };
+      if (!Number.isInteger(item.param1) || item.param1 < 1 || item.param1 >= items.length)
+        throw new GcsError('VALIDATION_ERROR', 'Jump must reference an action after home');
+      return { ...item, seq, param1: item.param1 - 1 };
+    });
+    return { type, items: actions, plannedHomePosition: [first.latDeg, first.lonDeg, first.altM] };
   }
 
   getHealth(): ServiceHealth {
     return {
       name: this.name,
       healthy: true,
-      status: `${this.cache.size} cached plans`,
+      status: 'Session-scoped mission cache',
       lastUpdatedAtMs: Date.now(),
     };
   }

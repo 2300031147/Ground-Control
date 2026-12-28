@@ -9,6 +9,7 @@ function requireEvidence(test: unknown, why: string): asserts test {
 }
 type Direction = 'CW' | 'CCW' | null;
 // ArduPilot public motor diagrams. Stations run clockwise from test A.
+// Motor number -> test position (A=1), positions in test order, then CW motor numbers.
 const layouts: Record<string, [number[], string[], number[]]> = {
   '1/0': [
     [2, 4, 1, 3],
@@ -35,6 +36,28 @@ const layouts: Record<string, [number[], string[], number[]]> = {
     ['Front right', 'Right', 'Rear right', 'Rear left', 'Left', 'Front left'],
     [2, 4, 5],
   ],
+  '3/0': [
+    [1,5,2,4,8,6,7,3],
+    ['Front','Front right','Right','Rear right','Rear','Rear left','Left','Front left'],
+    [1,2,7,8],
+  ],
+  '3/1': [
+    [1,5,2,4,8,6,7,3],
+    ['Front right inner','Front right outer','Rear right outer','Rear right inner',
+     'Rear left inner','Rear left outer','Front left outer','Front left inner'],
+    [1,2,7,8],
+  ],
+  '4/0': [
+    [1,7,5,3,8,2,4,6],
+    ['Front upper','Front lower','Right upper','Right lower','Rear upper','Rear lower','Left upper','Left lower'],
+    [2,4,6,8],
+  ],
+  '4/1': [
+    [1,7,5,3,8,2,4,6],
+    ['Front right upper','Front right lower','Rear right upper','Rear right lower',
+     'Rear left upper','Rear left lower','Front left upper','Front left lower'],
+    [2,4,6,8],
+  ],
 };
 export function motorLayout(px: boolean, params: Record<string, number>) {
   const layout = layouts[params.FRAME_CLASS + '/' + params.FRAME_TYPE];
@@ -60,7 +83,7 @@ export function motorLayout(px: boolean, params: Record<string, number>) {
         if (Number.isFinite(x) && Number.isFinite(y)) position = 'X ' + x!.toFixed(2) + ' · Y ' + y!.toFixed(2);
         if (km && Number.isFinite(km)) direction = km > 0 ? 'CCW' : 'CW';
       } else {
-        requireEvidence(layout && motor <= layout[0].length, 'Select a supported Quad or Hexa layout');
+        requireEvidence(layout && motor <= layout[0].length, 'Select a supported Quad, Hexa, Octo or OctoQuad layout');
         test = layout[0][motor - 1]!;
         position = layout[1][test - 1]!;
         direction = layout[2].includes(motor) ? 'CCW' : 'CW';
@@ -183,42 +206,64 @@ export async function identifyMotor(g: GcsBackendApi, key: VehicleKey, input: un
       values: channels.map((c) => Number(msg.fields['servo' + c + '_raw'])),
     });
   };
-  // This endpoint never queues the next motor. FlightControl enforces both output policies.
-  for (let i = 0; i < 12; i++) {
-    capture();
-    await wait(50);
-  }
-  requireEvidence(
-    samples.length >= 3 &&
-      Date.now() - samples.at(-1)!.time <= 250 &&
-      samples.every((s) =>
-        s.values.every(
-          (n, i) => Number.isFinite(n) && n >= 0 && n <= 1100 && Math.abs(n - samples[0]!.values[i]!) <= 5,
+  const prepare = async () => {
+    // This endpoint never queues the next motor. FlightControl enforces both output policies.
+    for (let i = 0; i < 12; i++) {
+      capture();
+      await wait(50);
+    }
+    requireEvidence(
+      samples.length >= 3 &&
+        Date.now() - samples.at(-1)!.time <= 250 &&
+        samples.every((s) =>
+          s.values.every(
+            (n, i) => Number.isFinite(n) && n >= 0 && n <= 1100 && Math.abs(n - samples[0]!.values[i]!) <= 5,
+          ),
         ),
-      ),
-    'Need stable disarmed SERVO_OUTPUT_RAW at 8 Hz or more',
-  );
-  requireEvidence(identificationPlan(g, key).revision === plan.revision, 'Controller changed before test');
-  const start = Date.now();
-  const ack = await g.flightControl.testMotor(
-    key,
-    { motor: row.test, percent: 5, durationMs: 1000, propellersRemoved: true },
-    body.auth,
-  );
-  requireEvidence(ack.accepted, ack.message);
+      'Need stable disarmed SERVO_OUTPUT_RAW at 8 Hz or more',
+    );
+    requireEvidence(identificationPlan(g, key).revision === plan.revision, 'Controller changed before test');
+  };
   const rpm = new Map<number, number>();
-  while (Date.now() - start < 2100) {
-    capture();
-    const m = g.telemetry.getSnapshot(key).escTelemetry[row.motor - 1];
-    if (
-      m?.freshness === 'current' &&
-      m.validity === 'valid' &&
-      m.receivedAtMs > start &&
-      m.receivedAtMs <= start + 1000 &&
-      m.value?.rpm != null
-    )
-      rpm.set(m.receivedAtMs, m.value.rpm);
-    await wait(40);
+  let start = 0;
+  // Collect during the command wait as well as after it. A slow ACK must not
+  // consume the pulse. Errors are caught immediately and reported below.
+  let observation: Promise<void> | undefined;
+  let failure: unknown;
+  let cancelled = false;
+  const observe = async () => {
+    while (!cancelled && Date.now() - start < 2100) {
+      capture();
+      const m = g.telemetry.getSnapshot(key).escTelemetry[row.motor - 1];
+      if (
+        m?.freshness === 'current' &&
+        m.validity === 'valid' &&
+        m.receivedAtMs > start &&
+        m.receivedAtMs <= start + 1000 &&
+        m.value?.rpm != null
+      )
+        rpm.set(m.receivedAtMs, m.value.rpm);
+      await wait(40);
+    }
+  };
+  try {
+    const ack = await g.flightControl.testMotor(
+      key,
+      { motor: row.test, percent: 5, durationMs: 1000, propellersRemoved: true },
+      body.auth,
+      {
+        prepare,
+        dispatch(time) {
+          start = time;
+          observation = observe().catch(error => { failure = error; });
+        },
+      },
+    );
+    requireEvidence(ack.accepted, ack.message);
+    await observation;
+    if (failure) throw failure;
+  } finally {
+    cancelled = true;
   }
   requireEvidence(
     identificationPlan(g, key).revision === plan.revision,

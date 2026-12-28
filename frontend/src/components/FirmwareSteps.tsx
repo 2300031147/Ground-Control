@@ -5,7 +5,7 @@ import { currentReview } from '../planning/firmwareReview.ts';
 
 interface ControllerBackupProps {
   controller: Vehicle | null | undefined;
-  identity: Fields;
+  identity?: Fields;
   backups: any;
   locked: boolean;
   discovery: any;
@@ -21,7 +21,7 @@ export function ControllerBackup({ controller, identity, backups, locked, discov
     <Section
       title={
         live
-          ? [identity.firmwareFamily, identity.firmwareVersion?.formatted, 'System ' + identity.systemId]
+          ? [live.firmwareFamily, live.firmwareVersion?.formatted, 'System ' + live.systemId]
               .filter(Boolean)
               .join(' · ')
           : 'No active controller'
@@ -32,7 +32,7 @@ export function ControllerBackup({ controller, identity, backups, locked, discov
           disabled={locked || controller.armed !== false}
           onClick={() =>
             backups.run(async () => {
-              const id = identity.vehicleKey;
+              const id = live.vehicleKey;
               const setup = await vehicle(id, 'setup');
               if (!setup.indexed || setup.vehicle.firstSeenAtMs !== controller.firstSeenAtMs)
                 throw Error('Sync parameters for this controller before backup.');

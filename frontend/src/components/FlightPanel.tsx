@@ -6,6 +6,7 @@ import { current } from '../api/useFlightData.ts';
 import { auth, fmt, vehicle, useTask, Fields as FieldEditor } from './Tools.tsx';
 
 interface FlightPanelProps {
+  flightCommands?: boolean;
   controller: Vehicle | null | undefined;
   snap: Snapshot | null;
   online: boolean;
@@ -14,7 +15,7 @@ interface FlightPanelProps {
   fix: any;
 }
 
-export default function FlightPanel({ controller, snap, online, warnings, prefs, fix }: FlightPanelProps) {
+export default function FlightPanel({ flightCommands, controller, snap, online, warnings, prefs, fix }: FlightPanelProps) {
   const { run, busy, feedback } = useTask();
   const [camera, setCamera] = useState({ intervalS: 2, totalImages: 5 });
   const [lens, setLens] = useState<Record<string, number>>({ zoom: 50, focus: 50 });
@@ -41,6 +42,9 @@ export default function FlightPanel({ controller, snap, online, warnings, prefs,
       return [];
     }
   });
+  const [mission, setMission] = useState<Fields[]>([]);
+  const [selected, setSelected] = useState(0);
+  React.useEffect(() => { setMission([]); setSelected(0); }, [controller?.firstSeenAtMs, controller?.identity.vehicleKey]);
   const [mode, setMode] = useState('');
   const [target, setTarget] = useState({ latDeg: NaN, lonDeg: NaN, altM: NaN });
   const [angles, setAngles] = useState({ pitchDeg: 0, yawDeg: 0 });
@@ -58,10 +62,11 @@ export default function FlightPanel({ controller, snap, online, warnings, prefs,
     return (
       <button
         key={path + label}
-        disabled={!ready || busy || !valid}
+        disabled={!ready || busy || !valid || (path.startsWith('flight/') && flightCommands !== true)}
         onClick={() =>
           run(async () => {
-            if (!confirm(label + ' · ' + id + '\n' + JSON.stringify(body) + '\nSend this command to the vehicle?'))
+            const detail = path === 'flight/mission/select' ? mission[selected] : body;
+            if (!confirm(label + ' · ' + id + '\n' + JSON.stringify(detail) + '\nSend this command to the vehicle?'))
               return;
             const latest = (await gcsApi.vehicles()).vehicles.find((v) => v.identity.vehicleKey === id);
             if (
@@ -119,6 +124,9 @@ export default function FlightPanel({ controller, snap, online, warnings, prefs,
           </label>
         ))}
       </details>
+      {flightCommands !== true && <p role="status">{flightCommands === false
+        ? 'Flight commands are disabled by station policy.'
+        : 'Waiting for flight command permissions.'}</p>}
       {!ready && <p>Commands require a trusted controller and fresh telemetry.</p>}
       <div className="tool-row">
         {pinned.map((name: string) =>
@@ -162,6 +170,21 @@ export default function FlightPanel({ controller, snap, online, warnings, prefs,
             ),
           )}
         </div>
+        <details>
+          <summary>Onboard mission actions</summary>
+          <button disabled={!ready || busy} onClick={() => run(async () => {
+            setMission([]);
+            setSelected(0);
+            setMission((await gcsApi.downloadMission(id!)).plan.items);
+          })}>Read actions</button>
+          {mission.length > 0 && <>
+            <select aria-label="Current mission action" value={selected} onChange={e => setSelected(Number(e.target.value))}>
+              {mission.map((p, i) => <option key={i} value={i}>{i + 1} · Command {p.command} · {p.altM} m</option>)}
+            </select>
+            {action('Set action ' + (selected + 1), 'flight/mission/select',
+              {action:selected, firstSeen:controller?.firstSeenAtMs, items:mission})}
+          </>}
+        </details>
         <input
           placeholder="Flight mode"
           aria-label="Flight mode"

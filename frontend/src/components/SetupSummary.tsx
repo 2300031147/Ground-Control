@@ -15,7 +15,7 @@ export function setupGroups(px4: any) {
       ['Flight Modes', 'flight_modes'],
       ['Power', 'power', 'battery', 'bench'],
       [px4 ? 'Actuators' : 'Motors', 'motors', 'outputs'],
-      ['Safety', 'safety', 'failsafes', 'return'],
+      ['Safety', 'safety'],
       ['Tuning', 'pid', 'autotune'],
       ['Camera', 'payload'],
       ['Parameters', 'parameters'],

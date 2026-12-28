@@ -88,7 +88,7 @@ try {
   console.log('gain verified and restored');
   const lat = px ? 47.397742 : -35.363261,
     lon = px ? 8.545594 : 149.16523;
-  const commands = px ? [84, 16, 189, 16, 85] : [16, 84, 16, 16, 85];
+  const commands = px ? [84, 16, 189, 16, 85] : [84, 16, 16, 85];
   const mission = {
     type: 'mission' as const,
     items: commands.map((command, seq) => ({
@@ -104,12 +104,12 @@ try {
       latDeg:
         lat + (command === 189 || seq === commands.length - 2 ? 0.006 : command === 16 && seq !== 0 ? 0.01 : 0),
       lonDeg: lon,
-      altM: command === 85 || (!px && seq === 0) ? 0 : 60,
+      altM: command === 85 ? 0 : 60,
     })),
   };
   if (!px) {
     const conflict = structuredClone(mission);
-    conflict.items[2]!.command = 189;
+    conflict.items[1]!.command = 189;
     assert.throws(() => g.missions.checkLanding(key, conflict), /RTL_AUTOLAND/);
   }
   const short = structuredClone(mission);
@@ -127,7 +127,7 @@ try {
     commands,
   );
   for (const [i, item] of read.items.entries()) {
-    if (item.command === 189 || (!px && i === 0)) continue;
+    if (item.command === 189) continue;
     const expected = mission.items[i]!;
     assert(
       Math.abs(item.latDeg - expected.latDeg) < 1e-6 && Math.abs(item.lonDeg - expected.lonDeg) < 1e-6,

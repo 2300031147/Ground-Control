@@ -52,3 +52,28 @@ html[data-theme='light'] .setup-warnings,html[data-theme='light'] .setup-attenti
 .compass-dialog .compass-choice input[type=checkbox]{width:17px;height:17px;accent-color:var(--accent-blue);margin:0}
 .compass-coordinates{justify-content:space-between;font-variant-numeric:tabular-nums;font-size:13px}
 .compass-dialog .compass-coordinates input{display:block;margin-top:6px;width:100%;padding:9px;border:1px solid var(--border-strong);border-radius:7px;background:var(--bg-input);color:inherit}
+
+.safety-grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));align-items:start;flex:none;width:100%}
+.safety-grid>button{grid-column:1/-1;justify-self:end}
+.safety-card{min-width:0;background:var(--bg-card);border:1px solid var(--border-subtle);border-radius:10px;padding:14px}
+.safety-card h3{font-size:14px;margin:0 0 10px}
+.safety-card .setup-line{grid-template-columns:minmax(0,1fr) minmax(0,1.22fr);padding:6px 0;gap:8px;border:0;font-size:12px}
+.safety-card .setup-line :is(input,select){font-size:13px;background:var(--bg-input);padding:8px;border:1px solid var(--border-strong);border-radius:6px}
+.safety-card summary,.safety-flag{font-size:13px;cursor:pointer;padding:6px 0}
+.safety-flag,.firmware-heading label{display:flex;align-items:center;gap:8px}
+.safety-flag input,.firmware-heading input{accent-color:var(--accent-blue)}
+.firmware-flow{width:min(100%,860px);flex:none}
+.firmware-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.firmware-next{padding:10px 0 14px}
+.firmware-next progress{width:100%;height:8px;accent-color:var(--accent-blue)}
+.firmware-next p{margin:6px 0}
+.sensor-log[open]{max-height:160px;overflow:auto;flex:none}
+.mode-switches .setup-line{padding:6px 12px}
+.mode-switches .setup-line[aria-current=true]{box-shadow:inset 3px 0 var(--accent-blue)}
+.group-rail input[type=search]{width:100%;min-width:0;position:sticky;top:0;background:var(--bg-card);z-index:1}
+@media(min-width:1000px){
+  .setup-body.sensor-workspace{display:grid;grid-template-columns:160px minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+  .sensor-workspace>.setup-choices{flex-flow:column nowrap;align-items:stretch;overflow:auto;padding:14px 8px;border-right:1px solid var(--border-subtle)}
+  .sensor-workspace>.setup-choices button{text-align:left}
+  .sensor-workspace>.setup-choices button[aria-pressed=true]{box-shadow:inset 3px 0 var(--accent-blue)}
+}

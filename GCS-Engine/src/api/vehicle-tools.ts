@@ -184,7 +184,18 @@ export async function vehicleTools(g: GcsBackendApi, k: VehicleKey, method: stri
     case 'POST flight/mission/current': {
       const b = z.strictObject({ auth, seq }).parse(await readBody());
       await g.flightControl.setCurrentMissionItem(k,b.seq,b.auth);
-      return { sent: true };
+      return { sent: true, confirmed: true, wireSequence: b.seq };
+    }
+    case 'POST flight/mission/select': {
+      const b = z.strictObject({ auth, action: seq, firstSeen: z.number(), items: z.array(z.unknown()).min(1) }).parse(await readBody());
+      const plan = await g.missions.downloadMission(k);
+      const vehicle = g.vehicles.getVehicle(k);
+      if (vehicle.firstSeenAtMs !== b.firstSeen || !plan.items[b.action] ||
+          JSON.stringify(plan.items) !== JSON.stringify(b.items))
+        throw new GcsError('CONFLICT', 'Mission or controller changed. Refresh the action list.');
+      const wireSequence = b.action + (vehicle.identity.firmwareFamily === 'ardupilot' ? 1 : 0);
+      await g.flightControl.setCurrentMissionItem(k, wireSequence, b.auth);
+      return { confirmed: true, action: b.action, wireSequence };
     }
     case 'POST flight/mission/start': {
       const b = z.strictObject({ auth, first: seq.default(0), last: seq.default(0) }).parse(await readBody());

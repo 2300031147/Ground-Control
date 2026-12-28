@@ -60,7 +60,6 @@ for (const px of [true, false])
         expect(g.missions.checkLanding(key, plan)).toContain('approach');
         await g.missions.uploadMission(key, plan, auth);
         expect((await g.missions.downloadMission(key)).items.map((p) => p.command)).toEqual([
-          ...(px ? [] : [16]),
           ...plan.items.map((p) => p.command),
         ]);
         const review = previewSettings(g, key, { [gain]: 0.12 });

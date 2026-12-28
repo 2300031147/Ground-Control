@@ -14,6 +14,7 @@ const sample = z.strictObject({
   auth,
   deadman: z.literal(true),
   sampleMs: z.int(),
+  firstSeenAtMs: z.int().optional(),
   pitch: axis,
   roll: axis,
   throttle: z.number().min(0).max(1),
@@ -179,6 +180,9 @@ export class LiveInputs {
   private async transmit(k: VehicleKey, body: unknown) {
     const b = sample.parse(body);
     const s = this.check(k, b.auth, 'flight:joystick');
+    if (b.firstSeenAtMs !== undefined && (s.firstSeenAtMs !== b.firstSeenAtMs ||
+        this.vehicles.getActiveVehicle()?.identity.vehicleKey !== k))
+      reject('Gamepad controller changed');
     this.security.assertBenchIdle(k);
     if (!this.security.getPolicy().allowFlightControlCommands)
       throw new GcsError('UNAUTHORIZED', 'Flight control disabled');

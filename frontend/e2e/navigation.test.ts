@@ -31,7 +31,11 @@ test('production UI connects and opens planner, setup and parameter deep links',
   );
   await page.goto(origin);
   await page.getByTitle(/GCS-Engine Connected/).waitFor();
-  for (const [width, height] of [[1536, 800], [1280, 720], [1024, 660]] as const) {
+  for (const [width, height] of [
+    [1536, 800],
+    [1280, 720],
+    [1024, 660],
+  ] as const) {
     await page.setViewportSize({ width, height });
     const map = await page.locator('.map-viewport').boundingBox();
     const dial = await page.locator('.map-instrument').boundingBox();
@@ -57,8 +61,103 @@ test('production UI connects and opens planner, setup and parameter deep links',
   const select = (name: string) => nav.getByRole('button', { name }).click();
   await select('Flight Routes & Waypoints');
   await page.getByLabel('Mission Plan Toolbar').waitFor();
+  assert.equal(await page.getByText('Station settings', {exact:true}).count(), 0);
   await select('Calibration & Setup');
   await page.locator('.setup-body').waitFor();
+  const setupNav = page.getByRole('navigation', { name: 'Vehicle setup' });
+  await setupNav.getByRole('button', { name: 'Firmware', exact: true }).click();
+  const fw = page.locator('.firmware-flow');
+  await fw.getByText('Connect your flight controller directly by USB.').waitFor();
+  await fw.getByRole('checkbox', { name: 'Advanced' }).check();
+  await fw.getByRole('button', { name: 'USB recovery' }).click();
+  await fw.getByText('Recover a board that will not start').waitFor();
+  await fw.getByRole('checkbox', { name: 'Advanced' }).uncheck();
+  await fw.getByRole('button', { name: 'USB recovery' }).waitFor({ state: 'hidden' });
+  await page.route('**/recovery/devices', (route) =>
+    route.fulfill({
+      json: {
+        devices: ['A', 'B'].map((serialNumber) => ({
+          path: 'USB-' + serialNumber,
+          serialNumber,
+          vendorId: '26ac',
+          radioAdapter: false,
+        })),
+      },
+    }),
+  );
+  const picker = fw.getByRole('combobox', { name: 'Direct USB device' });
+  await picker.waitFor();
+  assert.equal(await picker.inputValue(), '');
+  await picker.selectOption({ index: 2 });
+  await fw.getByText(/USB device detected/).waitFor();
+  assert.match(await picker.inputValue(), /USB-B/);
+  assert.equal(await fw.getByText('Erase and install').count(), 0);
+  const requests: string[] = [];
+  const image = {
+    boardId: 56,
+    stack: 'ardupilot',
+    model: 'Pixhawk6C',
+    family: 'Copter',
+    channel: 'Stable',
+    version: '4.7.3',
+    sha256: 'a'.repeat(64),
+    base64: 'YQ==',
+    imageSize: 1410000,
+    integrity: 'Build checked',
+  };
+  const replies: Record<string, unknown> = {
+    'recovery/begin': { session: 'test-session' },
+    'recovery/probe': { boardId: 56, port: 'USB-B', serial: 'B', flashSize: 2000000, boardRev: 1, blRev: 5 },
+    'firmware/catalog': {
+      releases: [
+        { ...image, id: 'one' },
+        { ...image, id: 'two', model: 'Pixhawk6C-bdshot' },
+      ],
+    },
+    'firmware/package': image,
+    'recovery/inspect': {
+      ticket: 'test-ticket',
+      expires: Date.now() + 60000,
+      imageSize: image.imageSize,
+      sha256: image.sha256,
+    },
+    'recovery/execute': { crcVerified: true, boardId: 56 },
+  };
+  for (const [routeName, json] of Object.entries(replies)) {
+    await page.route('**/api/' + routeName, (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      requests.push(routeName);
+      return route.fulfill({ json });
+    });
+  }
+  const identify = fw.getByRole('button', { name: 'Identify controller' });
+  assert.ok(await identify.isDisabled());
+  await fw.getByRole('checkbox', { name: /Direct USB,/ }).check();
+  await identify.click();
+  const variants = fw.getByRole('combobox', { name: 'Hardware variant' });
+  await variants.waitFor();
+  const next = fw.getByRole('button', { name: 'Continue' });
+  assert.ok(await next.isDisabled());
+  await variants.selectOption('Pixhawk6C');
+  await next.click();
+  const erase = fw.getByRole('button', { name: 'Erase and install' });
+  await erase.waitFor();
+  assert.deepEqual(requests, [
+    'recovery/begin',
+    'recovery/probe',
+    'firmware/catalog',
+    'firmware/package',
+    'recovery/inspect',
+  ]);
+  assert.ok(await erase.isDisabled());
+  await fw.getByRole('checkbox', { name: /I verified the target/ }).check();
+  await erase.click();
+  await fw.getByText('Flash CRC verified', { exact: true }).waitFor();
+  assert.equal(requests.filter((item) => item === 'recovery/execute').length, 1);
+  await fw.getByRole('button', { name: 'Done' }).click();
+  await setupNav.getByRole('button', { name: 'Sensors', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Sensors options' }).waitFor();
+
   for (const name of [
     'Fleet Overview',
     'Recordings & Logs',
@@ -69,7 +168,32 @@ test('production UI connects and opens planner, setup and parameter deep links',
     await select(name);
     await nav.getByRole('button', { name, pressed: true }).waitFor();
   }
+  await page.getByText(/Frontend .* · Engine [0-9]/).waitFor();
+  for (const [name, label] of [
+    ['Telemetry & logging', 'Automatic recording'], ['GNSS receiver', 'Serial receiver'],
+    ['RTK & NTRIP', 'u-blox base · TMODE3'], ['ADS-B', 'External traffic · SBS port'],
+  ] as const) {
+    await page.locator('.cal-sidebar').getByRole('button', { name, exact: true }).click();
+    await page.getByText(label, {exact: true}).waitFor();
+  }
+  // The Stop control belongs to the original test even after leaving Setup.
+  const pulse = { id: '732a530d-055b-4c52-9f49-b54eef9dcef3', vehicleKey:'test:1:1', motor:2,
+    phase:'pending', remainingMs:9100 };
+  let stopped = false;
+  await page.route('**/api/controls/status', route =>
+    route.fulfill({json:{flightCommands:false, motorTests:stopped ? [] : [pulse]}}));
+  await page.route('**/setup/motor-stop', route => {
+    assert.ok(decodeURIComponent(route.request().url()).endsWith('/test:1:1/setup/motor-stop'));
+    assert.equal(route.request().postDataJSON().id, pulse.id);
+    stopped = true;
+    return route.fulfill({json:{accepted:true}});
+  });
+  const stop = page.getByRole('button', {name:'Stop motor', exact:true});
+  await stop.waitFor();
   await select('Mission Control');
+  await stop.click();
+  await stop.waitFor({state:'hidden'});
+  assert.ok(stopped);
   await page.goto(origin + '/#parameters');
   await page.reload();
   await page.getByText('Connect a flight controller to read its parameters.').waitFor();

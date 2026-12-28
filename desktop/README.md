@@ -5,14 +5,14 @@ Use the x64 portable EXE on Windows or the x64 AppImage on Linux. Both include E
 On Linux use the following commands from the download directory.
 
 ```sh
-chmod +x Aerovhyn-GCS-0.1.6-linux-x64.AppImage
-./Aerovhyn-GCS-0.1.6-linux-x64.AppImage
+chmod +x Aerovhyn-GCS-0.1.10-linux-x64.AppImage
+./Aerovhyn-GCS-0.1.10-linux-x64.AppImage
 ```
 
 If FUSE mounting is unavailable, launch with the built-in extraction flag.
 
 ```sh
-./Aerovhyn-GCS-0.1.6-linux-x64.AppImage --appimage-extract-and-run
+./Aerovhyn-GCS-0.1.10-linux-x64.AppImage --appimage-extract-and-run
 ```
 
 Desktop data is stored in Electron's per-user app directory. The bundled API listens on loopback with a fresh token and port per launch. The app restores the bundled API connection on every startup. Flight control commands and bench outputs default to disabled as in the standalone server.
@@ -57,3 +57,7 @@ Run the desktop tests using Node and PowerShell. They substitute test devices an
 node --test desktop/windows-driver.test.cjs
 ./desktop/windows-driver.test.ps1
 ```
+
+## Release consistency
+
+Use the same package version in the frontend, engine and desktop manifests and lockfiles. Run the desktop build from a stable workspace. It checks the packaged renderer and engine, creates a versioned source ZIP, updates the unversioned copies and generates both SHA-256 lists. To verify an existing release against the workspace, run `node scripts/release.mjs` from the repository root. Application Settings → General displays all three versions.

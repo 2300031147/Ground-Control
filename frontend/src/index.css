@@ -1584,3 +1584,26 @@ button {
     width: min(318px, 100cqw - 348px);
   }
 }
+
+.motor-test-stack {
+  position: fixed;
+  inset: 76px 18px auto auto;
+  z-index: 10000;
+  display: grid;
+  gap: 8px;
+  max-width: calc(100vw - 36px);
+}
+.motor-test-status {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  color: white;
+  background: #271a1e;
+  border: 1px solid #e1584a;
+  border-radius: 12px;
+  padding: 12px 16px;
+  box-shadow: 0 6px 20px #0004;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.motor-test-status .btn-primary { background: #bd2d23; color: white; white-space: nowrap; }

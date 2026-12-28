@@ -30,7 +30,7 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
     };
   }, []);
   return (
-    <Section title="Firmware downloads">
+    <Section title="">
       <label>
         Firmware
         <select

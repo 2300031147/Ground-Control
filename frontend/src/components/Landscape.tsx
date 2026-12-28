@@ -144,7 +144,7 @@ export function BuildingImport({ layer, change, items }: { layer: any; change: a
       <p>
         Use closed WGS84 polygons with height in metres or building:levels. Level heights are estimated at 3 m
         each. Towers and wires can use Point or LineString with height and optional radius in metres. Pink lines
-        show known heights. Dashed ground traces indicate unknown heights. Courtyards are skipped. Loaded
+        show known heights. Dashed ground traces indicate unknown heights. Courtyards are screened at roof height. Unsupported shapes block clearance verification. Loaded
         footprints require terrain and roof clearance checks for upload.
       </p>
       {error && <p role="alert">{error}</p>}

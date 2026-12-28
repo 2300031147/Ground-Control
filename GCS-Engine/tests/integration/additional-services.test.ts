@@ -22,6 +22,10 @@ import { createArduPilotSimulator } from '../../simulations/ardupilot/index.js';
 
 class MockBootloaderSerial extends EventEmitter {
   public isOpen = false;
+  public erases = 0;
+  public failWrite = false;
+  public corruptCRC = false;
+  public boots = 0;
   private programmed = new Uint8Array(0);
   private readonly boardId: number;
   private readonly flashSize = 4096;
@@ -55,6 +59,8 @@ class MockBootloaderSerial extends EventEmitter {
 
     if (cmd === 0x21 || cmd === 0x23 || cmd === 0x30) {
       // GET_SYNC / CHIP_ERASE / BOOT
+      if (cmd === 0x30) this.boots++;
+      if (cmd === 0x23) this.erases++;
       if (cmd === 0x23) this.programmed = new Uint8Array(0);
       reply([0x12, 0x10]);
     } else if (cmd === 0x22) {
@@ -64,6 +70,7 @@ class MockBootloaderSerial extends EventEmitter {
       reply([...u32le(val), 0x12, 0x10]);
     } else if (cmd === 0x27) {
       // PROG_MULTI
+      if(this.failWrite){setImmediate(()=>this.emit('error',Error('lost USB')));return true;}
       const len = bytes[idx + 1]!;
       const chunk = bytes.subarray(idx + 2, idx + 2 + len);
       const next = new Uint8Array(this.programmed.length + chunk.length);
@@ -75,7 +82,7 @@ class MockBootloaderSerial extends EventEmitter {
       // GET_CRC
       const crc = zlib.crc32(Buffer.concat([this.programmed,
         Buffer.alloc(this.flashSize - this.programmed.length, 255)]), 0xffffffff) ^ 0xffffffff;
-      reply([...u32le(crc), 0x12, 0x10]);
+      reply([...u32le(this.corruptCRC?crc^1:crc), 0x12, 0x10]);
     }
     return true;
   }
@@ -150,6 +157,63 @@ describe('Additional Backend Features (Flash, XML Catalog, SRTM, Video FFmpeg, L
     const apply={ticket:inspection.ticket,confirmErase:true,confirmBackup:true,auth:{actor:'tester',authorized:true}};
     expect(await rec.handle(gcs,'POST execute',apply)).toMatchObject({crcVerified:true});
     await expect(rec.handle(gcs,'POST execute',apply)).rejects.toThrow(/again/);
+  });
+
+  it('closes the serial handle after interruption or CRC failure without reboot or automatic erase retries',async()=>{
+    const serial=new MockBootloaderSerial(56);
+    const gcs=createGcsEngine({dbPath:':memory:',logLevel:'silent'},{serialPortFactory:()=>serial as never});
+    await gcs.engine.start();
+    cleanups.push(()=>gcs.engine.stop());
+    const firmwareBytes=Buffer.from(JSON.stringify({board_id:56,magic:'PX4FWv1',image:zlib.deflateSync('test').toString('base64')}));
+    const write=()=>gcs.firmwareFlash.flashFirmware({portPath:'COM18',expectedBoardId:56,confirmErase:true,firmwareBytes});
+    serial.failWrite=true;
+    await expect(write()).rejects.toThrow(/lost USB/);
+    expect(serial.isOpen).toBe(false);
+    expect(serial.erases).toBe(1);
+    serial.failWrite=false;
+    serial.corruptCRC=true;
+    await expect(write()).rejects.toThrow(/CRC mismatch/);
+    expect(serial.isOpen).toBe(false);
+    expect(serial.erases).toBe(2);
+    expect(serial.boots).toBe(0);
+  });
+
+  it.each([['COM8',56],['/dev/ttyACM0',1009],['COM3',1063],['/dev/ttyACM2',8100]] as const)('identifies, authorizes, flashes and skips identical images on %s',async(path,boardId)=>{
+    const serial=new MockBootloaderSerial(boardId);
+    const gcs=createGcsEngine({dbPath:':memory:',logLevel:'silent'},{serialPortFactory:()=>serial as never});
+    await gcs.engine.start();
+    cleanups.push(()=>gcs.engine.stop());
+    let device={path:String(path),serialNumber:'test-fc',vendorId:'26ac',productId:'0001'};
+    gcs.connections.listSerialDevices=async()=>[device];
+    let held=0;
+    const rec=new Recovery({suspend:async()=>{held++},resume:()=>{held--},releaseForFirmware:async()=>{},status:()=>({ports:[],enabled:true,radios:false,error:'',candidates:[]})});
+    const payload=Buffer.from(JSON.stringify({board_id:boardId,magic:'APJFWv1',image:zlib.deflateSync(Buffer.alloc(1027,33)).toString('base64')}));
+    const body=()=>({serial:'test-fc',port:device.path,confirmBench:true});
+    const check=async()=>{
+      const start=await rec.handle(gcs,'POST begin',body()) as {session:string};
+      expect(held).toBe(1);
+      device.path=path.startsWith('COM')?'COM22':'/dev/ttyACM7';
+      await expect(rec.handle(gcs,'POST probe',{...body(),...start,serial:'wrong'})).rejects.toThrow(/session/);
+      expect(await rec.handle(gcs,'POST probe',{...body(),...start})).toMatchObject({boardId,flashSize:4096,blRev:5});
+      return await rec.handle(gcs,'POST inspect',{...start,port:device.path,boardId,base64:payload.toString('base64'),sha256:crypto.createHash('sha256').update(payload).digest('hex'),skipMatching:true,confirmBench:true}) as {ticket?:string};
+    };
+    const execute=(ticket?:string)=>rec.handle(gcs,'POST execute',{ticket,confirmErase:true,confirmBackup:true,auth:{actor:'test',authorized:true}});
+    const first=await check();
+    expect(serial.erases).toBe(0);
+    device.serialNumber='different';
+    await expect(execute(first.ticket)).rejects.toThrow(/serial/);
+    expect(held).toBe(0);
+    expect(serial.erases).toBe(0);
+    device.serialNumber='test-fc';
+    const next=await check();
+    expect(await execute(next.ticket)).toMatchObject({boardId,crcVerified:true});
+    expect(held).toBe(0);
+    expect(serial.erases).toBe(1);
+    const matched=await check();
+    expect(matched).toMatchObject({alreadyInstalled:true,crcVerified:true});
+    expect(matched.ticket).toBeUndefined();
+    expect(held).toBe(0);
+    expect(serial.erases).toBe(1);
   });
 
   it('parses ArduPilot apm.pdef.xml and PX4 parameters.xml catalogs and enriches live params', async () => {

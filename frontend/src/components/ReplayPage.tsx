@@ -1,3 +1,4 @@
+import { regionalFormat } from '../api/locale.ts';
 import React from 'react';
 import { LinkedReplay } from './StationExtras.tsx';
 import { Section, fmt, station, useRead, useTask } from './Tools.tsx';
@@ -22,7 +23,7 @@ export default function ReplayPage({ records = [] }: { records?: Record<string, 
             .filter((r) => r.endedAtMs)
             .map((r) => (
               <button key={r.recordingId} onClick={() => action('open', { recordingId: r.recordingId })}>
-                {new Date(r.startedAtMs).toLocaleString()} · {r.packetCount} packets
+                {new Date(r.startedAtMs).toLocaleString(regionalFormat)} · {r.packetCount} packets
               </button>
             ))}
           {!records.length && <p>No recorded sessions available.</p>}

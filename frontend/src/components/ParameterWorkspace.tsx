@@ -1,3 +1,4 @@
+import { regionalFormat } from '../api/locale.ts';
 import { filterParameters, type ParameterRow } from '../planning/parameterFilter.ts';
 import type { Fields, Setup } from '../contracts.ts';
 import SetupFields from './SetupFields.tsx';
@@ -17,7 +18,7 @@ import { loadSetup, vehicleRequest } from '../api/gcsClient.ts';
 import './parameters.css';
 
 const types = ['', 'UINT8', 'INT8', 'UINT16', 'INT16', 'UINT32', 'INT32', 'UINT64', 'INT64', 'FLOAT32', 'FLOAT64'];
-const stamp = (t: number) => new Date(t).toLocaleString();
+const stamp = (t: number) => new Date(t).toLocaleString(regionalFormat);
 const exact = (n: unknown) => (n == null ? '—' : String(n));
 const auth = { authorized: true, actor: 'operator' };
 const views = [
@@ -81,6 +82,7 @@ function Workspace({ openParameters, category, id, trusted, disarmed, onRefresh 
   const [view, setView] = useState(0);
   const [query, setQuery] = useState('');
   const [group, setGroup] = useState('');
+  const [groupQuery, setGroupQuery] = useState('');
   const [page, setPage] = useState(0);
   const [selected, select] = useState('');
   const [draft, setDraft] = useState('');
@@ -132,7 +134,8 @@ function Workspace({ openParameters, category, id, trusted, disarmed, onRefresh 
 
   const canApply =
     trusted && disarmed && !!data?.indexed && !busy && !data.sessions.some((s) => s.endedAtMs === null);
-  const editable = canApply && !choice?.readOnly;
+  const editable =
+    disarmed && !!data?.indexed && !busy && !data.sessions.some((s) => s.endedAtMs === null) && !choice?.readOnly;
   const preview = (plan: Fields) => {
     if (plan.errors.length) throw Error(plan.errors.slice(0, 5).join(' · '));
     if (!plan.changes.length) return setNotice('No changes');
@@ -274,7 +277,7 @@ function Workspace({ openParameters, category, id, trusted, disarmed, onRefresh 
       if (
         !window.confirm(
           [
-            'Write to ' + id + '?',
+            (trusted ? 'Write to ' : 'Trust for this connection and write to ') + id + '?',
             param.name +
               '   ' +
               displayValue(choice, change.previous) +
@@ -289,6 +292,19 @@ function Workspace({ openParameters, category, id, trusted, disarmed, onRefresh 
         )
       )
         return;
+      if (!trusted) {
+        const latest = await request('setup');
+        if (
+          latest.vehicle.firstSeenAtMs !== data?.vehicle.firstSeenAtMs ||
+          latest.vehicle.identity.vehicleKey !== id ||
+          latest.vehicle.armed !== false ||
+          latest.vehicle.connectionStatus !== 'connected' ||
+          latest.vehicle.heartbeatAgeMs >= 3000
+        )
+          throw Error('Controller changed or unavailable. Refresh and review again.');
+        await request('trust', { trusted: true });
+        await onRefresh();
+      }
       setBusy('Writing and verifying…');
       try {
         await request('parameters/apply', { text: plan.text, revision: plan.revision, auth });
@@ -443,10 +459,7 @@ function Workspace({ openParameters, category, id, trusted, disarmed, onRefresh 
         </nav>
       )}
       <div role="status" className={error ? 'param-error' : ''}>
-        {busy ||
-          error ||
-          notice ||
-          (category && !trusted ? 'Read only · Trust the controller in Summary to edit.' : '')}
+        {busy || error || notice || (category && !trusted ? 'Trust is required for batch changes.' : '')}
       </div>
       {data && category && !review && (
         <>
@@ -616,6 +629,7 @@ function Workspace({ openParameters, category, id, trusted, disarmed, onRefresh 
                 onClick={() => {
                   setQuery('');
                   setGroup('');
+                  setGroupQuery('');
                   setDifferent(false);
                   setPage(0);
                   select('');
@@ -659,7 +673,22 @@ function Workspace({ openParameters, category, id, trusted, disarmed, onRefresh 
             </div>
             <div className="param-layout">
               <div className="group-rail" aria-label="Parameter groups">
-                {[{ id: '', names: params }, ...(data?.groups ?? []).filter((g) => g.names.length)].map((g) => (
+                <input
+                  className="site-select"
+                  type="search"
+                  placeholder="Filter groups"
+                  aria-label="Filter parameter groups"
+                  value={groupQuery}
+                  onChange={(e) => setGroupQuery(e.target.value)}
+                />
+                {[
+                  { id: '', names: params },
+                  ...(data?.groups ?? []).filter(
+                    (g) =>
+                      g.names.length &&
+                      (g.id === group || g.id.toLowerCase().includes(groupQuery.trim().toLowerCase())),
+                  ),
+                ].map((g) => (
                   <button
                     key={g.id}
                     aria-pressed={group === g.id}
@@ -770,7 +799,7 @@ function Workspace({ openParameters, category, id, trusted, disarmed, onRefresh 
                   <hr />
                   <small>
                     {!trusted
-                      ? 'Read only · Trust the controller to edit'
+                      ? 'Confirm trust with your first write'
                       : !disarmed
                         ? 'Waiting for disarmed telemetry'
                         : choice?.readOnly

@@ -15,7 +15,52 @@ const poses = [
   'Raise throttle fully',
   'Lower throttle fully',
 ];
-export function RadioMapping({ id, enabled, apply }: { id: string; enabled: boolean; apply: any }) {
+function RadioPose({ step }: { step: number }) {
+  const leftX = step === 5 ? 33 : step === 6 ? -33 : 0;
+  const rightX = step === 1 ? 33 : step === 2 ? -33 : 0;
+  const rightY = step === 3 ? 33 : step === 4 ? -33 : 0;
+  return (
+    <svg
+      role="img"
+      aria-label={'Mode 2 target · ' + poses[step]}
+      viewBox="0 0 280 118"
+      style={{ width: '100%', maxWidth: 340, margin: 'auto' }}
+    >
+      {[
+        [70, leftX, step === 7 ? -33 : 33],
+        [210, rightX, rightY],
+      ].map(([center, x, y], i) => (
+        <g key={i} transform={`translate(${center} 48)`}>
+          <rect
+            x="-44"
+            y="-44"
+            width="88"
+            height="88"
+            rx="14"
+            fill="var(--bg-control)"
+            stroke="var(--border-strong)"
+          />
+          <path d="M-35 0H35 M0 -35V35" stroke="var(--text-muted)" strokeDasharray="3 3" />
+          <circle cx={x} cy={y} r="8" fill="#3985ff" stroke="white" strokeWidth="2" />
+          <text y="63" textAnchor="middle" fontSize="11" fill="var(--text-secondary)">
+            {i ? 'Roll / Pitch' : 'Yaw / Throttle'}
+          </text>
+        </g>
+      ))}
+    </svg>
+  );
+}
+export function RadioMapping({
+  id,
+  enabled,
+  apply,
+  signal,
+}: {
+  id: string;
+  enabled: boolean;
+  apply: any;
+  signal: boolean;
+}) {
   const [step, set] = useState(0),
     [result, show] = useState<Fields | null>(null),
     [secured, secure] = useState(false);
@@ -29,30 +74,40 @@ export function RadioMapping({ id, enabled, apply }: { id: string; enabled: bool
     if (!enabled) reset();
   }, [enabled]);
   return (
-    <details className="tools strip-card" style={{ padding: 14, display: 'block' }}>
-      <summary>Guided RC mapping and trim</summary>
-      <p>
-        Use an unmixed receiver. Keep throttle low except when prompted. Return other sticks to center. Hold each
-        pose during capture. Existing throttle trim is preserved.
-      </p>
+    <section className="tools strip-card" style={{ padding: 16, display: 'grid', gap: 12 }}>
+      <strong>Calibrate radio</strong>
+      {!signal && <p role="status">Waiting for at least four live receiver channels.</p>}
+      {signal && !enabled && <p>Disarm, sync parameters and trust the controller before calibration.</p>}
       <label>
         <input type="checkbox" checked={secured} disabled={busy} onChange={(e) => secure(e.target.checked)} />{' '}
         Propulsion disconnected, propellers removed and transmitter ready
       </label>
       {!result && (
         <>
+          <progress aria-label="Stick positions captured" max={9} value={step} style={{ width: '100%' }} />
           <h4>{step < 9 ? step + 1 + '/9 · ' + poses[step] : 'All poses captured'}</h4>
+          {step < 9 && (
+            <>
+              <small>Target stick positions · Mode 2</small>
+              <RadioPose step={step} />
+            </>
+          )}
+          <p>Keep other controls centered and throttle low unless prompted. Hold still during capture.</p>
           <button
-            disabled={!enabled || busy || !secured}
+            className="btn-primary"
+            disabled={!enabled || busy || !secured || !signal}
             onClick={() =>
               run(async () => {
                 const answer = await vehicle(id, 'calibration/radio/step', { step });
                 if (answer.plan) show(answer);
-                else set(answer.step);
+                else if (answer.step === 9) {
+                  set(9);
+                  show(await vehicle(id, 'calibration/radio/step', { step: 9 }));
+                } else set(answer.step);
               })
             }
           >
-            {step === 9 ? 'Calculate mapping' : 'Capture stable position'}
+            {busy ? 'Capturing…' : step === 9 ? 'Review mapping' : step === 0 ? 'Start calibration' : 'Next'}
           </button>
         </>
       )}
@@ -81,7 +136,7 @@ export function RadioMapping({ id, enabled, apply }: { id: string; enabled: bool
           </table>
           <p>Check channel conflicts and direction against the aircraft. Verify every control after applying.</p>
           <button
-            disabled={!enabled || !secured || busy}
+            disabled={!enabled || !secured || busy || !signal}
             onClick={() =>
               run(async () => {
                 await apply(result.plan);
@@ -94,10 +149,10 @@ export function RadioMapping({ id, enabled, apply }: { id: string; enabled: bool
         </>
       )}
       <button onClick={reset} disabled={busy}>
-        Restart
+        Cancel and reset
       </button>
       {feedback}
-    </details>
+    </section>
   );
 }
 interface MotorMapperProps {

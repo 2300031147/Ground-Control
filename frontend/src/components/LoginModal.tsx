@@ -1,3 +1,4 @@
+import { regionalFormat } from '../api/locale.ts';
 import type { Fields } from '../contracts.ts';
 import React, { useState } from 'react';
 import { X, LogIn, UserPlus, LogOut, ShieldCheck, Eye, EyeOff, Server } from 'lucide-react';
@@ -81,7 +82,7 @@ export default function LoginModal({
       callsign: user.callsign || user.name.toUpperCase().replace(/\s+/g, '-'),
       email: user.email,
       role: user.role,
-      signedInAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      signedInAt: new Date().toLocaleTimeString(regionalFormat, { hour: '2-digit', minute: '2-digit' }),
     };
     saveOperatorSession(nextSession);
     onLogin(nextSession);

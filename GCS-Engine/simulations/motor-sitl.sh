@@ -26,6 +26,12 @@ case "$FRAME" in
   quadx) ;;
   plus) sed -i "s/FRAME_TYPE 1/FRAME_TYPE 0/" quad.parm ;;
   h) sed -i "s/FRAME_TYPE 1/FRAME_TYPE 3/" quad.parm ;;
+  octo|octox|x8|x8plus)
+    class=3
+    case "$FRAME" in x8*) class=4 ;; esac
+    sed -i "s/FRAME_CLASS 1/FRAME_CLASS $class/" quad.parm
+    case "$FRAME" in octo|x8plus) sed -i 's/FRAME_TYPE 1/FRAME_TYPE 0/' quad.parm ;; esac
+    printf 'SERVO5_FUNCTION 37\nSERVO6_FUNCTION 38\nSERVO7_FUNCTION 39\nSERVO8_FUNCTION 40\n' >>quad.parm ;;
   hexa|hexax) sed -i "s/FRAME_CLASS 1/FRAME_CLASS 2/" quad.parm; printf "SERVO5_FUNCTION 37\nSERVO6_FUNCTION 38\n" >>quad.parm; if [ "$FRAME" = hexa ]; then sed -i "s/FRAME_TYPE 1/FRAME_TYPE 0/" quad.parm; fi ;;
   *) exit 2 ;;
 esac
@@ -103,7 +109,8 @@ for (const [id, opts] of [
       }
     }
     const p = identificationPlan(g, k);
-    if (p.rows.length !== (id === "ap" && process.env.FRAME.startsWith("hexa") ? 6 : 4)) throw Error('Unexpected motor count');
+    const expected = id !== 'ap' ? 4 : /^(octo|x8)/.test(process.env.FRAME) ? 8 : process.env.FRAME.startsWith('hexa') ? 6 : 4;
+    if (p.rows.length !== expected) throw Error('Unexpected motor count');
     if (id === 'ap' && process.env.SWAP === '1' && p.rows[0].channel !== 2)
       throw Error('Swapped assignment missing');
     console.log(JSON.stringify(p.rows));

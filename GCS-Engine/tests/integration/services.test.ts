@@ -110,6 +110,7 @@ describe('End-to-End Backend Services Integration', () => {
     };
     const wpl = gcs.missions.exportWpl(plan);
     const reimported = gcs.missions.importWpl(wpl);
+    gcs.vehicles.trustVehicle(vKey, true);
     await gcs.missions.uploadMission(vKey, reimported, auth);
     const downloaded = await gcs.missions.downloadMission(vKey, 'mission');
     expect(downloaded.items).toHaveLength(2);

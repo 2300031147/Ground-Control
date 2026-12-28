@@ -61,9 +61,6 @@ export function terrainProfile(items: Fields[], tiles: Tiles, config: Fields, sp
       end = items.at(-1)!;
     const prefix = items.slice(0, -2);
     if (prefix.at(-1)?.command === 189) prefix.pop();
-    // Exclude the vertical climb and ArduPlane's reserved home record.
-    if (vertical && prefix[0]?.command === 16 && prefix[1]?.command === 84 && [0, 5].includes(prefix[0].frame))
-      prefix.shift();
     if (vertical && prefix[0]?.command === 84) prefix[0] = { ...prefix[0], command: 16 };
     const path = [];
     if (vertical && config.orbitRadiusM) {

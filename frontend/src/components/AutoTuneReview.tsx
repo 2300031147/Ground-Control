@@ -1,3 +1,4 @@
+import { regionalFormat } from '../api/locale.ts';
 import type { Fields, Setup } from '../contracts.ts';
 import React, { useState } from 'react';
 import { loadSetup } from '../api/gcsClient.ts';
@@ -199,7 +200,7 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
       )}
       {px && sent && ack && ack.receivedAtMs >= baseline.requestedAt && (
         <p role="status">
-          Last firmware response · {new Date(ack.receivedAtMs).toLocaleTimeString()} ·{' '}
+          Last firmware response · {new Date(ack.receivedAtMs).toLocaleTimeString(regionalFormat)} ·{' '}
           {['Accepted', 'Temporarily rejected', 'Denied', 'Unsupported', 'Failed', 'In progress', 'Cancelled'][
             ack.result
           ] ?? 'Result ' + ack.result}
@@ -307,7 +308,7 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
       )}
       {messages.map((m: any, i: number) => (
         <p key={i}>
-          {new Date(m.receivedAtMs).toLocaleTimeString()} · {m.text}
+          {new Date(m.receivedAtMs).toLocaleTimeString(regionalFormat)} · {m.text}
         </p>
       ))}
       <p>

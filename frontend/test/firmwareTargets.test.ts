@@ -31,3 +31,9 @@ test('retained radio identity cannot override a different USB board', () => {
   assert.equal(changed.target, null);
   assert.equal(detectTarget(controller, { vendorId: '2DAE', productId: '1058' }).target!.name, 'CubeOrangePlus');
 });
+
+test('keeps traditional helicopter and airship firmware separate from multicopters', () => {
+  assert.equal(vehicleFamily(4), 'Helicopter');
+  assert.equal(vehicleFamily(7), 'Blimp');
+  assert.equal(vehicleFamily(2), 'Copter');
+});

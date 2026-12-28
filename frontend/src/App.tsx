@@ -1,3 +1,5 @@
+import { applyRegionalFormat } from './api/locale.ts';
+import { MotorTestStatus, useControlStatus } from './components/MotorTestStatus.tsx';
 import MapCompass from './components/MapCompass.tsx';
 import MapInstrument from './components/MapInstrument.tsx';
 import type { Fields } from './contracts.ts';
@@ -32,7 +34,9 @@ const activeSite = { lat: 21.1702, lon: 72.8311 };
 
 export default function App() {
   const [theme, setTheme] = useState(() => localStorage.getItem('aerovhyn_theme') || 'dark');
-  const [activeTab, setActiveTab] = useState(window.location.hash === '#parameters' ? 'calibration' : 'mission');
+  const [activeTab, setActiveTab] = useState(
+    window.location.hash === '#parameters' ? 'calibration' : 'mission',
+  );
   const [setupSection, setSetupSection] = useState(
     window.location.hash === '#parameters' ? 'parameters' : 'accelerometer',
   );
@@ -75,6 +79,10 @@ export default function App() {
   const [drawerMode, setDrawerMode] = useState<string | null>(null); // null | 'connection' | 'alerts'
   const [diagnostics, setDiagnostics] = useState<Fields[]>([]);
   const activeVehicle = liveVehicles.find((v) => v.identity.vehicleKey === activeVehicleKey);
+  const controls = useControlStatus(
+    backendStatus === 'connected',
+    activeTab === 'calibration' && setupSection === 'motors',
+  );
   const online = backendStatus === 'connected' && isLive(activeVehicle);
   const liveTelemetry = useFlightData(
     activeVehicleKey,
@@ -106,7 +114,9 @@ export default function App() {
   });
   const [draft, setDraft] = useState(emptyPlan);
   const id = online ? activeVehicleKey : null;
-  const [logFolder, selectLogFolder] = useState<{ id: string; handle: FileSystemDirectoryHandle } | null>(null);
+  const [logFolder, selectLogFolder] = useState<{ id: string; handle: FileSystemDirectoryHandle } | null>(
+    null,
+  );
   const [transferStatus, reportTransfer] = useState('');
   useEffect(() => {
     if (
@@ -135,20 +145,32 @@ export default function App() {
       clearTimeout(start);
       reportTransfer('');
     };
-  }, [id, activeVehicle?.identity.firmwareFamily, activeVehicle?.armed, prefs.px4Logs?.autoDownload, logFolder]);
+  }, [
+    id,
+    activeVehicle?.identity.firmwareFamily,
+    activeVehicle?.armed,
+    prefs.px4Logs?.autoDownload,
+    logFolder,
+  ]);
 
   function updatePrefs(values: Fields, section?: string) {
+    applyRegionalFormat(values.general?.language);
     setPrefs(values);
     if (values.plan && (!section || section === 'plan'))
       setTerrain((old) => ({
         ...old,
-        enabled: section === 'plan' ? values.plan.terrainFollowing : old.enabled || values.plan.terrainFollowing,
+        enabled:
+          section === 'plan' ? values.plan.terrainFollowing : old.enabled || values.plan.terrainFollowing,
         speed: values.plan.speedMps,
       }));
     const chosen = values.general?.theme;
     if (chosen && (!section || section === 'general'))
       setTheme(
-        chosen === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : chosen,
+        chosen === 'system'
+          ? matchMedia('(prefers-color-scheme: dark)').matches
+            ? 'dark'
+            : 'light'
+          : chosen,
       );
     if (values.maps && (!section || section === 'maps')) {
       setMapStyle(values.maps.style);
@@ -233,7 +255,12 @@ export default function App() {
     }
     setHistory((h) => [
       ...(h.at(-1)?.key === activeVehicleKey ? h.slice(-99) : []),
-      { key: activeVehicleKey, alt: pos.relativeAltM, speed: hud.groundspeedMS, time: liveTelemetry.capturedAtMs },
+      {
+        key: activeVehicleKey,
+        alt: pos.relativeAltM,
+        speed: hud.groundspeedMS,
+        time: liveTelemetry.capturedAtMs,
+      },
     ]);
   }, [online, liveTelemetry]);
   useEffect(() => {
@@ -260,6 +287,18 @@ export default function App() {
   }, [online, activeVehicleKey, activeTab, showToast]);
   return (
     <div className="app-shell">
+      {controls.motorTests.length > 0 && (
+        <div className="motor-test-stack">
+          {controls.motorTests.map((test) => (
+            <MotorTestStatus
+              key={test.id}
+              test={test}
+              unavailable={controls.unavailable}
+              notify={showToast}
+            />
+          ))}
+        </div>
+      )}
       <TopNavbar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -311,7 +350,7 @@ export default function App() {
           selectLogFolder={selectLogFolder}
           transferStatus={transferStatus}
           family={activeVehicle?.identity.firmwareFamily}
-          key={id}
+          key={String(id) + ':' + activeVehicle?.firstSeenAtMs}
           id={id}
           prefs={prefs}
           setPrefs={updatePrefs}
@@ -325,7 +364,7 @@ export default function App() {
         <Analyze
           controller={activeVehicle}
           snapshot={liveTelemetry}
-          key={id}
+          key={String(id) + ':' + activeVehicle?.firstSeenAtMs}
           id={id}
           records={recordings}
           start={async () => {
@@ -361,7 +400,8 @@ export default function App() {
             <div className="left-route-wrap">
               {activeVehicleKey ? (
                 <FlightPanel
-                  key={activeVehicleKey}
+                  flightCommands={controls.flightCommands}
+                  key={activeVehicleKey + ':' + activeVehicle?.firstSeenAtMs}
                   controller={activeVehicle}
                   snap={liveTelemetry}
                   online={online}
@@ -450,7 +490,9 @@ export default function App() {
               showSurveyOverlay={showSurveyOverlay}
               onToggleSurveyOverlay={() => {
                 if (!showSurveyOverlay)
-                  showToast(draft.mission.items.length ? 'Showing local draft mission' : 'No draft waypoints');
+                  showToast(
+                    draft.mission.items.length ? 'Showing local draft mission' : 'No draft waypoints',
+                  );
                 setShowSurveyOverlay((v) => !v);
               }}
             />
@@ -465,8 +507,10 @@ export default function App() {
               />
             )}
             {prefs.fly?.showTelemetry !== false && (
-              <MapInstrument snapshot={online && liveTelemetry?.vehicleKey === id ? liveTelemetry : null}
-                imperial={prefs.general?.units === 'imperial'} />
+              <MapInstrument
+                snapshot={online && liveTelemetry?.vehicleKey === id ? liveTelemetry : null}
+                imperial={prefs.general?.units === 'imperial'}
+              />
             )}
             <SpeedAltitudeChart series={online ? history.filter((p) => p.key === id) : []} />
           </main>
@@ -474,6 +518,9 @@ export default function App() {
       ) : activeTab === 'calibration' ? (
         <React.Suspense fallback={<div role="status">Loading setup…</div>}>
           <CalibrationDashboard
+            activeMotors={controls.motorTests
+              .filter((t) => t.vehicleKey === activeVehicleKey)
+              .map((t) => t.motor)}
             flightMap={{
               lat: fix ? pos.latDeg : activeSite.lat,
               lon: fix ? pos.lonDeg : activeSite.lon,

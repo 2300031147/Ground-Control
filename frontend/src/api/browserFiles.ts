@@ -15,3 +15,11 @@ export function base64(file: Blob) {
     r.readAsDataURL(file);
   });
 }
+
+export function saveBytes(name: string, bytes: Uint8Array) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([Uint8Array.from(bytes)]));
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+}

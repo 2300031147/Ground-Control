@@ -1,3 +1,7 @@
+import { version as frontendVersion } from '../../package.json';
+import { StationDevices } from './StationDevices.tsx';
+import { GamepadInput } from './GamepadInput.tsx';
+import type { Mapping } from '../planning/gamepad.ts';
 import type { Fields } from '../contracts.ts';
 import { AreaMap, Broadcast, StickCalibration, VideoFrames } from './StationExtras.tsx';
 import React, { useState } from 'react';
@@ -43,6 +47,7 @@ const defaults: Record<string, Fields> = {
   px4Logs: { autoDownload: false, retainLocal: true },
 };
 const options = {
+  language: ['en', 'en-IN', 'en-GB', 'en-US', 'hi-IN', 'gu-IN', 'de-DE', 'es-ES', 'fr-FR', 'pt-BR'],
   theme: ['dark', 'light', 'system'],
   units: ['metric', 'imperial'],
   style: ['satellite', 'dark'],
@@ -50,6 +55,19 @@ const options = {
   format: ['mkv', 'mov', 'mp4'],
   operatorLocationSource: ['gnss', 'fixed'],
 };
+function BuildInfo() {
+  const { data } = useRead('health');
+  return (
+    <p>
+      Desktop {window.desktopVersion ?? 'browser'} · Frontend {frontendVersion} · Engine{' '}
+      {data?.engineVersion ?? '—'}
+      {((data?.engineVersion && data.engineVersion !== frontendVersion) ||
+        (window.desktopVersion && window.desktopVersion !== frontendVersion)) && (
+        <strong role="alert"> · Versions differ</strong>
+      )}
+    </p>
+  );
+}
 function Preferences({
   tab,
   prefs,
@@ -63,18 +81,26 @@ function Preferences({
   const { run, busy, feedback } = useTask();
   return (
     <Section title={prefs[tab] ? 'Saved preferences' : 'Suggested preferences'}>
-      <FieldEditor values={values} change={set} options={options} />
+      <FieldEditor
+        values={values}
+        change={set}
+        options={options}
+        titles={{ language: 'Date and time format' }}
+      />
       {tab === 'maps' && (
         <p>
-          For offline startup, enter the imported tile pack name as the provider and enable offline. Missing tiles
-          stay blank.
+          For offline startup, enter the imported tile pack name as the provider and enable offline. Missing
+          tiles stay blank.
         </p>
       )}
-      <p>
-        Saving updates the station profile. It does not open links, start recording, broadcast identity or send
-        flight commands. Language, automatic logging, receiver setup and external ADS-B are stored preferences
-        only.
-      </p>
+      {tab === 'general' && (
+        <>
+          <p>Menus are in English. The regional format applies to dates and times.</p>
+          <BuildInfo />
+        </>
+      )}
+      {tab === 'telemetry' && <p>Saving applies the automatic recording preference.</p>}
+      {['gnss', 'rtk', 'adsb'].includes(tab) && <p>Save changes before connecting.</p>}
       <div>
         <button
           disabled={busy}
@@ -100,8 +126,8 @@ function Maps({ pack, change }: { pack: string; change: any }) {
   return (
     <Section title="XYZ tile library">
       <p>
-        Import licensed PNG, JPEG or WebP tiles in a JSON array. Each entry requires pack, z, x, y and base64. Up
-        to 512 tiles per batch. Imported coordinates replace matching tiles.
+        Import licensed PNG, JPEG or WebP tiles in a JSON array. Each entry requires pack, z, x, y and base64.
+        Up to 512 tiles per batch. Imported coordinates replace matching tiles.
       </p>
       <input
         type="file"
@@ -223,7 +249,7 @@ export function Stick({ id, settings = defaults.joystick! }: { id: string; setti
     ),
   }));
   return (
-    <Section title="Live Linux input">
+    <Section title="Joystick mapping">
       <p>
         {error || data?.state} · {data?.devices?.join(', ') || 'No joystick detected'}
       </p>
@@ -241,16 +267,25 @@ export function Stick({ id, settings = defaults.joystick! }: { id: string; setti
         <div key={name}>
           <strong>{name}</strong>
           <FieldEditor
-            values={{ axis: config[name].axis, reverse: config[name].reverse, deadband: config[name].deadband }}
+            values={{
+              axis: config[name].axis,
+              reverse: config[name].reverse,
+              deadband: config[name].deadband,
+            }}
             change={(x: any) =>
               set({
                 ...config,
-                [name]: { ...x, calibration: x.axis === config[name].axis ? config[name].calibration : undefined },
+                [name]: {
+                  ...x,
+                  calibration: x.axis === config[name].axis ? config[name].calibration : undefined,
+                },
               })
             }
           />
         </div>
       ))}
+      <GamepadInput id={id} mapping={config as Mapping} />
+      <h3>Linux joystick device</h3>
       <StickCalibration
         key={config.device}
         id={id}
@@ -259,9 +294,9 @@ export function Stick({ id, settings = defaults.joystick! }: { id: string; setti
         available={data?.state === 'stopped' && data?.devices?.includes(config.device)}
       />
       <p className="warning">
-        Verify mapping and loss-of-input failsafe first. Axis and button numbers start at zero. Release then press
-        the deadman with low throttle and centered axes. Releasing it stops transmission without disarming. Input
-        continues if you leave this view.
+        Verify mapping and loss-of-input failsafe first. Axis and button numbers start at zero. Release then
+        press the deadman with low throttle and centered axes. Releasing it stops transmission without
+        disarming. Input continues if you leave this view.
       </p>
       <div className="tool-row">
         <button
@@ -324,7 +359,11 @@ function Receiver() {
     { run, feedback } = useTask();
   return (
     <Section title="Check NMEA fix">
-      <input value={sentence} onChange={(e) => set(e.target.value)} placeholder="GGA sentence with checksum" />
+      <input
+        value={sentence}
+        onChange={(e) => set(e.target.value)}
+        placeholder="GGA sentence with checksum"
+      />
       <button onClick={() => run(() => station('gnss/parse', { sentence }))}>Parse fix</button>
       {feedback}
     </Section>
@@ -339,13 +378,15 @@ function Identity({ id }: { id: string }) {
       <Broadcast id={id} form={form} />
       <FieldEditor values={form} change={set} />
       <p>
-        Use a fresh browser location with ellipsoid altitude. Each send is one transmission. Over-air reception and
-        regulatory compliance are unverified.
+        Use a fresh browser location with ellipsoid altitude. Each send is one transmission. Over-air
+        reception and regulatory compliance are unverified.
       </p>
       <button
         onClick={() =>
           run(async () => {
-            if (!confirm('Send operator ID and current browser position to the Remote ID module on ' + id + '?'))
+            if (
+              !confirm('Send operator ID and current browser position to the Remote ID module on ' + id + '?')
+            )
               return;
             const fix = await new Promise<GeolocationPosition>((resolve, reject) =>
               navigator.geolocation.getCurrentPosition(resolve, reject, {
@@ -448,14 +489,18 @@ export default function Station({
             {tab === 'px4Logs' && (
               <Section title="Automatic PX4 log transfer">
                 <p>
-                  Enable auto download and save preferences. Select a local folder to copy missing logs now and
-                  after disarm. Folder access applies to this vehicle in this tab. Existing logs are retained.
+                  Enable auto download and save preferences. Select a local folder to copy missing logs now
+                  and after disarm. Folder access applies to this vehicle in this tab. Existing logs are
+                  retained.
                 </p>
                 <button
                   disabled={!id || family !== 'px4'}
                   onClick={async () => {
                     try {
-                      selectLogFolder({ id, handle: await window.showDirectoryPicker!({ mode: 'readwrite' }) });
+                      selectLogFolder({
+                        id,
+                        handle: await window.showDirectoryPicker!({ mode: 'readwrite' }),
+                      });
                     } catch (cause) {
                       const e = cause instanceof Error ? cause : new Error(String(cause));
 
@@ -472,6 +517,9 @@ export default function Station({
               </Section>
             )}
             {tab === 'links' && <button onClick={links}>Manage links</button>}
+            {['gnss', 'rtk', 'adsb', 'telemetry'].includes(tab) && (
+              <StationDevices tab={tab} settings={settings} id={id} />
+            )}
             {tab === 'gnss' && <Receiver />}
             {tab === 'video' && <Video {...{ settings, source, setSource }} />}
             {tab === 'maps' && <AreaMap />}

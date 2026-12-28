@@ -67,8 +67,10 @@ describe('authenticated vehicle tools', () => {
     expect((await call('profiles')).body.profiles.length).toBe(2);
     expect(g.connections.listLinks()).toHaveLength(1);
     base = vehicleBase;
+    expect((await call('missions/upload',{plan:imported.body.data.mission,auth})).status).toBe(400);
+    g.vehicles.trustVehicle(key,true);
     for (const plan of [imported.body.data.mission,imported.body.data.fence,imported.body.data.rally]) {
-      expect((await call('missions/upload',{plan,auth})).status).toBe(200);
+      expect((await call('missions/upload',{plan,auth})).body).toMatchObject({uploaded:true,verified:true});
       const downloaded = await call('missions/download',{type:plan.type});
       expect(downloaded.body.plan.items).toHaveLength(plan.items.length);
       expect(downloaded.body.plan.items[0].param4).toBe(plan.items[0].param4);
@@ -133,6 +135,7 @@ describe('authenticated vehicle tools', () => {
   });
 
   it('matches acknowledgements to the right plan type and rejects failed clears', async () => {
+    g.vehicles.trustVehicle(key, true);
     const send = sim.sendMessage.bind(sim);
     sim.sendMessage = (name,fields,comp) => {
       if(name==='MISSION_ACK') {
@@ -151,4 +154,19 @@ it('round trips a PX4 mission-frame landing marker but rejects mission-frame way
   expect(()=>exportPlan(bundle)).toThrow(/coordinate frame/);
   item.command=189;
   expect(importPlan(exportPlan(bundle))).toEqual(bundle);
+});
+
+it('reads standard rally v2 arrays, v3 framed points and older station files without losing the altitude datum', () => {
+  const read = (version: number, points: unknown[]) =>
+    importPlan(JSON.stringify({...JSON.parse(file), rallyPoints: {version, points}}));
+  const coordinate = [48.001, 2.002, 30];
+  expect(read(2, [coordinate])).toEqual(importPlan(file));
+  expect(read(3, []).rally.items).toEqual([]);
+  for (const frame of [0, 3, 5, 6, 10, 11]) {
+    const bundle = read(3, [{ coordinate, frame }]);
+    expect(JSON.parse(exportPlan(bundle)).rallyPoints).toEqual({version: 3, points: [{coordinate, frame}]});
+    expect(importPlan(exportPlan(bundle))).toEqual(bundle);
+  }
+  expect(() => read(3, [{coordinate}])).toThrow();
+  expect(() => read(3, [{coordinate, frame: 2}])).toThrow();
 });

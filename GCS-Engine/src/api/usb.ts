@@ -34,6 +34,10 @@ type Entry = {
 };
 export class UsbDiscovery {
   private candidates = new Map<string, Candidate>();
+  private restart?:{serial:string;until:number};
+  expectRestart(serial:string){
+    this.restart={serial,until:Date.now()+90000};
+  }
   private selected = new Set<string>();
 
   async scanController(id: string) {
@@ -155,6 +159,22 @@ export class UsbDiscovery {
     await this.scan();
     return this.status();
   }
+  // Called with discovery suspended so the scanner cannot reopen this port.
+  async releasePeripheral(path:string) {
+    const record=this.records.get(path);
+    if(!record)return;
+    if(!this.pauses || !record.radio || record.detected)throw Error('Peripheral is carrying vehicle traffic');
+    await this.release(record);
+    this.records.delete(path);
+  }
+  async releaseForFirmware(path:string){
+    const record=this.records.get(path);
+    if(!record)return;
+    if(record.radio)throw Error('Use a direct controller connection');
+    await this.release(record);
+    this.records.delete(path);
+    this.conflicts.delete(path);
+  }
   async suspend() {
     this.pauses++;
     await this.pending;
@@ -188,6 +208,7 @@ export class UsbDiscovery {
       now = Date.now();
     const seen = new Set<string>();
     const attached = await c.listSerialDevices();
+    if(this.restart&&now>this.restart.until)this.restart=undefined;
     const candidates = new Map<string, Candidate>();
     const presentSelections = new Set<string>();
     const devices = attached
@@ -200,7 +221,10 @@ export class UsbDiscovery {
         ) {
           const key = fingerprint(device);
           // Permission is scoped to this attachment. Never probe arbitrary serial devices automatically.
-          if (this.selected.has(key)) {
+          const returning=this.restart&&device.serialNumber===this.restart.serial&&
+            classifyUsb(device).recoveryEligible&&attached.filter(d=>d.serialNumber===this.restart?.serial&&classifyUsb(d).recoveryEligible).length===1;
+          if (this.selected.has(key)||returning) {
+            if(returning)this.restart=undefined;
             presentSelections.add(key);
             role = 'controller';
           } else {

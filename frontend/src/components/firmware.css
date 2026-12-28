@@ -1,0 +1,65 @@
+.fw-wizard {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 780px;
+  margin-inline: auto;
+}
+.fw-wizard ol {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.fw-wizard li {
+  font-size: 12px;
+  color: var(--text-secondary);
+  border-bottom: 3px solid var(--border-strong);
+  padding: 8px 0;
+}
+.fw-wizard li[aria-current='step'] {
+  color: var(--text-primary);
+  border-color: var(--accent-blue);
+  font-weight: 600;
+}
+.fw-wizard .fw-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 14px;
+  min-width: 0;
+  border: none;
+  padding: 0;
+  margin: 0;
+}
+.fw-wizard .fw-check,
+.fw-wizard .firmware-heading label {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.fw-wizard input[type='checkbox'] {
+  align-self: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.fw-wizard progress {
+  width: 100%;
+  accent-color: var(--accent-blue);
+}
+.fw-wizard .fw-board {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.fw-wizard code,
+.fw-wizard .fw-board {
+  overflow-wrap: anywhere;
+}
+.fw-wizard .tool-row .primary {
+  margin-left: auto;
+}

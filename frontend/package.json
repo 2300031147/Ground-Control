@@ -1,6 +1,6 @@
 {
   "name": "aerovhyn-gcs-frontend",
-  "version": "0.1.0",
+  "version": "0.1.10",
   "private": true,
   "type": "module",
   "scripts": {
@@ -14,12 +14,15 @@
     "typecheck:app": "tsc --noEmit"
   },
   "dependencies": {
+    "fflate": "0.8.4",
     "lucide-react": "^0.511.0",
+    "piexifjs": "1.0.6",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
+    "@types/piexifjs": "1.0.0",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^4.5.2",

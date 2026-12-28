@@ -10,6 +10,7 @@ export interface MissionItem extends Position, Record<string, any> {
   altM?: number;
 }
 export interface Plan {
+  plannedHomePosition?: [number, number, number];
   type: MissionType;
   items: MissionItem[];
   landingEnvelope?: Record<string, number>;

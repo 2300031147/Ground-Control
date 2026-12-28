@@ -47,7 +47,7 @@ export function FlightModes({
         </button>
       </div>
 
-      <div className="setup-form">
+      <div className="setup-form mode-switches">
         <label className="setup-line">
           <span>Switch channel</span>
           <select
@@ -72,7 +72,11 @@ export function FlightModes({
               : modePwm + ' µs · Position ' + activeModeSlot}
         </p>
         {flightModes.map((slot) => (
-          <div key={slot.slot} className="setup-line" aria-current={slot.slot === activeModeSlot}>
+          <div
+            key={slot.slot}
+            className="setup-line"
+            aria-current={modeChannel !== 0 && slot.slot === activeModeSlot}
+          >
             <span>
               Position {slot.slot} <small>{slot.range}</small>
             </span>

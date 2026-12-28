@@ -217,7 +217,7 @@ export interface MissionDataServiceApi {
   exportJson(plan: MissionPlan): string;
   importJson(jsonText: string): MissionPlan;
   exportWpl(plan: MissionPlan): string;
-  importWpl(wplText: string, type?: MissionPlanType): MissionPlan;
+  importWpl(wplText: string, type?: MissionPlanType, firstRow?: 'home' | 'action'): MissionPlan;
 }
 
 export interface GcsBackendApi {
@@ -250,7 +250,7 @@ export interface GcsBackendApi {
 
 export function createGcsEngine(
   inputConfig: GcsConfigInput = {},
-  deps?: { serialPortFactory?: SerialPortFactory },
+  deps?: { serialPortFactory?: SerialPortFactory; approveMotor?: ConstructorParameters<typeof FlightControlService>[6] },
 ): GcsBackendApi {
   const config = parseGcsConfig(inputConfig);
   const eventBus = new TypedEventBus(config.eventQueueCapacity);
@@ -273,7 +273,7 @@ export function createGcsEngine(
   );
   const msCommands = registry.register(new CommandMicroservice(router, eventBus));
   const msParams = registry.register(new ParameterMicroservice(router, eventBus));
-  const msMissions = registry.register(new MissionMicroservice(router));
+  const msMissions = registry.register(new MissionMicroservice(router, eventBus));
   const msTimesync = registry.register(new TimesyncMicroservice(router, transport));
   const msFiles = registry.register(new FileTransferMicroservice(router));
   const msLogs = registry.register(new LogTransferMicroservice(router));
@@ -306,7 +306,7 @@ export function createGcsEngine(
   const playback = registry.register(new PlaybackService(repos));
   const missions = registry.register(new MissionDataService(vehicles, msMissions, security));
   const flightControl = registry.register(
-    new FlightControlService(vehicles, router, msCommands, security, repos, eventBus),
+    new FlightControlService(vehicles, router, msCommands, security, repos, eventBus, deps?.approveMotor),
   );
   const camera = registry.register(new CameraGimbalService(vehicles, router, msCommands, security));
   const videoStreams = registry.register(new VideoStreamService(config.recordingsDir));

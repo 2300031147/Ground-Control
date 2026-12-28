@@ -3,7 +3,9 @@ import catalog from './firmwareBoards.json' with { type: 'json' };
 export const boards = catalog.boards;
 
 export function vehicleFamily(type: number) {
-  if ([2, 3, 4, 13, 14, 15, 29, 35].includes(type)) return 'Copter';
+  if (type === 4) return 'Helicopter';
+  if (type === 7) return 'Blimp';
+  if ([2, 3, 13, 14, 15, 29, 35].includes(type)) return 'Copter';
   if ([1, 19, 20, 21, 22, 23, 24, 25].includes(type)) return 'Plane';
   if ([10, 11].includes(type)) return 'Rover';
   return { 5: 'AntennaTracker', 12: 'Sub' }[type] || '';

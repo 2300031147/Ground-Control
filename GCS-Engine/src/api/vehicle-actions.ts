@@ -1,3 +1,4 @@
+import { identificationPlan } from './motor-identification.js';
 import { z } from 'zod';
 import { GcsError, type AuthorizationContext, type CalibrationType, type VehicleKey } from '../models/index.js';
 import type { CommandRequest, MissionPlan } from '../services/index.js';
@@ -78,7 +79,7 @@ export async function dispatchVehicleAction({ gcs, vKey, method, subPath, url, r
   if (method === 'POST' && subPath === 'missions/upload') {
     const body = z.object({ plan: z.unknown(), auth: AuthSchema }).parse(await readBody());
     await gcs.missions.uploadMission(vKey, body.plan as MissionPlan, body.auth);
-    return response(200, { uploaded: true });
+    return response(200, { uploaded: true, verified: true });
   }
   if (method === 'POST' && subPath === 'missions/download') {
     const body = await readBody();
@@ -127,12 +128,17 @@ export async function dispatchVehicleAction({ gcs, vKey, method, subPath, url, r
     );
   }
 
-  // Flight Control (still gated by allowFlightControlCommands)
+  if (method === 'POST' && subPath === 'setup/motor-stop') {
+    const {auth, id} = z.strictObject({auth:AuthSchema, id:z.uuid().optional()}).parse(await readBody());
+    const result = await gcs.flightControl.stopMotorTest(vKey,auth,id);
+    return response(result.accepted ? 200 : 409,result);
+  }
   if (method === 'POST' && subPath === 'setup/motor-test') {
     const body = z
       .strictObject({
         auth: AuthSchema,
         motor: z.number(),
+        revision: z.string().length(64).optional(),
         percent: z.number(),
         durationMs: z.number(),
         propellersRemoved: z.literal(true),
@@ -141,7 +147,12 @@ export async function dispatchVehicleAction({ gcs, vKey, method, subPath, url, r
     if (gcs.calibration.listSessions(vKey).some((s) => s.endedAtMs === null)) {
       throw new GcsError('CONFLICT', 'Calibration in progress');
     }
-    const { auth, ...request } = body;
+    const { auth, revision, ...request } = body;
+    if (revision) {
+      const plan = identificationPlan(gcs,vKey);
+      if (plan.revision !== revision || !plan.rows.some(r=>r.test===request.motor))
+        throw new GcsError('CONFLICT','Review motor assignments again');
+    }
     const result = await gcs.flightControl.testMotor(vKey, request, auth);
     return response(result.accepted ? 200 : 409, result);
   }

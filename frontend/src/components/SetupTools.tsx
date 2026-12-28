@@ -42,7 +42,7 @@ export const extraSections = (
     [
       'safety',
       'Flight Safety',
-      'Arming, fence & avoidance',
+      'Link loss, battery, fence and return',
       Shield,
       /^(ARM|DISARM|FENCE|AVOID|OA_|PRX|CHUTE|COM_ARM|GF_|CBRK)/,
     ],

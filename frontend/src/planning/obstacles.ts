@@ -7,6 +7,7 @@ interface Obstacle {
   linear?: boolean;
 }
 export interface ObstacleLayer {
+  skipped?: number;
   buildings: (Obstacle & { height: number; estimated?: boolean })[];
   unknown?: Obstacle[];
   obstacles?: Obstacle[];
@@ -81,6 +82,7 @@ export function checkBuildings(
   vertical = false,
   lateral = 0,
 ) {
+  if (layer.skipped) throw Error('Incomplete obstacle coverage. Repair or replace the skipped features.');
   if (!Number.isFinite(lateral) || lateral < 0 || lateral > 1000)
     throw Error('Use a horizontal buffer from 0 to 1000 m.');
   const scale = 111195 * Math.cos((Math.max(0, ...samples.map((p) => Math.abs(p.latDeg))) * Math.PI) / 180);

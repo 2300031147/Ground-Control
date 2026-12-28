@@ -41,12 +41,7 @@ export class VehicleRegistry implements ManagedService {
         const now = Date.now();
         for (const session of this.sessions.values()) {
           if (session.identity.linkId === linkId && session.connectionStatus !== 'disconnected') {
-            session.connectionStatus = 'disconnected';
-            this.eventBus.emit('VehicleDisconnected', {
-              vehicleKey: session.identity.vehicleKey,
-              reason: reason ?? 'Link disconnected',
-              timestampMs: now,
-            });
+            this.disconnect(session, reason ?? 'Link disconnected', now);
           }
         }
       });
@@ -62,6 +57,16 @@ export class VehicleRegistry implements ManagedService {
     this.unsubLink?.();
     this.unsubLink = null;
     this.scheduler.cancel('vehicle-heartbeat-monitor');
+  }
+
+  private disconnect(session: VehicleSession, reason: string, now: number) {
+    const { vehicleKey } = session.identity;
+    session.connectionStatus = 'disconnected';
+    session.identity.trusted = false;
+    this.security.setVehicleTrust(vehicleKey, false);
+    session.lifetime.abort();
+    session.parameterCache.clear();
+    this.eventBus.emit('VehicleDisconnected', { vehicleKey, reason, timestampMs: now });
   }
 
   private handlePacket(linkId: string, packet: ParsedMavlinkPacket): void {
@@ -85,7 +90,13 @@ export class VehicleRegistry implements ManagedService {
       let session = this.sessions.get(key);
       const adapter = selectFirmwareAdapter(autopilot);
 
-      if (!session) {
+      if (session && session.connectionStatus !== 'disconnected' &&
+          (session.identity.autopilotCode !== autopilot || session.identity.mavType !== mavType)) {
+        this.disconnect(session, 'Controller type changed', now);
+      }
+      if (!session || session.connectionStatus === 'disconnected') {
+        // A reconnect in the same millisecond must invalidate an outstanding UI confirmation.
+        const firstSeen = Math.max(now, (session?.firstSeenAtMs ?? 0) + 1);
         session = new VehicleSession(
           {
             vehicleKey: key,
@@ -98,7 +109,7 @@ export class VehicleRegistry implements ManagedService {
             adapter,
             trusted: this.security.isVehicleTrusted(key),
             staleThresholdMs: this.options.staleThresholdMs,
-            nowMs: now,
+            nowMs: firstSeen,
           },
           adapter,
         );
@@ -119,37 +130,35 @@ export class VehicleRegistry implements ManagedService {
           timestampMs: now,
         });
       } else {
-        const wasDisconnected = session.connectionStatus === 'disconnected';
         session.connectionStatus = 'connected';
-        if (wasDisconnected || session.identity.autopilotCode !== autopilot) delete session.identity.hardware;
-        session.identity.autopilotCode = autopilot;
-        session.identity.firmwareFamily = adapter.family;
-        session.identity.mavType = mavType;
         session.identity.mavlinkVersion = mavVersion;
-        session.adapter = adapter;
         session.lastHeartbeatAtMs = now;
         session.lastPacketAtMs = now;
         this.updateHeartbeatState(session, baseMode, customMode, sysStatus, now);
-        if (wasDisconnected) {
-          this.eventBus.emit('VehicleDiscovered', {
-            vehicleKey: key,
-            linkId,
-            systemId: packet.sysId,
-            componentId: packet.compId,
-            autopilot: adapter.displayName,
-            vehicleType: String(mavType),
-            timestampMs: now,
-          });
-        }
       }
       return;
     }
 
     const session = this.sessions.get(key);
-    if (!session) return;
+    if (!session || session.connectionStatus === 'disconnected') return;
     session.lastPacketAtMs = now;
 
+    if (packet.msgName === 'MISSION_CURRENT' && session.pendingMissionCount !== null &&
+        Number(packet.fields.total) === session.pendingMissionCount) {
+      session.pendingMissionCount = null;
+    }
     if (packet.msgName === 'AUTOPILOT_VERSION') {
+      for (const [offset, size] of [[8, 8], [60, 18]] as const) {
+        const id = Buffer.alloc(size);
+        id.set(packet.payload.subarray(offset, offset + size));
+        if (!id.some(Boolean)) continue;
+        const previous = session.hardwareIds.get(offset);
+        if (previous && previous !== id.toString('hex')) {
+          this.disconnect(session, 'Controller UID changed', now);
+          return;
+        }
+        session.hardwareIds.set(offset, id.toString('hex'));
+      }
       const caps = Number(packet.fields.capabilities ?? 0);
       const sw = Number(packet.fields.flight_sw_version ?? 0);
       const boardVersion = Number(packet.fields.board_version ?? 0) >>> 0;
@@ -192,12 +201,7 @@ export class VehicleRegistry implements ManagedService {
       if (session.connectionStatus === 'disconnected') continue;
       const age = now - session.lastHeartbeatAtMs;
       if (age >= this.options.disconnectThresholdMs) {
-        session.connectionStatus = 'disconnected';
-        this.eventBus.emit('VehicleDisconnected', {
-          vehicleKey: session.identity.vehicleKey,
-          reason: `Heartbeat timeout (${age}ms)`,
-          timestampMs: now,
-        });
+        this.disconnect(session, 'Heartbeat timeout (' + age + 'ms)', now);
       } else if (age >= this.options.staleThresholdMs && session.connectionStatus === 'connected') {
         session.connectionStatus = 'stale';
         this.eventBus.emit('TelemetryStale', {
@@ -255,6 +259,8 @@ export class VehicleRegistry implements ManagedService {
 
   setVehicleTrust(vehicleKey: VehicleKey, trusted: boolean): void {
     const s = this.getSession(vehicleKey);
+    if (trusted && s.connectionStatus === 'disconnected')
+      throw new GcsError('PRECONDITION_FAILED', 'Reconnect before trusting a controller');
     s.identity.trusted = trusted;
     this.security.setVehicleTrust(vehicleKey, trusted);
   }

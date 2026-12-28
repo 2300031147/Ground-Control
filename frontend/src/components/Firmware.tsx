@@ -1,273 +1,556 @@
-import type { Fields, Vehicle } from '../contracts.ts';
-import React, { useState, useEffect } from 'react';
-import { boards, detectTarget } from '../planning/firmwareTargets.ts';
-import { ControllerBackup, BoardSelector, BootloaderCheck, EraseReview } from './FirmwareSteps.tsx';
-import { FirmwareLibrary } from './FirmwareLibrary.tsx';
-import { Section, station, useTask, useRead, base64 } from './Tools.tsx';
-import { directUsb, readyForInspection, currentReview } from '../planning/firmwareReview.ts';
+import {PeripheralFirmware} from './PeripheralFirmware.tsx';
+import React, { useState, useRef, useEffect } from 'react';
+import type { Vehicle } from '../contracts.ts';
+import { detectTarget, vehicleFamily } from '../planning/firmwareTargets.ts';
+import { directUsb } from '../planning/firmwareReview.ts';
+import {
+  rebootStatus,
+  type Device,
+  type Package,
+  type Review,
+  type Probe,
+  type Installed,
+  type Stack,
+} from '../planning/firmwareUpdate.ts';
+import { ControllerBackup } from './FirmwareSteps.tsx';
+import { Section, auth, useRead, useTask, station } from './Tools.tsx';
+import ManualFirmware from './ManualFirmware.tsx';
+import { ReleasePicker, post } from './ReleasePicker.tsx';
+import './firmware.css';
 
-export default function Firmware({ controller }: { controller: Vehicle | null | undefined }) {
-  // Retain the package through the deliberate disconnect into bootloader mode.
-  // A different vehicle session remounts the complete workflow, including async feedback.
-  const [last, setLast] = useState<Fields | null>(null);
-  const session = controller ?? last;
-  const id = session?.identity;
-  const hw = id?.hardware;
-  const key = [
-    id?.vehicleKey,
-    session?.firstSeenAtMs,
-    id?.mavType,
-    id?.firmwareFamily,
-    hw?.apjBoardId,
-    hw?.vendorId,
-    hw?.productId,
-  ].join('/');
-  useEffect(() => {
-    if (controller) setLast(controller);
-  }, [controller]);
-  return <FirmwareSession key={key} controller={controller} identity={id} />;
+interface Session {
+  id: string;
+  device: Device;
+  reported?: number;
+  stack: Stack;
+  family: string;
+  currentVersion?: string;
 }
-
-function FirmwareSession({ controller, identity }: { controller: Vehicle | null | undefined; identity: Fields }) {
-  const live = controller?.identity;
-  const [chosen, chooseBoard] = useState('');
-  const discovery = useRead('usb', 2500);
-  const [mode, choose] = useState('Install / Update');
-  const [board, setBoard] = useState('');
-  const [file, pick] = useState<File | null>(null);
-  const [hash, setHash] = useState('');
-  const [port, setPort] = useState('');
-  const [securedDevice, setSecuredDevice] = useState<Fields | null>(null);
-  const [review, setReview] = useState<Fields | null>(null);
-  const [now, tick] = useState(Date.now);
-  const [report, show] = useState<Fields | null>(null);
-  const [source, setSource] = useState('Stable releases');
-  const { run, busy, feedback } = useTask();
+type Stage = { image: Package; review: Review };
+const steps = ['Connect', 'Choose', 'Review', 'Install'];
+const message = (e: unknown) => (e instanceof Error ? e.message : 'Operation failed');
+const cancel = (session: string) => post('recovery/cancel', { session });
+export default function Firmware({ controller }: { controller: Vehicle | null | undefined }) {
+  const [manual, setManual] = useState(false);
+  if (manual)
+    return (
+      <>
+        <div className="tools">
+          <button onClick={() => setManual(false)}>Back to guided update</button>
+        </div>
+        <ManualFirmware controller={controller} />
+      </>
+    );
+  return <GuidedUpdate controller={controller} manual={() => setManual(true)} />;
+}
+function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | undefined; manual: () => void }) {
+  const discovery = useRead('usb', 1100);
+  const devices = useRead('recovery/devices', 850);
+  const links = useRead('vehicles', 1200);
+  const status = useRead('recovery/status', 600);
   const backups = useTask();
-  const devices = useRead('recovery/devices', 2000);
-  const status = useRead('recovery/status', 1000);
-  const links = useRead('vehicles', 2000);
-  const linked =
-    !!controller || !links.data || links.data.vehicles.some((v: any) => v.connectionStatus === 'connected');
-  const ports = (devices.data?.devices ?? []).filter(directUsb);
-  const device = ports.find((d: any) => d.path === port);
-  const deviceKey =
-    device && JSON.stringify([device.path, device.serialNumber, device.vendorId, device.productId]);
-  const secured = Boolean(deviceKey && deviceKey === securedDevice);
-  const secure = (confirmed: any) => setSecuredDevice(confirmed ? deviceKey : null);
-  const autoPort = discovery.data?.ports.find((p: any) => !p.radio && p.linkId === live?.linkId);
-  const attached = live ? ports.find((p: any) => p.path === autoPort?.path) : device;
-  const detection = detectTarget(identity, attached);
-  const candidates = detection.candidates.length || detection.boardId ? detection.candidates : boards;
-  const target = candidates.find((b) => b.name === chosen) ?? detection.target;
-  const boardId = detection.boardId || target?.id || Number(board);
-  const targetConflict =
-    detection.conflict ||
-    !!(!target && detection.candidates.length > 1) ||
-    !!(report?.boardId && boardId && report.boardId !== boardId);
-  const sha256 = hash.trim().toLowerCase();
-  const eligible =
-    !targetConflict && readyForInspection({ device, boardId, file, sha256, secured, connected: linked });
-  const valid = eligible && currentReview(review, device, now);
-  const locked = busy || backups.busy || status.data?.busy;
-  function invalidate() {
-    setReview(null);
-  }
-  function selectFile(next: any) {
-    invalidate();
-    pick(next);
-    setHash('');
-    show(null);
-  }
+  const [advanced, expand] = useState(false);
+  const [recovery, recover] = useState(false);
+  const [selected, select] = useState('');
+  const [confirmed, confirm] = useState('');
+  const [session, setSession] = useState<Session>();
+  const [probe, identify] = useState<Probe>();
+  const [stage, setStage] = useState<Stage>();
+  const [installed, finish] = useState<Installed>();
+  const [matched, match] = useState(false);
+  const [approved, approve] = useState(false);
+  const [changeAccepted, acceptChange] = useState(false);
+  const familyChange = session && stage && session.family && stage.image.stack === 'ardupilot' &&
+    stage.image.family !== 'Custom' && session.family !== stage.image.family;
+  const confirmChange = familyChange && !changeAccepted;
+  const [work, working] = useState('');
+  const [error, warn] = useState('');
+  const [now, tick] = useState(Date.now);
+  const [retry, attempt] = useState(0);
+  const alive = useRef(false);
+  const active = useRef('');
+  const executing = useRef(false);
+  const ports: Device[] = (devices.data?.devices ?? []).filter(directUsb);
+  const keyOf = (d: Device) => JSON.stringify([d.path, d.vendorId, d.productId, d.serialNumber]);
+  const device =
+    ports.find((d) => keyOf(d) === selected) ?? (!selected && ports.length === 1 ? ports[0] : undefined);
+  const linkedPath = discovery.data?.ports.find(
+    (p: { linkId: string }) => p.linkId === controller?.identity.linkId,
+  )?.path;
+  const live = controller && linkedPath === device?.path ? controller : null;
+  const hint = detectTarget(device ? live?.identity : controller?.identity, device);
+  const busy = !!work || backups.busy || status.data?.busy;
+  const step = installed || matched || executing.current ? 3 : stage ? 2 : probe ? 1 : 0;
+  const current = session
+    ? ports.find((d) => d.serialNumber === session.device.serialNumber && d.path === probe?.port)
+    : undefined;
+  const connected = !!probe && !!current && keyOf(current) === confirmed;
+  const expired = stage && now >= stage.review.expires;
+  const timedOut = session && !matched && !installed && status.data?.state === 'session expired' && !busy;
+  const reboot =
+    installed && rebootStatus(installed, ports, discovery.data?.ports ?? [], links.data?.vehicles ?? []);
   useEffect(() => {
-    if (!review) return;
-    if (!valid) {
-      invalidate();
-      return;
-    }
-    const timer = setInterval(() => tick(Date.now()), 500);
-    return () => clearInterval(timer);
-  }, [review, valid]);
-  useEffect(() => {
-    if (linked || !deviceKey || !secured) {
-      secure(false);
-      invalidate();
-    }
-  }, [linked, deviceKey, secured]);
-  function packageFromLibrary(image: any, name: string) {
-    const bytes = Uint8Array.from(atob(image.base64), (c) => c.charCodeAt(0));
-    selectFile(new File([bytes], name));
-    setBoard(String(image.boardId));
-    show({ boardId: image.boardId, sha256: image.sha256, description: name });
-    setSource('Downloaded');
+    alive.current = true;
+    const timer = setInterval(() => tick(Date.now()), 1000);
+    return () => {
+      alive.current = false;
+      clearInterval(timer);
+      if (active.current && !executing.current) void cancel(active.current).catch(() => {});
+    };
+  }, []);
+  function reset() {
+    active.current = '';
+    setSession(undefined);
+    identify(undefined);
+    setStage(undefined);
+    approve(false);
+    finish(undefined);
+    match(false);
+    confirm('');
+    warn('');
+    working('');
+    select('');
+    attempt(0);
   }
-  function inspect(compare: any) {
-    invalidate();
-    run(async () => {
-      if (!file) throw Error('Select a firmware file.');
-      const result = await station('recovery/inspect', {
-        port,
-        boardId,
-        sha256,
-        base64: await base64(file),
-        confirmBench: secured,
-        verifyInstalled: compare,
-      });
-      if (compare)
-        return result.crcVerified
-          ? 'Installed image matches the package CRC. No erase performed.'
-          : 'Installed image differs. No erase performed.';
-      tick(Date.now());
-      setReview({
-        ...result,
-        port,
+  async function stop() {
+    working('Closing USB session…');
+    try {
+      if (active.current) await cancel(active.current);
+      reset();
+    } catch (e) {
+      warn(message(e));
+      working('');
+    }
+  }
+  async function begin() {
+    if (!device || confirmed !== keyOf(device)) return;
+    warn('');
+    working('Releasing USB for identification…');
+    try {
+      const result = await post<{ session: string }>('recovery/begin', {
+        port: device.path,
         serial: device.serialNumber,
-        productId: device.productId,
-        vendorId: device.vendorId,
+        confirmBench: true,
       });
-      return 'Board inspection complete. No erase performed.';
-    });
+      if (!alive.current) {
+        await cancel(result.session);
+        return;
+      }
+      active.current = result.session;
+      setSession({
+        id: result.session,
+        device,
+        stack: live?.identity.firmwareFamily === 'px4' ? 'px4' : 'ardupilot',
+        family: vehicleFamily(live?.identity.mavType),
+        reported: live?.identity.hardware?.apjBoardId,
+        currentVersion: live?.identity.firmwareVersion?.formatted,
+      });
+    } catch (e) {
+      warn(message(e));
+    } finally {
+      working('');
+    }
+  }
+  // Follow a changed COM path only when its USB serial still identifies the selected board.
+  useEffect(() => {
+    if (!session || probe || matched || installed) return;
+    let done = false,
+      timer: ReturnType<typeof setTimeout>;
+    const end = Date.now() + 30000;
+    async function poll(s: Session) {
+      try {
+        const result = (await station('recovery/devices')) as { devices: Device[] };
+        if (done) return;
+        const candidates = result.devices.filter((d) => directUsb(d) && d.serialNumber === s.device.serialNumber);
+        if (candidates.length !== 1)
+          throw Error(
+            'Waiting for the selected serial number. If it changed in bootloader mode, cancel and select that port directly.',
+          );
+        const d = candidates[0]!;
+        const info = await post<Probe>('recovery/probe', {
+          session: s.id,
+          port: d.path,
+          serial: d.serialNumber,
+          confirmBench: true,
+        });
+        if (done) return;
+        if (s.reported && info.boardId !== s.reported) {
+          warn('Bootloader and connected controller report different board IDs. Cancel and verify the device.');
+          return;
+        }
+        confirm(keyOf(d));
+        identify(info);
+        warn('');
+        return;
+      } catch (e) {
+        if (done) return;
+        if (Date.now() >= end) {
+          warn(message(e) + ' Check USB bootloader mode and retry.');
+          return;
+        }
+        timer = setTimeout(() => void poll(s), 600);
+      }
+    }
+    void poll(session);
+    return () => {
+      done = true;
+      clearTimeout(timer);
+    };
+  }, [session, probe, retry, matched, installed]);
+  async function prepare(load: () => Promise<Package>) {
+    if (!probe || !session || !connected) return;
+    warn('');
+    approve(false);
+    acceptChange(false);
+    working('Downloading and checking the package…');
+    try {
+      const image = await load();
+      if (!alive.current || active.current !== session.id) return;
+      if (image.boardId !== probe.boardId || image.imageSize > probe.flashSize)
+        throw Error('Board or image size mismatch.');
+      working('Comparing firmware with installed flash…');
+      const review = await post<Review>('recovery/inspect', {
+        session: session.id,
+        port: probe.port,
+        boardId: probe.boardId,
+        base64: image.base64,
+        sha256: image.sha256,
+        confirmBench: true,
+        skipMatching: true,
+      });
+      if (!alive.current) {
+        await cancel(session.id);
+        return;
+      }
+      if (review.sha256 !== image.sha256) throw Error('Package changed during review.');
+      if (review.alreadyInstalled) {
+        active.current = '';
+        match(true);
+        return;
+      }
+      if (!review.ticket) throw Error('No installation authorization was issued.');
+      tick(Date.now());
+      setStage({ image, review });
+    } catch (e) {
+      warn(message(e));
+    } finally {
+      working('');
+    }
+  }
+  async function install() {
+    if (
+      !stage ||
+      !session ||
+      !probe ||
+      !approved ||
+      confirmChange ||
+      executing.current ||
+      !connected ||
+      stage.review.expires <= Date.now()
+    )
+      return;
+    executing.current = true;
+    warn('');
+    working('Installing firmware. Keep USB connected.');
+    const started = Date.now();
+    try {
+      const result = await post<{ crcVerified: boolean; boardId: number }>('recovery/execute', {
+        ticket: stage.review.ticket,
+        confirmErase: true,
+        confirmBackup: true,
+        auth,
+      });
+      if (!result.crcVerified || result.boardId !== probe.boardId)
+        throw Error('Flash verification was not confirmed.');
+      active.current = '';
+      const { base64, ...image } = stage.image;
+      finish({ serial: probe.serial, started, image });
+      setStage(undefined);
+    } catch (e) {
+      setStage(undefined);
+      approve(false);
+      warn(
+        'Installation result unconfirmed. ' +
+          message(e) +
+          ' Check the controller before starting another session. Use USB recovery if it does not start.',
+      );
+      setSession(undefined);
+      identify(undefined);
+      confirm('');
+      if (!status.data?.busy) void cancel(session.id).catch(() => {});
+      active.current = '';
+    } finally {
+      executing.current = false;
+      working('');
+    }
   }
   return (
-    <div className="tools firmware-flow">
-      <h2>Firmware</h2>
-      <div className="setup-choices">
-        {['Install / Update', 'USB recovery'].map((item) => (
-          <button
-            key={item}
-            disabled={locked}
-            aria-pressed={mode === item}
-            onClick={() => {
-              invalidate();
-              secure(false);
-              choose(item);
-            }}
-          >
-            {item}
-          </button>
-        ))}
-      </div>
-      <ControllerBackup
-        controller={controller}
-        identity={identity}
-        backups={backups}
-        locked={locked}
-        discovery={discovery}
-      />
-      <>
-        {mode === 'USB recovery' && (
-          <Section title="Recover a board that will not start">
-            <p>
-              Use a direct data cable and enter the board’s USB bootloader mode. If the serial bootloader is
-              missing, use the board manufacturer’s bootloader repair procedure before returning here.
-            </p>
-          </Section>
+    <div className="tools firmware-flow fw-wizard">
+      <header className="firmware-heading">
+        <h2>Firmware</h2>
+        {!session && (
+          <label>
+            <input
+              type="checkbox"
+              disabled={busy}
+              checked={advanced}
+              onChange={(e) => {
+                expand(e.target.checked);
+                recover(false);
+              }}
+            />{' '}
+            Advanced
+          </label>
         )}
-        <fieldset disabled={locked || !!review}>
-          <Section title="1 · Choose firmware">
-            <BoardSelector
-              {...{ detection, target, board, candidates, targetConflict }}
-              onBoard={(value) => {
-                setBoard(value);
-                selectFile(null);
-              }}
-              onModel={(name: string) => {
-                chooseBoard(name);
-                setBoard('');
-                selectFile(null);
-                setSource('Stable releases');
-              }}
-            />
+      </header>
+      <ol>
+        {steps.map((s, i) => (
+          <li key={s} aria-current={i === step ? 'step' : undefined}>
+            {i + 1} · {s}
+          </li>
+        ))}
+      </ol>
+      {!session && (
+        <>
+          {advanced && (
             <div className="tool-row">
-              {['Local file', 'Stable releases'].map((s) => (
-                <button
-                  key={s}
-                  aria-pressed={source === s}
-                  onClick={() => {
-                    selectFile(null);
-                    setSource(s);
+              <button disabled={busy} aria-pressed={recovery} onClick={() => recover(!recovery)}>
+                USB recovery
+              </button>
+              <button disabled={busy} onClick={manual}>
+                Manual package tools
+              </button>
+            </div>
+          )}
+          {advanced && !recovery && <PeripheralFirmware />}
+          {recovery && (
+            <Section title="Recover a board that will not start">
+              <p>
+                Connect the board in serial bootloader mode. A missing or incompatible bootloader requires the
+                manufacturer’s recovery process.
+              </p>
+            </Section>
+          )}
+          <ControllerBackup
+            controller={controller}
+            identity={controller?.identity}
+            backups={backups}
+            locked={busy}
+            discovery={discovery}
+          />
+          <Section title={hint.target?.name || 'Flight controller'}>
+            {ports.length > 0 && (
+              <label>
+                Direct USB device
+                <select
+                  disabled={busy}
+                  value={device ? keyOf(device) : ''}
+                  onChange={(e) => {
+                    select(e.target.value);
+                    confirm('');
+                    warn('');
                   }}
                 >
-                  {s}
-                </button>
-              ))}
-            </div>
-            {source === 'Stable releases' ? (
-              <FirmwareLibrary
-                key={[identity?.vehicleKey, target?.name, boardId, identity?.firmwareFamily].join('/')}
-                target={target}
-                stack={identity?.firmwareFamily}
-                family={detection.family}
-                boardId={targetConflict ? 0 : boardId}
-                onPackage={packageFromLibrary}
-              />
-            ) : source === 'Local file' ? (
-              <input
-                aria-label="Firmware package"
-                type="file"
-                accept=".px4,.apj"
-                onChange={(e) => selectFile(e.target.files?.[0])}
-              />
-            ) : null}
-            {file && (
+                  <option value="">Select a controller</option>
+                  {ports.map((d) => (
+                    <option key={keyOf(d)} value={keyOf(d)}>
+                      {d.path} · {d.friendlyName ?? d.manufacturer} · {d.serialNumber}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {device ? (
               <>
-                <strong>{file.name}</strong>
-                <button
-                  onClick={() =>
-                    run(async () => {
-                      if (file.size > 8388608) throw Error('Maximum package size is 8 MB.');
-                      show(null);
-                      const result = await station('firmware/inspect', {
-                        base64: await base64(file),
-                        boardId: boardId || undefined,
-                        sha256: sha256 || undefined,
-                      });
-                      show(result);
-                      return 'Package inspected offline. Hardware has not been checked.';
-                    })
-                  }
-                >
-                  Inspect package offline
-                </button>
-                {report && (
-                  <p>
-                    Package board ID {report.boardId} · {report.description}
-                    <br />
-                    File SHA-256
-                    <br />
-                    <code>{report.sha256}</code>
-                  </p>
-                )}
-                <label>
-                  Expected SHA-256 from a trusted independent source
+                <p>USB device detected. Identify the board before choosing firmware.</p>
+                <label className="fw-check">
                   <input
-                    value={hash}
-                    onChange={(e) => setHash(e.target.value)}
-                    placeholder="64 hexadecimal characters"
+                    type="checkbox"
+                    disabled={busy}
+                    checked={confirmed === keyOf(device)}
+                    onChange={(e) => confirm(e.target.checked ? keyOf(device) : '')}
                   />
+                  Direct USB, battery disconnected and propellers removed
                 </label>
-                {report && sha256 && sha256 !== report.sha256 && (
-                  <p role="alert">Checksum does not match the package.</p>
-                )}
+                <div>
+                  <button
+                    className="primary"
+                    disabled={busy || confirmed !== keyOf(device) || !!(controller && controller.armed !== false)}
+                    onClick={begin}
+                  >
+                    Identify controller
+                  </button>
+                </div>
               </>
+            ) : (
+              <p>{ports.length ? 'Select a USB device.' : 'Connect your flight controller directly by USB.'}</p>
+            )}
+            {hint.boardId && !hint.target && <p>Board ID {hint.boardId} · Confirm model after identification</p>}
+            {devices.error && <p role="alert">{devices.error}</p>}
+            {!ports.length && !!devices.data?.devices.length && (
+              <p>No eligible serial bootloader found. A direct USB connection with a serial number is required.</p>
             )}
           </Section>
-          <BootloaderCheck
-            {...{ linked, links, port, ports, device, devices, secured, secure, setPort, eligible, inspect }}
+        </>
+      )}
+      {timedOut && (
+        <Section title="USB session expired">
+          <p>Identify the board again before continuing.</p>
+          <div>
+            <button onClick={reset}>Start over</button>
+          </div>
+        </Section>
+      )}
+      {session && !timedOut && !probe && (
+        <Section title="Waiting for bootloader">
+          <p>Unplug and reconnect the selected controller by USB now. Leave it connected once detected.</p>
+          <p>
+            {session.device.path} · {session.device.serialNumber}
+          </p>
+          <div className="tool-row">
+            <button onClick={stop} disabled={busy}>
+              Cancel
+            </button>
+            {error && (
+              <button
+                onClick={() => {
+                  warn('');
+                  attempt(retry + 1);
+                }}
+                disabled={busy}
+              >
+                Retry identification
+              </button>
+            )}
+          </div>
+        </Section>
+      )}
+      {session && !timedOut && probe && step < 3 && (
+        <>
+          {session.currentVersion && (
+            <p>
+              Current firmware · {session.stack === 'px4' ? 'PX4' : 'ArduPilot'} {session.currentVersion}
+            </p>
+          )}
+          <div className="fw-board">
+            Board {probe.boardId} · {probe.port} · USB {probe.serial}
+            <small>
+              Bootloader {probe.blRev} · {probe.flashSize.toLocaleString()} bytes
+            </small>
+          </div>
+          {!connected ? (
+            <Section title="Controller disconnected">
+              <p>Reconnect the same board or cancel and identify it again.</p>
+              <div>
+                <button disabled={busy} onClick={stop}>
+                  Cancel
+                </button>
+              </div>
+            </Section>
+          ) : !stage ? (
+            <ReleasePicker
+              probe={probe}
+              stack={session.stack}
+              initialFamily={session.family}
+              busy={busy}
+              stage={prepare}
+              back={stop}
+            />
+          ) : (
+            <Section title="Review firmware installation">
+              <strong>
+                {stage.image.model} · {stage.image.family} · {stage.image.version}
+              </strong>
+              <p>
+                {stage.image.channel} · {stage.review.imageSize.toLocaleString()} bytes{stage.review.externalSize ? " + " + stage.review.externalSize.toLocaleString() + " external bytes (both banks will be erased)" : ""} · {stage.image.integrity}
+              </p>
+              <p>Board and flash capacity checked. The installed image differs.</p>
+              {familyChange && (
+                <label className="fw-check" role="alert">
+                  <input type="checkbox" disabled={busy || expired} checked={changeAccepted}
+                    onChange={e => acceptChange(e.target.checked)} />
+                  I intend to change vehicle firmware from {session.family} to {stage.image.family}.
+                </label>
+              )}
+              <details>
+                <summary>Package SHA-256</summary>
+                <code>{stage.image.sha256}</code>
+              </details>
+              <label className="fw-check">
+                <input
+                  type="checkbox"
+                  disabled={busy || expired}
+                  checked={approved}
+                  onChange={(e) => approve(e.target.checked)}
+                />
+                I verified the target and backed up available settings. Install will erase the current firmware.
+              </label>
+              <div className="tool-row">
+                <button disabled={busy} onClick={stop}>
+                  Cancel
+                </button>
+                <button
+                  disabled={busy}
+                  onClick={() => {
+                    setStage(undefined);
+                    approve(false);
+                    warn('');
+                  }}
+                >
+                  Back
+                </button>
+                {expired ? (
+                  <button disabled={busy} onClick={() => prepare(async () => stage.image)}>
+                    Refresh review
+                  </button>
+                ) : (
+                  <button className="primary" disabled={busy || !approved || !!confirmChange} onClick={install}>
+                    Erase and install
+                  </button>
+                )}
+                <small>
+                  {expired ? 'Review expired' : Math.ceil((stage.review.expires - now) / 1000) + ' s to confirm'}
+                </small>
+              </div>
+            </Section>
+          )}
+        </>
+      )}
+      {(work || status.data?.busy) && (
+        <Section title={work || 'Firmware operation in progress'}>
+          <progress
+            max={100}
+            value={status.data?.busy ? status.data.progress?.progressPct : undefined}
+            aria-label="Firmware installation"
           />
-        </fieldset>
-        {valid && (
-          <EraseReview key={review?.ticket} {...{ review, device, file, now, locked, run, invalidate, secure }} />
-        )}
-        {status.data?.busy && (
-          <>
-            <progress max="100" value={status.data.progress?.progressPct} />
-            <p role="status">{status.data.progress?.message || 'Checking device…'}</p>
-          </>
-        )}
-        {status.error && <p role="alert">{status.error}</p>}
-        {feedback}
-      </>
+          {status.data?.busy && <p role="status">{status.data.progress?.message}</p>}
+        </Section>
+      )}
+      {matched && (
+        <Section title="Already installed">
+          <p>The flash CRC matches. No erase was performed. Reconnect USB to restart the controller.</p>
+          <div>
+            <button onClick={reset}>Done</button>
+          </div>
+        </Section>
+      )}
+      {installed && (
+        <Section title="Flash CRC verified">
+          <p role="status">
+            {reboot ??
+              (now - installed.started > 90000
+                ? 'Restart not confirmed. Check USB, auto-detection and the reported firmware version.'
+                : 'Waiting for the same controller to reconnect…')}
+          </p>
+          {!reboot && discovery.data?.enabled === false && (
+            <p role="alert">Enable USB auto-detection in Connections to verify the running version.</p>
+          )}
+          <div>
+            <button onClick={reset}>Done</button>
+          </div>
+        </Section>
+      )}
+      {error && <p role="alert">{error}</p>}
     </div>
   );
 }

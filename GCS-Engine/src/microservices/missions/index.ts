@@ -1,4 +1,4 @@
-import type { ManagedService } from '../../core/index.js';
+import type { ManagedService, TypedEventBus } from '../../core/index.js';
 import { GcsError, type ServiceHealth, type VehicleKey } from '../../models/index.js';
 import type { MavlinkRouter, ParsedMavlinkPacket } from '../../protocol/index.js';
 
@@ -26,15 +26,20 @@ export class MissionMicroservice implements ManagedService {
   private async exclusive<T>(key: VehicleKey, run: () => Promise<T>): Promise<T> {
     if (this.busy.has(key)) throw new GcsError('CONFLICT', 'A mission transfer is already in progress');
     this.busy.add(key);
-    try { return await run(); } finally { this.busy.delete(key); }
+    try { return await run(); } finally { this.cancellations.delete(key); this.busy.delete(key); }
   }
 
   private readonly waiters = new Set<(key: VehicleKey, pkt: ParsedMavlinkPacket) => void>();
 
-  constructor(private readonly router: MavlinkRouter) {}
+  private readonly cancellations = new Map<VehicleKey, () => void>();
+  private offDisconnect?: () => void;
+  constructor(private readonly router: MavlinkRouter, private readonly events?: TypedEventBus) {}
 
   start(): void {
     if (this.unsubPacket) return;
+    this.offDisconnect = this.events?.on('VehicleDisconnected', ({ vehicleKey }) => {
+      this.cancellations.get(vehicleKey)?.();
+    });
     this.unsubPacket = this.router.onPacket(({ linkId, packet }) => {
       if (!packet.msgName.startsWith('MISSION_')) return;
       const key: VehicleKey = `${linkId}:${packet.sysId}:${packet.compId}`;
@@ -49,6 +54,8 @@ export class MissionMicroservice implements ManagedService {
   stop(): void {
     this.unsubPacket?.();
     this.unsubPacket = null;
+    this.offDisconnect?.();
+    for (const cancel of this.cancellations.values()) cancel();
     this.waiters.clear();
   }
 
@@ -128,6 +135,13 @@ export class MissionMicroservice implements ManagedService {
         }
       };
 
+      this.cancellations.set(opts.vehicleKey, () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        this.waiters.delete(onPkt);
+        reject(new GcsError('CANCELLED', 'Controller disconnected during mission transfer'));
+      });
       this.waiters.add(onPkt);
       this.router
         .sendMessage(opts.linkId, 'MISSION_COUNT', {
@@ -234,6 +248,13 @@ export class MissionMicroservice implements ManagedService {
         }
       };
 
+      this.cancellations.set(opts.vehicleKey, () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        this.waiters.delete(onPkt);
+        reject(new GcsError('CANCELLED', 'Controller disconnected during mission transfer'));
+      });
       this.waiters.add(onPkt);
       this.router
         .sendMessage(opts.linkId, 'MISSION_REQUEST_LIST', {
@@ -280,6 +301,13 @@ export class MissionMicroservice implements ManagedService {
         if (Number(pkt.fields.type) !== 0) reject(new GcsError('COMMAND_REJECTED','Mission clear rejected'));
         else resolve();
       };
+      this.cancellations.set(opts.vehicleKey, () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        this.waiters.delete(onPkt);
+        reject(new GcsError('CANCELLED', 'Controller disconnected during mission transfer'));
+      });
       this.waiters.add(onPkt);
 
       this.router

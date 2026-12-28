@@ -45,6 +45,8 @@ export interface CachedParameter {
 export class VehicleSession {
   public readonly identity: VehicleIdentity;
   public readonly state: VehicleStateContainer;
+  public readonly lifetime = new AbortController();
+  public readonly hardwareIds = new Map<number, string>();
   public readonly parameterCache = new Map<string, CachedParameter>();
   public parameterCountExpected: number | null = null;
   public connectionStatus: VehicleConnectionStatus = 'connected';
@@ -52,6 +54,7 @@ export class VehicleSession {
   public lastHeartbeatAtMs: number;
   public lastPacketAtMs: number;
   public versionProbed = false;
+  public pendingMissionCount: number | null = null;
 
   constructor(
     params: {

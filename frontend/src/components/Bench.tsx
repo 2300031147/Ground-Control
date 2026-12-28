@@ -1,3 +1,4 @@
+import { regionalFormat } from '../api/locale.ts';
 import type { Fields, Snapshot } from '../contracts.ts';
 import { catalogFor } from '../planning/parameterChoices.ts';
 import React, { useEffect, useState } from 'react';
@@ -235,7 +236,7 @@ export function Bench({ setup, snap, id, apply, enabled }: BenchProps) {
       </p>
       {history.map((r, i) => (
         <span key={i}>
-          {new Date(r.t).toLocaleTimeString()} · {r.health}　
+          {new Date(r.t).toLocaleTimeString(regionalFormat)} · {r.health}　
         </span>
       ))}
       {Object.entries(params)

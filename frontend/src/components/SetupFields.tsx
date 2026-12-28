@@ -1,4 +1,5 @@
 import type { Fields } from '../contracts.ts';
+import { toggleFlag } from '../planning/parameterChoices.ts';
 import React, { useState } from 'react';
 
 const slots = (prefix: any) => Array.from({ length: 6 }, (_, i) => [prefix + (i + 1), 'Position ' + (i + 1)]);
@@ -53,15 +54,6 @@ const fields: Record<string, string[][]> = {
     ['GF_MAX_HOR_DIST', 'Maximum distance'],
     ['GF_MAX_VER_DIST', 'Maximum altitude'],
   ],
-  failsafes: [
-    ['FS_THR_ENABLE', 'Radio loss'],
-    ['FS_GCS_ENABLE', 'Ground station loss'],
-    ['BATT_FS_LOW_ACT', 'Low battery'],
-    ['BATT_FS_CRT_ACT', 'Critical battery'],
-    ['NAV_RCL_ACT', 'Radio loss'],
-    ['NAV_DLL_ACT', 'Data link loss'],
-    ['COM_LOW_BAT_ACT', 'Low battery'],
-  ],
   return: [
     ['RTL_ALT', 'Return altitude'],
     ['RTL_ALT_M', 'Return altitude'],
@@ -93,6 +85,43 @@ const fields: Record<string, string[][]> = {
     ['SCR_HEAP_SIZE', 'Heap size'],
   ],
 };
+const safetyGroups: Record<string, string[][]> = {
+  'Ground station': [
+    ['FS_GCS_ENABLE', 'Link loss action'],
+    ['FS_GCS_TIMEOUT', 'Timeout'],
+    ['NAV_DLL_ACT', 'Link loss action'],
+    ['COM_DL_LOSS_T', 'Timeout'],
+    ['COM_DLL_EXCEPT', 'Mode exceptions'],
+    ['FS_OPTIONS', 'Failsafe options'],
+  ],
+  Radio: [
+    ['FS_THR_ENABLE', 'Throttle failsafe'],
+    ['FS_THR_VALUE', 'Threshold (µs)'],
+    ['NAV_RCL_ACT', 'Signal loss action'],
+    ['COM_RC_LOSS_T', 'Timeout'],
+    ['COM_RCL_EXCEPT', 'Mode exceptions'],
+  ],
+  Battery: [
+    ['BATT_FS_LOW_ACT', 'Low action'],
+    ['BATT_LOW_VOLT', 'Low voltage'],
+    ['BATT_LOW_MAH', 'Low capacity'],
+    ['BATT_FS_CRT_ACT', 'Critical action'],
+    ['BATT_CRT_VOLT', 'Critical voltage'],
+    ['BATT_CRT_MAH', 'Critical capacity'],
+    ['COM_LOW_BAT_ACT', 'Low action'],
+    ['BAT_LOW_THR', 'Low threshold'],
+    ['BAT_CRIT_THR', 'Critical threshold'],
+    ['BAT_EMERGEN_THR', 'Emergency threshold'],
+  ],
+  Geofence: [...fields.safety!, ['FENCE_ACTION', 'Breach action'], ['FENCE_TYPE', 'Fence types']],
+  'Return and land': [...fields.return!, ['RTL_ALT_FINAL', 'Final altitude'], ['RTL_SPEED', 'Return speed']],
+  'Arming checks': [
+    ['ARMING_CHECK', 'Checks'],
+    ['ARMING_SKIPCHK', 'Skipped checks'],
+    ['ARMING_REQUIRE', 'Arming required'],
+    ['COM_ARM_WO_GPS', 'GPS requirement'],
+  ],
+};
 interface SetupFieldsProps {
   section: string;
   parameters: Fields;
@@ -103,7 +132,11 @@ interface SetupFieldsProps {
 
 export default function SetupFields({ section, parameters, choices, enabled, review }: SetupFieldsProps) {
   const [draft, set] = useState<Fields>({});
-  const available = fields[section]?.filter(([name]: any[]) => parameters[name]);
+  const safety = ['safety', 'return', 'failsafes'].includes(section);
+  const groups = safety ? safetyGroups : { [section]: fields[section] };
+  const available = (safety ? Object.values(safetyGroups).flat() : fields[section])?.filter(
+    ([name]: any[]) => parameters[name],
+  );
   if (!available) return null;
   if (!available.length)
     return section === 'airframe' ? null : <p>No matching settings reported by this controller.</p>;
@@ -112,57 +145,87 @@ export default function SetupFields({ section, parameters, choices, enabled, rev
   );
   return (
     <form
-      className="setup-form"
+      className={safety ? 'safety-grid' : 'setup-form'}
       onSubmit={(event) => {
         event.preventDefault();
         if (enabled && changes.length)
           review(Object.fromEntries(changes.map(([name]: any[]) => [name, Number(draft[name])])));
       }}
     >
-      {available.map(([name, label]: any[]) => {
-        const p = parameters[name],
-          choice = choices[name],
-          value = draft[name] ?? p.value;
-        const options = choice.options.length
-          ? choice.options
-          : /^(RCMAP_|RC_MAP_|MODE_CH|FLTMODE_CH)/.test(name)
-            ? Array.from({ length: 19 }, (_, i) => [i, i ? 'Channel ' + i : 'Disabled'])
-            : [];
-        const disabled = !enabled || choice.readOnly || !!choice.bits.length;
+      {Object.entries(groups).map(([title, rows]) => {
+        const visible = rows?.filter(([key]) => key && parameters[key]);
+        if (!visible?.length) return null;
         return (
-          <label key={name} className="setup-line">
-            <span>
-              {label} {p.metadata?.units && ' (' + p.metadata.units + ')'}
-            </span>
-            {options.length ? (
-              <select
-                disabled={disabled}
-                value={value}
-                onChange={(e) => set({ ...draft, [name]: e.target.value })}
-              >
-                {!options.some(([v]: any[]) => Number(v) === Number(value)) && (
-                  <option disabled value={value}>
-                    Current ({value})
-                  </option>
-                )}
-                {options.map(([v, text]: any[]) => (
-                  <option key={v} value={v} disabled={/\bremoved\b/i.test(text)}>
-                    {text}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                className="site-select"
-                type="number"
-                required
-                step={p.wireType === 9 ? 'any' : 1}
-                disabled={disabled}
-                value={value}
-                onChange={(e) => set({ ...draft, [name]: e.target.value })}
-              />
-            )}
-          </label>
+          <div className={safety ? 'safety-card' : 'setup-form'} key={title}>
+            {safety && <h3>{title}</h3>}
+            {visible.map(([name, label]: any[]) => {
+              const p = parameters[name],
+                choice = choices[name],
+                value = draft[name] ?? p.value;
+              const options = choice.options.length
+                ? choice.options
+                : /^(RCMAP_|RC_MAP_|MODE_CH|FLTMODE_CH)/.test(name)
+                  ? Array.from({ length: 19 }, (_, i) => [i, i ? 'Channel ' + i : 'Disabled'])
+                  : [];
+              const disabled = !enabled || choice.readOnly;
+              if (choice.bits.length)
+                return (
+                  <details key={name}>
+                    <summary>
+                      {label} · {value}
+                    </summary>
+                    {choice.bits.map(([index, text]: [number, string]) => (
+                      <label key={index} className="safety-flag">
+                        <input
+                          type="checkbox"
+                          disabled={disabled}
+                          checked={!!(Number(value) & (1 << index))}
+                          onChange={() =>
+                            set({ ...draft, [name]: String(toggleFlag(String(value), Number(index), p.wireType)) })
+                          }
+                        />
+                        {text}
+                      </label>
+                    ))}
+                  </details>
+                );
+              return (
+                <label key={name} title={name} className="setup-line">
+                  <span>
+                    {label} {p.metadata?.units && ' (' + p.metadata.units + ')'}
+                  </span>
+                  {options.length ? (
+                    <select
+                      disabled={disabled}
+                      value={value}
+                      onChange={(e) => set({ ...draft, [name]: e.target.value })}
+                    >
+                      {!options.some(([v]: any[]) => Number(v) === Number(value)) && (
+                        <option disabled value={value}>
+                          Current ({value})
+                        </option>
+                      )}
+                      {options.map(([v, text]: any[]) => (
+                        <option key={v} value={v} disabled={/\bremoved\b/i.test(text)}>
+                          {text}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      className="site-select"
+                      type="number"
+                      required
+                      step={p.wireType === 9 ? 'any' : 1}
+                      disabled={disabled}
+                      value={value}
+                      onChange={(e) => set({ ...draft, [name]: e.target.value })}
+                    />
+                  )}
+                </label>
+              );
+            })}
+          </div>
         );
       })}
       {Object.keys(draft).length > 0 && (

@@ -17,9 +17,15 @@ For a hardware-free startup check, run `bash start-local.sh --smoke-test` or `.\
 
 ## Firmware
 
-Open Calibration & Setup → Firmware. The GCS uses the controller version message and hardware catalogue to recommend a board and vehicle. Confirm the model and build variant. When several models share an ID, choose the exact model from the list. A local package remains available for unlisted hardware.
+Open **Calibration & Setup → Firmware**. The guided workflow uses a direct USB connection. It supports internal flash on ArduPilot and PX4 serial bootloaders that report a board ID, revision and flash capacity and support CRC verification (protocol revision 3 or later). The USB device must expose a stable serial number. Selected ArduPilot APJ packages can include a second, word-aligned external image. Both capacities must be reported and checked before installing, and both CRCs must match. DFU-only devices and missing bootloaders require the manufacturer’s recovery tools. These additional firmware paths still need hardware validation.
 
-The GCS never starts flashing automatically. Back up parameters and verify the expected package digest from a trusted source. Use direct USB bootloader mode with stable power, propellers removed and flight links disconnected. A telemetry radio can identify an aircraft but cannot install its firmware. USB recovery requires a functioning compatible serial bootloader.
+1. Back up the settings while the controller is disarmed and connected. Remove propellers and battery power. Use stable direct USB power. Select the intended port and click **Identify controller**. If prompted, unplug and reconnect it. The app suspends automatic link discovery while the firmware session owns the device. A different serial number requires a fresh selection.
+2. Choose ArduPilot or PX4. Start with Stable and confirm the exact hardware variant and vehicle type. The ArduPilot list comes from its live manifest. PX4 releases use a board map derived from verified default packages. Run `node scripts/refresh-px4-targets.mjs` during development to refresh that map when a new release adds boards. Catalogs are cached in memory for 15 minutes. Available previous versions depend on the publisher.
+3. Continue to download the image and compare installed flash. The backend checks publisher SHA-256 digests where available. For ArduPilot it checks the manifest build revision where published. Development builds can lack publisher digests. A locally computed file hash binds the review to the downloaded bytes and does not authenticate the publisher. For a local .apj or .px4 file, supply a trusted SHA-256 digest.
+4. If the CRC already matches, no erase is offered. Otherwise review the target and backup, then select **Erase and install**. Review expires in 60 seconds. Keep USB power connected throughout installation. Flash verification and confirmation of the running firmware after restart are separate results. Enable USB auto-detection to reconnect. A controller that reports only the release type cannot confirm the exact prerelease build number.
+5. If an update is interrupted, check the controller status first. Use **Advanced → USB recovery** with a functioning serial bootloader to identify the device and review the package again. If the bootloader itself is missing, follow the board manufacturer's recovery procedure. The app does not retry an erase automatically.
+
+**Peripheral firmware** has its own identification and review process. It supports the HM-TRP, RF50 and HB1060 SiK radio bootloaders and selected AP_Periph nodes on an isolated 1 Mbit/s SLCAN bus. It requires a unique adapter serial number. Do not use a telemetry link carrying vehicle traffic for maintenance. A firmware catalog entry alone cannot establish compatibility.
 
 Local and packaged launches use Electron's per-user application data directory. The previous browser launcher stored data under %LOCALAPPDATA%\aerovhyn-gcs on Windows or the XDG data directory on Linux. Those files are left untouched. Browser preferences and saved trust are not automatically migrated. See [desktop setup](desktop/README.md) for Linux permissions and Windows driver installation.
 
@@ -42,3 +48,28 @@ npm run e2e
 ```
 
 Frontend type checks cover the application, Vite configuration, unit tests and Chromium navigation test. Native USB, radio, calibration and firmware operations require separate hardware verification.
+
+### Mission and bench checks
+
+The planner separates planned home from the executable actions. When a WPL file begins with an ambiguous global waypoint, check its coordinates and choose home or first action. The home choice preserves its location in the draft and adjusts jump targets. Check existing missions from older releases before use. A clear requires a connected, trusted and disarmed controller with a fresh heartbeat. The engine checks the empty result by downloading it again.
+
+The motor test banner stays available across tabs during the ArduPilot test window. A command acknowledgement alone cannot establish physical stop. Keep clear until the motor has stopped. The station displays flight command permissions separately from individual bench approvals.
+
+To repeat the mission regression after building the engine, pass locally installed official Linux SITL binaries to the following command from GCS-Engine. It starts temporary simulator instances and does not arm or open serial links.
+
+```sh
+node simulations/mission-readback.mjs /path/to/arducopter /path/to/arduplane /path/to/ardurover
+```
+
+## Simulator checks
+
+On Linux the following scripts require bubblewrap, a built engine, the PX4 SIH installation and official ArduPilot SITL binaries. Run from GCS-Engine. Each simulated flight runs in a separate network and device namespace. The link-loss script uses the matching Copter SITL default parameter file.
+
+```sh
+bash simulations/px4-mission.sh /path/to/px4 /path/to/arducopter
+bash simulations/motor-sitl.sh /path/to/arducopter /path/to/px4
+bash simulations/px4-autotune-sitl.sh /path/to/px4
+bash simulations/link-loss-sitl.sh /path/to/px4 /path/to/arducopter /path/to/copter.parm
+```
+
+Closing a UI connection leaves the running engine sending heartbeats. The link-loss script tests that case separately from cutting the simulated link and stopping the engine. Its Land actions are applied only inside disposable simulator instances. Always review the actual vehicle’s configured failsafe actions independently.

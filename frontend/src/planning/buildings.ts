@@ -44,7 +44,7 @@ export function buildingsFrom(doc: any) {
       continue;
     }
     const parts = g?.type === 'Polygon' ? [g.coordinates] : g?.type === 'MultiPolygon' ? g.coordinates : null;
-    if (!Array.isArray(parts)) {
+    if (!Array.isArray(parts) || !parts.length) {
       skipped++;
       continue;
     }
@@ -52,7 +52,8 @@ export function buildingsFrom(doc: any) {
       const ring = part?.[0];
       if (
         !Array.isArray(ring) ||
-        part.length !== 1 ||
+        // Conservative envelope: a courtyard cannot make the surrounding roof disappear.
+        !Array.isArray(part) ||
         ring.length < 4 ||
         ring.length > 500 ||
         !ring.every(

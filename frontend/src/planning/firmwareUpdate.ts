@@ -1,0 +1,107 @@
+import { vehicleFamily } from './firmwareTargets.ts';
+import type { Vehicle } from '../contracts.ts';
+import { isLive } from '../api/controllers.ts';
+export type Stack = 'ardupilot' | 'px4';
+export interface Release {
+  id: string;
+  model: string;
+  family: string;
+  version: string;
+  channel: 'Stable' | 'Beta' | 'Previous' | 'Development';
+  size?: number;
+}
+export interface Device {
+  path: string;
+  serialNumber: string;
+  vendorId: string;
+  productId?: string;
+  friendlyName?: string;
+  manufacturer?: string;
+}
+export interface Probe {
+  port: string;
+  serial: string;
+  boardId: number;
+  blRev: number;
+  flashSize: number;
+  boardRev: number;
+}
+export interface Package {
+  base64: string;
+  sha256: string;
+  integrity: string;
+  imageSize: number;
+  stack: Stack;
+  version: string;
+  family: string;
+  channel: string;
+  model: string;
+  boardId: number;
+}
+export interface Review {
+  externalSize?: number;
+  ticket: string;
+  expires: number;
+  imageSize: number;
+  sha256: string;
+  alreadyInstalled?: boolean;
+}
+export interface Installed {
+  serial: string;
+  started: number;
+  image: Omit<Package, 'base64'>;
+}
+export function optionsFor(releases: Release[], channel: string, family: string, model: string) {
+  const track = releases.filter((r) => r.channel === channel);
+  const families = [...new Set(track.map((r) => r.family))];
+  const vehicle = families.includes(family) ? family : !family && families.length === 1 ? families[0] : '';
+  const builds = track.filter((r) => r.family === vehicle);
+  const models = [...new Set(builds.map((r) => r.model))].sort();
+  const variant = models.includes(model) ? model : !model && models.length === 1 ? models[0] : '';
+  const versions = builds
+    .filter((r) => r.model === variant)
+    .sort((a, b) => b.version.localeCompare(a.version, 'en', { numeric: true }));
+  return { families, vehicle, models, variant, versions };
+}
+export function rebootStatus(
+  installed: Installed,
+  devices: Device[],
+  ports: { radio: boolean; path: string; linkId: string }[],
+  vehicles: Vehicle[],
+) {
+  const matches = devices.filter((d) => d.serialNumber === installed.serial);
+  if (matches.length !== 1) return null;
+  const link = ports.find((p) => !p.radio && p.path === matches[0]?.path);
+  if (!link) return null;
+  const candidates = vehicles.filter(
+    (v) =>
+      v.identity.componentId === 1 &&
+      isLive(v) &&
+      v.identity.linkId === link.linkId &&
+      v.firstSeenAtMs >= installed.started,
+  );
+  if (candidates.length > 1) return 'More than one controller responded. Check the USB connection.';
+  const vehicle = candidates[0];
+  if (!vehicle) return null;
+  const { firmwareFamily, firmwareVersion: version, hardware } = vehicle.identity;
+  const image = installed.image;
+  if (firmwareFamily !== image.stack || (hardware?.apjBoardId && hardware.apjBoardId !== image.boardId))
+    return 'Controller identity differs after restart. Check the USB device.';
+  if (image.stack === 'ardupilot' && image.family !== 'Custom') {
+    const reported = vehicleFamily(vehicle.identity.mavType);
+    if (!reported) return 'Reconnected. Vehicle type unavailable. Check the installed firmware.';
+    if (reported !== image.family)
+      return 'Vehicle mismatch. Expected ' + image.family + ', but the controller reports ' + reported + '.';
+  }
+  if (!version) return null;
+  const target = /^v?(\d+\.\d+\.\d+)(?:-(beta|rc|dev|alpha))?/i.exec(image.version);
+  if (!target) return 'Reconnected · ' + version.formatted + '. This package has no release number to compare.';
+  const semver = [version.major, version.minor, version.patch].join('.');
+  const kind = target[2]?.toLowerCase() || 'official';
+  if (semver !== target[1] || version.releaseType !== kind)
+    return 'Version mismatch. Controller reports ' + version.formatted + ' instead of ' + image.version + '.';
+  if (target[0] !== image.version)
+    return 'Release series matches · ' + version.formatted + '. Exact build unconfirmed.';
+  return 'Running version confirmed · ' + version.formatted +
+    (hardware?.apjBoardId ? '' : '. Board ID unavailable after restart.');
+}

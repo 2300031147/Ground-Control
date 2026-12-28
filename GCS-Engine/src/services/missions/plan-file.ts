@@ -1,3 +1,4 @@
+import { normalizePlan } from './plan-compat.js';
 import { z } from 'zod';
 import { GcsError } from '../../models/index.js';
 import type { MissionPlan, MissionPlanItem } from './index.js';
@@ -9,6 +10,13 @@ const alt = n.min(-1000).max(50000);
 const point = z.tuple([lat,lon]);
 const position = z.tuple([lat,lon,alt]);
 const byte = n.int().min(0).max(255);
+const rallyFrame = z.literal([0, 3, 5, 6, 10, 11]);
+const rallyPoint = z.object({coordinate: position, frame: rallyFrame});
+const legacyPoint = z.union([
+  position.transform(coordinate => ({ coordinate, frame: 3 as const })),
+  // Retain files exported by older versions of this station.
+  rallyPoint.extend({frame: rallyFrame.default(3)}),
+]);
 const simple = z.looseObject({
   type: z.literal('SimpleItem'), autoContinue: z.boolean(), command: n.int().min(1).max(65535),
   frame: byte, params: z.tuple([n,n,n,n.nullable(),lat,lon,alt]),
@@ -25,7 +33,10 @@ const document = z.looseObject({
     circles: z.array(boundary.extend({circle: z.object({center: point, radius: n.positive()})})),
     polygons: z.array(boundary.extend({polygon: z.array(point).min(3).max(255)})),
   }),
-  rallyPoints: z.object({ version: z.literal(2), points: z.array(z.object({coordinate: position})) }),
+  rallyPoints: z.discriminatedUnion('version', [
+    z.object({version: z.literal(2), points: z.array(legacyPoint)}),
+    z.object({version: z.literal(3), points: z.array(rallyPoint)}),
+  ]),
 });
 
 export function planItem(seq: number, command: number, latDeg: number, lonDeg: number, altM: number): MissionPlanItem {
@@ -34,10 +45,10 @@ export function planItem(seq: number, command: number, latDeg: number, lonDeg: n
 }
 
 export function importPlan(text: string) {
-  const parsed = document.parse(JSON.parse(text));
+  const parsed = document.parse(normalizePlan(JSON.parse(text)));
   const { items, ...settings } = parsed.mission;
   const mission: MissionPlan = { type: 'mission', items: items.map((item,seq) => {
-    if ((![0,3,5,6,10,11].includes(item.frame) && !(item.frame===2 && item.command===189)) || item.command === 177) {
+    if ((![0,3,5,6,10,11].includes(item.frame) && !(item.frame===2 && [20,177,178,189,205,206].includes(item.command)))) {
       throw new GcsError('UNSUPPORTED','Unsupported coordinate frame or jump reference');
     }
     const [param1,param2,param3,param4,x,y,h] = item.params;
@@ -52,8 +63,8 @@ export function importPlan(text: string) {
     for (const xy of polygon) add(inclusion ? 5001 : 5002, xy, polygon.length);
   }
   for (const {circle,inclusion} of parsed.geoFence.circles) add(inclusion ? 5003 : 5004, circle.center, circle.radius);
-  const rally: MissionPlan = { type:'rally', items:parsed.rallyPoints.points.map(({coordinate},i) =>
-    ({ ...planItem(i,5100,...coordinate), param4:0 })) };
+  const rally: MissionPlan = { type:'rally', items:parsed.rallyPoints.points.map(({coordinate,frame},i) =>
+    ({ ...planItem(i,5100,...coordinate), frame, param4:0 })) };
   return { settings, mission, fence, rally };
 }
 
@@ -81,14 +92,14 @@ export function exportPlan(bundle: ReturnType<typeof importPlan>) {
       i += param1;
     }
   }
-  if (rally.items.some(p => p.command !== 5100 || p.frame !== 3)) throw new GcsError('UNSUPPORTED','Invalid rally point');
+  if (rally.items.some(p => p.command !== 5100 || !rallyFrame.safeParse(p.frame).success)) throw new GcsError('UNSUPPORTED','Invalid rally point');
   const items = mission.items.map((p,i) => ({
     type:'SimpleItem', command:p.command, autoContinue:p.autocontinue, frame:p.frame, doJumpId:i+1,
-    Altitude:p.altM, params:[p.param1,p.param2,p.param3,p.param4,p.latDeg,p.lonDeg,p.altM],
+    Altitude:p.altM, params:[p.command === 177 ? p.param1 + 1 : p.param1,p.param2,p.param3,p.param4,p.latDeg,p.lonDeg,p.altM],
   }));
   const result = JSON.stringify({ fileType:'Plan', groundStation:'GCS-Engine', version:1,
     mission:{ ...settings, version:2, items }, geoFence:{version:2,polygons,circles},
-    rallyPoints:{version:2, points:rally.items.map(p => ({ coordinate:[p.latDeg,p.lonDeg,p.altM] }))},
+    rallyPoints:{version:3, points:rally.items.map(p => ({ frame:p.frame, coordinate:[p.latDeg,p.lonDeg,p.altM] }))},
   }, null, 2);
   importPlan(result);
   return result;

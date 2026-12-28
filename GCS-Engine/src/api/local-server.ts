@@ -1,3 +1,7 @@
+import {createRequire} from 'node:module';
+import {PeripheralUpdates,peripheralCatalog} from './peripheral-updates.js';
+import {StationRuntime} from './station-runtime.js';
+import { listFirmware, fetchFirmware } from './firmwareCatalog.js';
 import { dispatchVehicleAction } from './vehicle-actions.js';
 import { encodeWsTextFrame } from './websocket-frame.js';
 import { AuthSchema, ParamSetBodySchema } from './request-schemas.js';
@@ -35,6 +39,8 @@ export interface LocalApiServerOptions {
   allowCorsOrigin?: string; // optional e.g. 'http://localhost:5173' for local React dev server
 }
 
+const engineVersion: string = createRequire(import.meta.url)('../../package.json').version;
+
 function constantTimeEquals(a: string, b: string): boolean {
   const ba = Buffer.from(a, 'utf8');
   const bb = Buffer.from(b, 'utf8');
@@ -49,8 +55,13 @@ function constantTimeEquals(a: string, b: string): boolean {
  */
 export class LocalApiServer {
   private readonly downloads = new Map<VehicleKey, ReturnType<GcsBackendApi['parameters']['syncParameters']>>();
+  private readonly peripherals: PeripheralUpdates;
+  get updatingFirmware() {
+    return this.peripherals.busy || this.recovery.installing;
+  }
+  private readonly runtime:StationRuntime;
   private readonly usb:UsbDiscovery;
-  private readonly recovery=new Recovery();
+  private readonly recovery:Recovery;
   private server: http.Server | null = null;
   private readonly wsClients = new Set<stream.Duplex>();
   private unsubBus: (() => void) | null = null;
@@ -66,7 +77,10 @@ export class LocalApiServer {
     if (!options.authToken || options.authToken.length < 16) {
       throw new GcsError('VALIDATION_ERROR', 'LocalApiServer requires authToken with length >= 16');
     }
+    this.runtime=new StationRuntime(gcs);
     this.usb=new UsbDiscovery(gcs);
+    this.peripherals=new PeripheralUpdates(gcs,this.usb);
+    this.recovery=new Recovery(this.usb);
     this.host = options.host ?? '127.0.0.1';
     this.port = options.port ?? 0;
     this.maxBodyBytes = options.maxBodyBytes ?? 524288;
@@ -151,10 +165,13 @@ export class LocalApiServer {
     });
 
     this.usb.start();
+    this.runtime.autoLog(appSettings(this.gcs).values.telemetry?.record === true);
     return { host: this.host, port: this.boundPort! };
   }
 
   async stop(): Promise<void> {
+    this.runtime.stop();
+    this.recovery.endSession();
     await this.usb.stop();
     this.gcs.inputs.stop();
     this.unsubBus?.();
@@ -204,9 +221,12 @@ export class LocalApiServer {
   }
 
   private async recoveryRequest(method:string,p:string,body:unknown){
-    const exclusive=method==='POST'&&/\/(inspect|execute)$/.test(p);
+    const exclusive=method==='POST'&&/\/(inspect|execute|probe)$/.test(p);
     if(exclusive)await this.usb.suspend();
-    try{return await this.recovery.handle(this.gcs,method+' '+p.slice('/api/recovery/'.length),body)}
+    try{
+      if(this.peripherals.busy && method==='POST')throw new GcsError('CONFLICT','Finish peripheral maintenance first');
+      return await this.recovery.handle(this.gcs,method+' '+p.slice('/api/recovery/'.length),body);
+    }
     finally{if(exclusive)this.usb.resume()}
   }
   private async handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -227,7 +247,24 @@ export class LocalApiServer {
       const url = new URL(req.url ?? '/', `http://${this.host}`);
       const p = url.pathname;
 
+      if(method==='GET' && p==='/api/peripherals/status'){
+        this.sendJson(res,200,this.peripherals.status());return;
+      }
+      if(method==='GET' && p==='/api/peripherals/models'){
+        this.sendJson(res,200,{models:await peripheralCatalog()});return;
+      }
+      if(method==='POST' && ['/api/peripherals/review','/api/peripherals/install'].includes(p)){
+        const body=await this.readJsonBody(req);
+        if(this.recovery.active)throw new GcsError('CONFLICT','Finish USB recovery first');
+        this.sendJson(res,200,await this.peripherals.run(p.endsWith('/install'),body));return;
+      }
+      if(this.peripherals.busy && method==='POST' && p.startsWith('/api/recovery/'))
+        throw new GcsError('CONFLICT','Finish peripheral maintenance first');
       if(method==="POST"&&p==="/api/buildings"){this.sendJson(res,200,await buildingWays(await this.readJsonBody(req)));return;}
+      if(method==='POST'&&(p==='/api/firmware/catalog'||p==='/api/firmware/package')){
+        const query = await this.readJsonBody(req);
+        this.sendJson(res,200,p.endsWith('/catalog')?await listFirmware(query):await fetchFirmware(query));return;
+      }
       if(method==='POST'&&p==='/api/firmware/inspect'){
         this.sendJson(res,200,inspectPackage(await this.readJsonBody(req,this.options.maxBodyBytes??12*1024*1024)));return;
       }
@@ -247,6 +284,10 @@ export class LocalApiServer {
         proc.once('error',()=>res.destroy());
         proc.stdout.pipe(res);return;
       }
+      if ((this.recovery.exclusive || this.peripherals.busy) && method==='POST' &&
+          (p==='/api/station-runtime'||p==='/api/links'||/^\/api\/links\/[^/]+\/connect$/.test(p)||p.startsWith('/api/usb'))) {
+        throw new GcsError('CONFLICT','Finish or cancel firmware setup before changing links.');
+      }
       if(p==='/api/usb/scan-controller'&&method==='POST'){
         const {id}=z.strictObject({id:z.string().uuid()}).parse(await this.readJsonBody(req));
         this.sendJson(res,200,await this.usb.scanController(id));return;
@@ -259,9 +300,15 @@ export class LocalApiServer {
         const settings=method==='POST'?z.strictObject({enabled:z.boolean(),radios:z.boolean().optional()}).parse(await this.readJsonBody(req)):null;
         this.sendJson(res,200,settings?await this.usb.configure(settings.enabled,settings.radios):this.usb.status());return;
       }
+      if (p === '/api/station-runtime' && (method==='GET'||method==='POST')) {
+        this.sendJson(res,200,method==='GET'?this.runtime.status():await this.runtime.action(await this.readJsonBody(req)));
+        return;
+      }
       if (p === '/api/settings' && (method === 'GET' || method === 'POST')) {
         const patch = method === 'POST' ? await this.readJsonBody(req) : undefined;
-        this.sendJson(res, 200, appSettings(this.gcs, patch));
+        const settings=appSettings(this.gcs, patch);
+        if(patch?.telemetry)this.runtime.autoLog(settings.values.telemetry?.record===true);
+        this.sendJson(res,200,{...settings,appliedToRuntime:!!patch?.telemetry});
         return;
       }
 
@@ -284,7 +331,11 @@ export class LocalApiServer {
 
       // Engine & Discovery
       if (method === 'GET' && p === '/api/health') {
-        this.sendJson(res, 200, this.gcs.engine.getStatus());
+        this.sendJson(res, 200, {...this.gcs.engine.getStatus(), engineVersion});
+        return;
+      }
+      if (method === 'GET' && p === '/api/controls/status') {
+        this.sendJson(res, 200, this.gcs.flightControl.controlStatus());
         return;
       }
       if (method === 'GET' && p === '/api/security/events') {
@@ -374,7 +425,8 @@ export class LocalApiServer {
         const subPath = vSub[2]!;
         const result = await vehicleTools(this.gcs, vKey, method, subPath, url.searchParams, () => this.readJsonBody(req));
         if (result !== undefined) {
-          this.sendJson(res, 200, result);
+          this.sendJson(res, 200, subPath==='traffic' && method==='GET'
+            ? { ...result, externalSbs:this.runtime.status().traffic } : result);
           return;
         }
 
@@ -669,11 +721,9 @@ export class LocalApiServer {
       }
       if (method === 'POST' && p === '/api/recordings/stop') {
         const body = await this.readJsonBody(req);
-        this.sendJson(
-          res,
-          200,
-          this.gcs.recording.stopRecording(typeof body.recordingId === 'string' ? body.recordingId : undefined),
-        );
+        const stopped = this.gcs.recording.stopRecording(typeof body.recordingId === 'string' ? body.recordingId : undefined);
+        this.runtime.recordingStopped(stopped.recordingId);
+        this.sendJson(res, 200, stopped);
         return;
       }
       if (method === 'GET' && p === '/api/playback/status') {

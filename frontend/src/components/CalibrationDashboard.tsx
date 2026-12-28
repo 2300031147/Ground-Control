@@ -1,3 +1,4 @@
+import {useRead,endpoint} from './Tools.tsx';
 import { MotorSetupPanel } from './MotorSetupPanel';
 import { setupFields } from '../planning/setupFields.ts';
 import { useCalibration } from '../api/useCalibration.ts';
@@ -61,6 +62,7 @@ const auth = { authorized: true, actor: 'operator' };
 const fmt = (n: any, digits = 2) => (Number.isFinite(n) ? n.toFixed(digits) : '—');
 
 interface CalibrationDashboardProps {
+  activeMotors: number[];
   section: string;
   flightMap: FlightMap;
   joystickSettings: Fields;
@@ -79,6 +81,7 @@ export default function CalibrationDashboard({
   joystickSettings,
   setSection,
   activeVehicleKey: key,
+  activeMotors,
   vehicle,
   liveTelemetry: snap,
   onRefresh,
@@ -95,7 +98,9 @@ export default function CalibrationDashboard({
     specific[c.id] ? { ...c, scope: specific[c.id], sub: 'Firmware parameters' } : c,
   );
   const groups = setupGroups(px4);
-  const group = groups.find((g) => g.ids.includes(section)) ?? groups[0]!;
+  const group =
+    groups.find((g) => g.ids.includes(['return', 'failsafes'].includes(section) ? 'safety' : section)) ??
+    groups[0]!;
   const byId = Object.fromEntries(sections.map((item) => [item.id, item]));
   const category = sections.find((c) => c.id === section && c.scope && section !== 'gps');
   const parametersOpen = section === 'parameters' || Boolean(category?.scope) || section === 'firmware';
@@ -105,7 +110,6 @@ export default function CalibrationDashboard({
   const [flightModes, setFlightModes] = useState<FlightMode[]>([]);
   const [modeChannel, setModeChannel] = useState<number | ''>('');
   const [motorThrottlePct, setMotorThrottlePct] = useState(5);
-  const [activeMotors, setActiveMotors] = useState<number[]>([]);
   const [escMode, setEscMode] = useState(3);
   const [editor, setEditor] = useState(() => setupFields({}));
   const { declinationDeg, compassOrientation, battCapacityMah, lowVoltWarn, critVoltFail } = editor;
@@ -268,25 +272,29 @@ export default function CalibrationDashboard({
       setEscPropsRemoved(false);
       readSetup(await request('setup'));
     });
+  const motorPlan = useRead(section==='motors' && ready ? endpoint(key,'setup/motor-identification') : null, 3000);
+  const motorRows: { test:number; position:string; direction:string | null }[] =
+    motorPlan.data && motorPlan.data.firstSeenAtMs === vehicle?.firstSeenAtMs ? motorPlan.data.rows : [];
+  const pxMotor = vehicle?.identity.firmwareFamily === 'px4';
   const quad = vehicle?.identity.firmwareFamily === 'ardupilot' && p('FRAME_CLASS') === 1 && p('FRAME_TYPE') === 1;
+  React.useEffect(() => {
+    setMotorPropsRemoved(false);
+    setMotorThrottlePct(5);
+  }, [key, section, trusted, vehicle?.armed, quad, setMotorPropsRemoved]);
   const triggerMotorTest = (motor: number) =>
     write(async () => {
-      if (
-        !quad ||
-        !motorPropsRemoved ||
-        activeMotors.length ||
-        !window.confirm('Pulse test position ' + motor + ' at ' + motorThrottlePct + '% for 1 second?')
-      )
-        return;
-      await request('setup/motor-test', {
+      if ((!quad && !motorRows.some(row=>row.test===motor)) || !motorPropsRemoved || activeMotors.length || !ready || active) return;
+      const result = await request('setup/motor-test', {
         auth,
         motor,
         percent: motorThrottlePct,
-        durationMs: 1000,
+        durationMs: pxMotor ? 1000 : 10000,
+        ...(quad ? {} : {revision:motorPlan.data?.revision}),
         propellersRemoved: true,
       });
-      setActiveMotors([motor]);
-      setTimeout(() => setActiveMotors([]), 1000);
+      if (!result.accepted) throw Error(result.message || 'Controller did not accept the motor test');
+      onShowToast('Motor test accepted by the controller');
+      setMotorPropsRemoved(false);
     });
   const targetIndex = ACCEL_POSITIONS.findIndex(
     (pos) => session?.pendingOperatorAction === 'confirm_accel_pos_' + pos.id,
@@ -376,7 +384,7 @@ export default function CalibrationDashboard({
           })}
         </nav>
       </aside>
-      <div className="setup-body">
+      <div className={'setup-body' + (group.label === 'Sensors' ? ' sensor-workspace' : '')}>
         {group.ids.length > 1 && (
           <nav className="setup-choices" aria-label={group.label + ' options'}>
             {group.ids.map((id) => (
@@ -522,8 +530,8 @@ export default function CalibrationDashboard({
                     </div>
 
                     {session.firmwareMessages?.length > 0 && (
-                      <details>
-                        <summary>Firmware calibration messages</summary>
+                      <details open={active && group.label === 'Sensors'} className="sensor-log">
+                        <summary>Calibration log</summary>
                         {session.firmwareMessages.map((m: any, i: number) => (
                           <p key={i}>{m}</p>
                         ))}
@@ -554,9 +562,6 @@ export default function CalibrationDashboard({
                       apply={apply}
                     />
                   </React.Suspense>
-                )}
-                {section === 'motors' && setup && (
-                  <MotorMapper id={key} data={setup} enabled={ready && !active && setup.indexed} review={apply} />
                 )}
                 {section === 'diagnostics' && (
                   <SensorChecks
@@ -959,18 +964,34 @@ export default function CalibrationDashboard({
 
                 {/* 6. MOTORS SETUP */}
                 {section === 'motors' && (
-                  <MotorSetupPanel
-                    p={p}
-                    activeMotors={activeMotors}
-                    triggerMotorTest={triggerMotorTest}
-                    quad={quad}
-                    motorPropsRemoved={motorPropsRemoved}
-                    setMotorPropsRemoved={setMotorPropsRemoved}
-                    motorThrottlePct={motorThrottlePct}
-                    setMotorThrottlePct={setMotorThrottlePct}
-                    ready={ready}
-                    active={active}
-                  />
+                  <>
+                    {!trusted && <p role="status">Trust this controller to enable motor tests.</p>}
+                    {trusted && !ready && <p role="status">Waiting for fresh disarmed telemetry and setup.</p>}
+                    <MotorSetupPanel
+                      p={p}
+                      activeMotors={activeMotors}
+                      triggerMotorTest={triggerMotorTest}
+                      quad={quad}
+                      rows={motorRows}
+                      px={pxMotor}
+                      layoutError={motorPlan.error}
+                      motorPropsRemoved={motorPropsRemoved}
+                      setMotorPropsRemoved={setMotorPropsRemoved}
+                      motorThrottlePct={motorThrottlePct}
+                      setMotorThrottlePct={setMotorThrottlePct}
+                      ready={ready && !!setup.indexed}
+                      active={active}
+                    />
+
+                    {setup && (
+                      <MotorMapper
+                        id={key}
+                        data={setup}
+                        enabled={ready && !active && setup.indexed}
+                        review={apply}
+                      />
+                    )}
+                  </>
                 )}
 
                 {/* 7. RADIO (REMOTE CONTROL) */}
@@ -979,40 +1000,15 @@ export default function CalibrationDashboard({
                     <div className="cal-header-row">
                       <div>
                         <h2 className="cal-title">Radio</h2>
-                        <p className="cal-desc">
-                          Move the sticks through their full range. Existing trims are preserved.
-                        </p>
-                      </div>
-                      <div style={{ display: 'flex', gap: 8 }}>
-                        {session?.type === 'radio' && session.state === 'Completed' && (
-                          <button
-                            className="btn-ghost"
-                            onClick={() =>
-                              write(async () =>
-                                apply(
-                                  await request('calibration/radio/preview', {
-                                    sessionId: session.sessionId,
-                                    channels: Object.entries<Fields>(session.radioEndpoints)
-                                      .filter(([, v]) => v.max - v.min > 400)
-                                      .map(([ch]) => ({ channel: Number(ch) })),
-                                  }),
-                                ),
-                              )
-                            }
-                          >
-                            Review captured ranges
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="btn-primary"
-                          disabled={!ready || active}
-                          onClick={() => startCalibrationWorkflow('radio')}
-                        >
-                          <Radio size={13} /> Calibrate Radio
-                        </button>
                       </div>
                     </div>
+                    <RadioMapping
+                      key={key}
+                      id={key}
+                      enabled={ready && !active && setup.indexed}
+                      signal={rcChannels.filter((c) => c.pwm != null).length >= 4}
+                      apply={apply}
+                    />
                     <div className="setup-form">
                       {!rcChannels.some((c) => c.pwm != null) && <p className="cal-desc">No RC signal</p>}
                       {['ROLL', 'PITCH', 'THROTTLE', 'YAW'].map((axis) => {
@@ -1036,7 +1032,7 @@ export default function CalibrationDashboard({
                       })}
                     </div>
                     {mapped && (
-                      <details>
+                      <details open>
                         <summary>Stick monitor</summary>
                         <div
                           className="strip-card"
@@ -1088,8 +1084,8 @@ export default function CalibrationDashboard({
                         </div>
                       </details>
                     )}
-                    <details>
-                      <summary>All channels and ranges</summary>
+                    <details open={!mapped}>
+                      <summary>Receiver channels and captured ranges</summary>
                       {rcChannels.map((c) => (
                         <div className="setup-line" key={c.ch}>
                           <span>
@@ -1102,9 +1098,38 @@ export default function CalibrationDashboard({
                         </div>
                       ))}
                     </details>
-                    {section === 'radio' && (
-                      <RadioMapping id={key} enabled={ready && !active && setup?.indexed} apply={apply} />
-                    )}
+                    <details>
+                      <summary>Advanced · Capture channel ranges only</summary>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        {session?.type === 'radio' && session.state === 'Completed' && (
+                          <button
+                            className="btn-ghost"
+                            onClick={() =>
+                              write(async () =>
+                                apply(
+                                  await request('calibration/radio/preview', {
+                                    sessionId: session.sessionId,
+                                    channels: Object.entries<Fields>(session.radioEndpoints)
+                                      .filter(([, v]) => v.max - v.min > 400)
+                                      .map(([ch]) => ({ channel: Number(ch) })),
+                                  }),
+                                ),
+                              )
+                            }
+                          >
+                            Review captured ranges
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn-primary"
+                          disabled={!ready || active}
+                          onClick={() => startCalibrationWorkflow('radio')}
+                        >
+                          <Radio size={13} /> Capture endpoints
+                        </button>
+                      </div>
+                    </details>
                   </div>
                 )}
               </>

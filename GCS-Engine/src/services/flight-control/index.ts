@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { ManagedService, TypedEventBus } from '../../core/index.js';
 import type { CommandMicroservice } from '../../microservices/index.js';
@@ -11,6 +12,20 @@ import type { MavlinkRouter } from '../../protocol/index.js';
 import type { SecurityManager } from '../../security/index.js';
 import type { StorageRepositories } from '../../storage/index.js';
 import type { VehicleRegistry } from '../../vehicle/index.js';
+
+interface MotorPulse {
+  id: string;
+  motor: number;
+  session: object;
+  until: number;
+  phase: 'pending' | 'active' | 'uncertain' | 'stopping';
+  controller: AbortController;
+}
+
+interface MotorObservation {
+  prepare(): Promise<void>;
+  dispatch(time: number): void;
+}
 
 export interface FlightControlResult {
   txId: string;
@@ -43,11 +58,12 @@ export class FlightControlService implements ManagedService {
     private readonly security: SecurityManager,
     private readonly repos: StorageRepositories,
     private readonly eventBus: TypedEventBus,
+    private readonly approveMotor?: (key: VehicleKey, motor: number, percent: number, durationMs: number) => Promise<boolean>,
   ) {}
 
-  private assertFlightControlAllowed(vehicleKey: VehicleKey, action: string, auth: AuthorizationContext): void {
+  private assertFlightControlAllowed(vehicleKey: VehicleKey, action: string, auth: AuthorizationContext, motorApproved = false): void {
     this.security.assertAuthorized(auth, action, vehicleKey);
-    if (!this.security.getPolicy().allowFlightControlCommands) {
+    if (!motorApproved && !this.security.getPolicy().allowFlightControlCommands) {
       this.security.recordEvent('unauthorized_action', vehicleKey, `Flight control action '${action}' blocked by safety policy`);
       this.repos.appendAudit({
         action,
@@ -73,8 +89,10 @@ export class FlightControlService implements ManagedService {
     command: number,
     params: [number?, number?, number?, number?, number?, number?, number?],
     auth: AuthorizationContext,
+    motorApproved = false,
+    signal?: AbortSignal,
   ): Promise<FlightControlResult> {
-    this.assertFlightControlAllowed(vehicleKey, action, auth);
+    this.assertFlightControlAllowed(vehicleKey, action, auth, motorApproved && (command === 209 || command === 310));
     const session = this.vehicles.getSession(vehicleKey);
     const res = await this.msCommands.execute({
       vehicleKey,
@@ -84,6 +102,7 @@ export class FlightControlService implements ManagedService {
       command,
       params,
       idempotent: false,
+      signal,
     });
 
     const outcome: FlightControlResult = {
@@ -151,18 +170,75 @@ export class FlightControlService implements ManagedService {
       progress:result.progress<=100?result.progress:null};
   }
 
+  private readonly motorPulses = new Map<VehicleKey, MotorPulse>();
+
+  controlStatus() {
+    const now = Date.now();
+    const motorTests = Array.from(this.motorPulses, ([vehicleKey, pulse]) => ({
+      vehicleKey, id: pulse.id, motor: pulse.motor, phase: pulse.phase,
+      remainingMs: Math.max(0, pulse.until - now),
+    })).filter(test => test.remainingMs > 0);
+    return { flightCommands: this.security.getPolicy().allowFlightControlCommands, motorTests };
+  }
+
+  async stopMotorTest(key: VehicleKey, auth: AuthorizationContext, id?: string) {
+    const pulse = this.motorPulses.get(key);
+    const session = this.vehicles.getSession(key);
+    if (!pulse || (id !== undefined && id !== pulse.id) || pulse.session !== session ||
+        Date.now() >= pulse.until || session.adapter.family !== 'ardupilot')
+      throw new GcsError('PRECONDITION_FAILED', 'No active motor test for this controller session');
+    this.assertFlightControlAllowed(key, 'bench:motor:stop', auth, true);
+    if (pulse.phase === 'stopping') throw new GcsError('CONFLICT', 'Stop already requested');
+    // Start and stop share command 209. Interrupt a pending wait immediately.
+    // A late start ACK cannot establish that the motor stopped.
+    const ambiguous = pulse.phase !== 'active';
+    pulse.phase = 'stopping';
+    pulse.controller.abort();
+    try {
+      const result = await this.runFlightCommand(key, 'bench:motor:stop', 209, [pulse.motor,0,0,0,1,0], auth, true);
+      if (result.accepted && !ambiguous && this.motorPulses.get(key) === pulse) {
+        this.motorPulses.delete(key);
+        return result;
+      }
+      pulse.phase = 'uncertain';
+      return { ...result, accepted: false, message: 'Stop unconfirmed. Keep clear until motion has stopped.' };
+    } catch (error) {
+      pulse.phase = 'uncertain';
+      throw error;
+    }
+  }
+
   async testMotor(key: VehicleKey, request: {
     motor: number; percent: number; durationMs: number; propellersRemoved: true;
-  }, auth: AuthorizationContext) {
+  }, auth: AuthorizationContext, observation?: MotorObservation) {
     const test = z.strictObject({
       motor: z.number().int().min(1).max(12),
       percent: z.number().positive().max(10),
-      durationMs: z.number().int().min(100).max(2000),
+      durationMs: z.number().int().min(100).max(10000),
       propellersRemoved: z.literal(true),
     }).parse(request);
-    this.assertFlightControlAllowed(key, 'bench:motor', auth);
+    const original = this.vehicles.getSession(key);
+    let approved = false;
+    if (this.approveMotor) {
+      this.security.assertAuthorized(auth, 'bench:motor', key);
+      this.security.assertBenchIdle(key);
+      const before = this.vehicles.getSession(key);
+      if (before.state.armed !== false || before.connectionStatus !== 'connected' ||
+          Date.now() - before.lastHeartbeatAtMs > 2000 || !this.security.isVehicleTrusted(key))
+        throw new GcsError('PRECONDITION_FAILED', 'A trusted, fresh, disarmed controller is required');
+      approved = await this.approveMotor(key, test.motor, test.percent, test.durationMs);
+      if (!approved || before !== this.vehicles.getSession(key))
+        throw new GcsError('PRECONDITION_FAILED', 'Motor test cancelled or controller changed');
+    }
+    this.assertFlightControlAllowed(key, 'bench:motor', auth, approved);
+    if (observation) {
+      await observation.prepare();
+      this.assertFlightControlAllowed(key, 'bench:motor', auth, approved);
+    }
+    if (this.vehicles.getSession(key) !== original)
+      throw new GcsError('PRECONDITION_FAILED', 'Controller changed before motor test');
     const session = this.vehicles.getSession(key);
-    if (!this.security.getPolicy().allowBenchOutputs || !this.security.isVehicleTrusted(key)) {
+    if ((!approved && !this.security.getPolicy().allowBenchOutputs) || !this.security.isVehicleTrusted(key)) {
       throw new GcsError('UNAUTHORIZED', 'Bench outputs require separate enablement and a trusted vehicle');
     }
     this.security.assertBenchIdle(key);
@@ -171,15 +247,37 @@ export class FlightControlService implements ManagedService {
     }
     const family = session.adapter.family;
     if (family !== 'ardupilot' && family !== 'px4') throw new GcsError('UNSUPPORTED', 'Unknown motor test protocol');
+    if (family !== 'ardupilot' && test.durationMs > 2000)
+      throw new GcsError('VALIDATION_ERROR','This protocol supports short tests only');
     const seconds = test.durationMs / 1000;
     const action = 'bench:motor:' + test.motor;
+    const start = Date.now();
+    const until = start + test.durationMs;
+    const pulse: MotorPulse = {
+      id: randomUUID(), motor: test.motor, session, until, phase: 'pending', controller: new AbortController(),
+    };
     this.security.setBenchBusyUntil(key, Infinity);
     try {
-      return family === 'ardupilot'
-        ? await this.runFlightCommand(key, action, 209, [test.motor, 0, test.percent, seconds, 1, 0], auth)
-        : await this.runFlightCommand(key, action, 310, [test.percent / 100, seconds, 0, 0, test.motor], auth);
+      observation?.dispatch(start);
+      if (family === 'ardupilot') {
+        this.motorPulses.set(key, pulse);
+        setTimeout(() => {
+          if (this.motorPulses.get(key) === pulse) this.motorPulses.delete(key);
+        }, test.durationMs).unref();
+      }
+      const result = family === 'ardupilot'
+        ? await this.runFlightCommand(key, action, 209, [test.motor, 0, test.percent, seconds, 1, 0], auth, approved, pulse.controller.signal)
+        : await this.runFlightCommand(key, action, 310, [test.percent / 100, seconds, 0, 0, test.motor], auth, approved);
+      if (pulse.phase === 'pending' && this.motorPulses.get(key) === pulse) {
+        if (result.accepted) pulse.phase = 'active';
+        else this.motorPulses.delete(key);
+      }
+      return result;
+    } catch (error) {
+      if (pulse.phase === 'pending') pulse.phase = 'uncertain';
+      throw error;
     } finally {
-      this.security.setBenchBusyUntil(key, Date.now() + test.durationMs);
+      this.security.setBenchBusyUntil(key, until);
     }
   }
 
@@ -278,17 +376,52 @@ export class FlightControlService implements ManagedService {
     }
     this.assertFlightControlAllowed(vehicleKey, 'mission:set_current', auth);
     const session = this.vehicles.getSession(vehicleKey);
-    await this.router.sendMessage(session.identity.linkId, 'MISSION_SET_CURRENT', {
-      target_system: session.identity.systemId,
-      target_component: session.identity.componentId,
-      seq,
+    if (seq > 65535) throw new GcsError('VALIDATION_ERROR', 'Mission sequence out of range');
+    const age = Date.now() - session.lastHeartbeatAtMs;
+    if (!session.identity.trusted || !(age >= 0 && age <= 3000))
+      throw new GcsError('PRECONDITION_FAILED', 'Select an item on a trusted controller with a fresh heartbeat');
+    const waitForLoad = session.pendingMissionCount !== null;
+    await new Promise<void>((resolve, reject) => {
+      let sent = false;
+      const finish = (error?: unknown) => {
+        clearTimeout(timer);
+        off();
+        session.lifetime.signal.removeEventListener('abort', cancel);
+        if (error) reject(error);
+        else resolve();
+      };
+      const cancel = () => finish(new GcsError('CANCELLED', 'Controller changed during selection'));
+      const timer = setTimeout(() => finish(new GcsError('TIMEOUT', sent ?
+        'Current mission item unconfirmed' : 'Waiting for PX4 to load the uploaded mission. No selection sent.')), 4500);
+      const send = () => {
+        if (session.lifetime.signal.aborted || !session.identity.trusted ||
+            session.connectionStatus !== 'connected' || Date.now() - session.lastHeartbeatAtMs > 3000)
+          return cancel();
+        sent = true;
+        void this.router.sendMessage(session.identity.linkId, 'MISSION_SET_CURRENT', {
+          target_system: session.identity.systemId,
+          target_component: session.identity.componentId,
+          seq,
+        }).catch(finish);
+      };
+      const off = this.router.onPacket(({ linkId, packet }) => {
+        if (linkId !== session.identity.linkId || packet.sysId !== session.identity.systemId ||
+            packet.compId !== session.identity.componentId || packet.msgName !== 'MISSION_CURRENT') return;
+        if (!sent) {
+          if (session.pendingMissionCount === null) send();
+          return;
+        }
+        if (Number(packet.fields.seq) === seq) finish();
+      });
+      session.lifetime.signal.addEventListener('abort', cancel, { once: true });
+      if (!waitForLoad) send();
     });
     this.repos.appendAudit({
       action: 'mission:set_current',
       vehicleKey,
       actor: auth.actor,
       authorized: true,
-      outcome: 'sent',
+      outcome: 'confirmed',
       details: { seq },
       createdAtMs: Date.now(),
     });

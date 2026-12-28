@@ -1,3 +1,6 @@
+import {saveBytes} from '../api/browserFiles.ts';
+import {readKml,readShp,routeDraft,routeExport} from '../planning/routeFiles.ts';
+import { altitudeLabel } from '../planning/altitudeFrame.ts';
 import type { Fields } from '../contracts.ts';
 import type { Vehicle } from '../contracts.ts';
 import { MissionMetrics } from './MissionMetrics.tsx';
@@ -52,6 +55,11 @@ import './planner.css';
 
 const commands: Fields = {
   16: 'Waypoint',
+  18: 'Loiter turns',
+  82: 'Spline waypoint',
+  178: 'Change speed',
+  195: 'ROI location',
+  205: 'Mount control',
   31: 'Loiter to altitude',
   189: 'Land sequence start',
   17: 'Loiter',
@@ -68,14 +76,6 @@ const commands: Fields = {
   5003: 'Inclusion circle',
   5004: 'Exclusion circle',
   5100: 'Rally',
-};
-
-const FRAME_LABELS: Fields = {
-  0: 'AMSL',
-  2: 'Cmd',
-  3: 'Rel',
-  5: 'AMSL',
-  6: 'Terr',
 };
 
 interface PlannerProps {
@@ -413,6 +413,11 @@ export default function Planner({
   const receive = (data: any) => {
     const next = data.mission ? data : { ...draft, [data.type]: data };
     const t: MissionType = data.type ?? 'mission';
+    const importedHome = data.settings?.plannedHomePosition ?? data.plannedHomePosition;
+    if (t === 'mission' && importedHome) {
+      if (Math.abs(importedHome[0]) > 85) throw Error('Planned home is outside the map projection.');
+      next.settings = {...next.settings, plannedHomePosition: importedHome};
+    }
     if (
       types.some((k) =>
         next[k].items.some(
@@ -435,7 +440,7 @@ export default function Planner({
       setTerrain((old: Fields) => ({
         ...old,
         origin: null,
-        config: { ...old.config, homeM: data.settings?.plannedHomePosition?.[2] ?? NaN },
+        config: { ...old.config, homeM: importedHome?.[2] ?? NaN },
       }));
     }
     setDraft(t === 'mission' ? { ...next, pattern: data.pattern ?? null } : next);
@@ -489,7 +494,7 @@ export default function Planner({
       if (
         items.some(
           (p: Fields) =>
-            !commands[p.command] || (![0, 3, 5, 6].includes(p.frame) && !(p.command === 189 && p.frame === 2)),
+            !commands[p.command] || (![0, 3, 5, 6].includes(p.frame) && !([20, 178, 189, 205, 206].includes(p.command) && p.frame === 2)),
         )
       )
         throw Error('Unsupported command or terrain frame. Review in a compatible planner.');
@@ -524,8 +529,10 @@ export default function Planner({
         !(v.heartbeatAgeMs < 3000)
       )
         throw Error('Fresh trusted disarmed controller required');
-      await gcsApi.uploadMission(id!, plan);
-      return 'Controller acknowledged transfer. Download to inspect.';
+      const result = await gcsApi.uploadMission(id!, plan);
+      return result.verified === true
+        ? 'Upload verified against the controller.'
+        : 'Upload acknowledged. Download to verify before use.';
     });
 
   const fileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -533,6 +540,14 @@ export default function Planner({
     e.target.value = '';
     if (file)
       run(async () => {
+        if (/\.(kml|shp)$/i.test(file.name)) {
+          if (file.size > 8*1024*1024) throw Error('Split the geometry into smaller files.');
+          const points = /\.shp$/i.test(file.name) ? readShp(await file.arrayBuffer()) : readKml(await file.text());
+          const route = routeDraft(points,options.altitudeM);
+          if (confirm('Import ' + points.length + ' WGS84 waypoints? Confirm longitude/latitude in degrees and absolute heights in metres. 2D points use ' + options.altitudeM + ' m above home. Only geometry is imported.'))
+            receive(route);
+          return;
+        }
         if (file.name.toLowerCase().endsWith('.aero')) {
           if (file.size > 12 * 1024 * 1024) throw Error('Project exceeds 12 MB');
           receive(await unpackProject(await file.text(), station));
@@ -543,7 +558,21 @@ export default function Planner({
           : file.name.endsWith('.json')
             ? 'json'
             : 'wpl';
-        const { data } = await station('plans/import', { format, text: await file.text(), type });
+        const text = await file.text();
+        let firstRow: 'home' | 'action' | undefined;
+        if (format === 'wpl' && type === 'mission') {
+          const first = text.split(/\r?\n/).map(line => line.trim())
+            .filter(line => line && !line.startsWith('#'))[1]?.split(/\s+/);
+          if (first && Number(first[3]) === 16 && [0, 5].includes(Number(first[2]))) {
+            const location = first[8] + ', ' + first[9] + ' at ' + first[10] + ' m AMSL';
+            if (confirm('Use the first waypoint as planned home and exclude it from flight actions?\n' + location))
+              firstRow = 'home';
+            else if (confirm('Keep this waypoint as the first executable action?\n' + location))
+              firstRow = 'action';
+            else return;
+          }
+        }
+        const { data } = await station('plans/import', { format, text, type, firstRow });
         receive(data);
       });
   };
@@ -746,8 +775,15 @@ export default function Planner({
 
           {!editing && (
             <Section title="Import / Export">
-              <input type="file" accept=".aero,.plan,.json,.txt,.waypoints,.wpl" onChange={fileChange} />
+              <input type="file" accept=".aero,.plan,.json,.txt,.waypoints,.wpl,.kml,.shp" onChange={fileChange} />
               <div className="tool-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                {type==='mission' && (['kml','shp'] as const).map(format=>
+                  <button key={format} className="qgc-mini-btn" title="Export waypoint geometry only" onClick={()=>run(async()=>{
+                    const result=routeExport(draft.mission.items,terrain.config.homeM,format);
+                    if(typeof result==='string')download('route.kml',result);
+                    else saveBytes('route-shp.zip',result);
+                    return 'Exported waypoint geometry only. Use a plan file for commands.';
+                  })}>{format.toUpperCase()}</button>)}
                 {['plan', 'wpl', 'json'].map((format) => (
                   <button
                     key={format}
@@ -757,7 +793,10 @@ export default function Planner({
                       run(async () => {
                         const r = await station('plans/export', {
                           format,
-                          data: format === 'plan' ? bundle() : draft[type],
+                          data: format === 'plan' ? bundle()
+                            : type === 'mission' && draft.mission.plannedHomePosition
+                              ? {...draft.mission, plannedHomePosition: bundle().settings.plannedHomePosition}
+                              : draft[type],
                         });
                         download(type + '.' + format, r.text);
                       })
@@ -1370,7 +1409,7 @@ export default function Planner({
                           ? p.command >= 5003
                             ? `${p.param1 || 0}m`
                             : 'Vertex'
-                          : `${fmt(p.altM, 0)}m ${FRAME_LABELS[p.frame] ?? ''}`}
+                          : `${fmt(p.altM, 0)}m ${altitudeLabel(p.frame)}`}
                       </span>
                     </button>
 
@@ -1402,7 +1441,7 @@ export default function Planner({
 
                         <div className="qgc-editor-grid">
                           <div className="qgc-editor-row">
-                            <label>Altitude ({FRAME_LABELS[p.frame] ?? 'Rel'})</label>
+                            <label>Altitude ({altitudeLabel(p.frame)})</label>
                             <div className="qgc-input-suffix tabular">
                               <input
                                 type="number"

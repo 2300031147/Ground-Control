@@ -1,3 +1,5 @@
+import { regionalFormat } from '../api/locale.ts';
+import {PhotoMatch} from './PhotoMatch.tsx';
 import type { Fields, Vehicle, Snapshot } from '../contracts.ts';
 import { Support } from './Support.tsx';
 import { transferLogs } from '../api/logTransfer.ts';
@@ -308,7 +310,7 @@ export default function Analyze({ id, records, start, stop, controller, snapshot
               {records.length ? (
                 records.map((r: any) => (
                   <div key={r.recordingId}>
-                    {new Date(r.startedAtMs).toLocaleString()} · {r.vehicleKey} ·{' '}
+                    {new Date(r.startedAtMs).toLocaleString(regionalFormat)} · {r.vehicleKey} ·{' '}
                     {r.endedAtMs ? r.packetCount + ' packets' : 'Recording'} · {r.filePath}
                   </div>
                 ))
@@ -318,7 +320,7 @@ export default function Analyze({ id, records, start, stop, controller, snapshot
             </Section>
           );
         if (tab === 'support') return <Support controller={controller} snapshot={snapshot} />;
-        if (tab === 'geotag') return <Geo />;
+        if (tab === 'geotag') return <><PhotoMatch /><Geo /></>;
         if (!id) return <p>Connect a vehicle first.</p>;
         if (tab === 'inspect') return <Inspector id={id} />;
         if (tab === 'files') return <Files id={id} />;

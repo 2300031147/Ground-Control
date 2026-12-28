@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 
 // Fixed upstreams only. No credentials, redirects or user-specified URLs.
-async function download(url: string, limit: number, form?: URLSearchParams) {
+export async function download(url: string, limit: number, form?: URLSearchParams) {
   const result = await fetch(url, {
     ...(form ? { method: 'POST', body: form } : {}),
     headers: { 'User-Agent': 'AerovhynGCS/0.1 (manual route and firmware downloads)' },
@@ -134,7 +134,20 @@ export async function px4Stable(body: unknown) {
   if (!('file' in selection)) return catalog;
   const asset = catalog.images.find((i) => i.file === selection.file);
   if (!asset) throw new GcsError('CONFLICT', 'Reload the latest release before downloading');
-  const url = 'https://github.com/PX4/PX4-Autopilot/releases/download/' + catalog.release + '/' + asset.file;
+  return verifiedReleaseAsset(catalog.release, asset, selection.boardId);
+}
+
+export async function verifiedReleaseAsset(
+  release: string,
+  asset: { file: string; sha256: string; bytes: number },
+  boardId: number,
+) {
+  if (
+    !/^v[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)[0-9]+)?$/.test(release) ||
+    !px4Asset.safeParse(asset.file).success
+  )
+    throw new GcsError('VALIDATION_ERROR', 'Invalid PX4 release');
+  const url = 'https://github.com/PX4/PX4-Autopilot/releases/download/' + release + '/' + asset.file;
   const redirect = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(15000) });
   const to = new URL(redirect.headers.get('location') ?? '/', url);
   if (
@@ -150,7 +163,7 @@ export async function px4Stable(body: unknown) {
   const image = z
     .object({ board_id: z.int().positive(), image: z.string().min(1) })
     .parse(JSON.parse(bytes.toString()));
-  if (image.board_id !== selection.boardId)
+  if (image.board_id !== boardId)
     throw new GcsError('VALIDATION_ERROR', 'Image board ID ' + image.board_id + ' differs from requested board');
   return { url, boardId: image.board_id, sha256: asset.sha256, base64: bytes.toString('base64') };
 }

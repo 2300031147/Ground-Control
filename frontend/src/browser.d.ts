@@ -1,4 +1,5 @@
 interface Window {
+  readonly desktopVersion?: string;
   requestSerialAccess?: (path: string) => Promise<string>;
   showDirectoryPicker?(options?: { mode?: 'read' | 'readwrite' }): Promise<FileSystemDirectoryHandle>;
 }
