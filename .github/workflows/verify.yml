@@ -3,6 +3,19 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Audit production and development dependencies
+        run: |
+          for project in desktop GCS-Engine frontend; do
+            npm --prefix "$project" audit --package-lock-only --include=dev --include=optional --audit-level=moderate
+          done
   verify:
     strategy:
       fail-fast: false
@@ -17,6 +30,7 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: |
+            desktop/package-lock.json
             frontend/package-lock.json
             GCS-Engine/package-lock.json
       - if: runner.os == 'Linux'
@@ -56,3 +70,5 @@ jobs:
       - name: Launch local Electron on Linux
         if: runner.os == 'Linux'
         run: xvfb-run -a bash start-local.sh --smoke-test
+      - name: Check desktop packaging dependencies
+        run: node --test scripts/packaging.test.mjs
