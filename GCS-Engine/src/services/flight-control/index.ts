@@ -380,7 +380,7 @@ export class FlightControlService implements ManagedService {
     const age = Date.now() - session.lastHeartbeatAtMs;
     if (!session.identity.trusted || !(age >= 0 && age <= 3000))
       throw new GcsError('PRECONDITION_FAILED', 'Select an item on a trusted controller with a fresh heartbeat');
-    const waitForLoad = session.pendingMissionCount !== null;
+    const load = session.px4MissionLoad;
     await new Promise<void>((resolve, reject) => {
       let sent = false;
       const finish = (error?: unknown) => {
@@ -407,14 +407,16 @@ export class FlightControlService implements ManagedService {
       const off = this.router.onPacket(({ linkId, packet }) => {
         if (linkId !== session.identity.linkId || packet.sysId !== session.identity.systemId ||
             packet.compId !== session.identity.componentId || packet.msgName !== 'MISSION_CURRENT') return;
+        if (session.px4MissionLoad !== load)
+          return finish(new GcsError('CANCELLED', 'Mission changed during selection'));
         if (!sent) {
-          if (session.pendingMissionCount === null) send();
+          if (load?.ready) send();
           return;
         }
         if (Number(packet.fields.seq) === seq) finish();
       });
       session.lifetime.signal.addEventListener('abort', cancel, { once: true });
-      if (!waitForLoad) send();
+      if (!load || load.ready) send();
     });
     this.repos.appendAudit({
       action: 'mission:set_current',

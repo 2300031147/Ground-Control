@@ -143,9 +143,10 @@ export class VehicleRegistry implements ManagedService {
     if (!session || session.connectionStatus === 'disconnected') return;
     session.lastPacketAtMs = now;
 
-    if (packet.msgName === 'MISSION_CURRENT' && session.pendingMissionCount !== null &&
-        Number(packet.fields.total) === session.pendingMissionCount) {
-      session.pendingMissionCount = null;
+    const load = session.px4MissionLoad;
+    if (packet.msgName === 'MISSION_CURRENT' && load && !load.ready &&
+        now >= load.earliestReportAtMs && Number(packet.fields.total) === load.count) {
+      load.ready = true;
     }
     if (packet.msgName === 'AUTOPILOT_VERSION') {
       for (const [offset, size] of [[8, 8], [60, 18]] as const) {

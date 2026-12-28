@@ -54,7 +54,7 @@ export class VehicleSession {
   public lastHeartbeatAtMs: number;
   public lastPacketAtMs: number;
   public versionProbed = false;
-  public pendingMissionCount: number | null = null;
+  public px4MissionLoad: { count: number; earliestReportAtMs: number; ready: boolean } | null = null;
 
   constructor(
     params: {

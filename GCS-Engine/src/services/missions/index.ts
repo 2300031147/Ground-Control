@@ -13,6 +13,10 @@ import {
 import type { SecurityManager } from '../../security/index.js';
 import type { VehicleRegistry } from '../../vehicle/index.js';
 
+// PX4 can emit MISSION_CURRENT with the new count in the upload ACK burst,
+// before navigator accepts selection. Require a later matching status report.
+const PX4_MISSION_SETTLE_MS = 250;
+
 export type MissionPlanType = 'mission' | 'fence' | 'rally';
 
 export interface MissionPlanItem {
@@ -189,9 +193,13 @@ export class MissionDataService implements ManagedService {
     }
     checkSession();
     verifyItems(mavItems, reserveHome ? removeHome(readback) : readback, !preferInt, reserveHome);
-    // PX4 can acknowledge storage before its navigator has loaded the new mission.
-    if (plan.type === 'mission' && session.identity.firmwareFamily === 'px4')
-      session.pendingMissionCount = plan.items.length;
+    if (plan.type === 'mission' && session.identity.firmwareFamily === 'px4') {
+      session.px4MissionLoad = {
+        count: plan.items.length,
+        earliestReportAtMs: Date.now() + PX4_MISSION_SETTLE_MS,
+        ready: false,
+      };
+    }
     this.plans(vehicleKey).set(plan.type, structuredClone(plan));
   }
 
@@ -244,7 +252,7 @@ export class MissionDataService implements ManagedService {
     if (this.requireSafeChange(vehicleKey) !== session)
       throw new GcsError('CONFLICT', 'Controller changed during mission clear');
     const remaining = await this.downloadMission(vehicleKey, type);
-    if (type === 'mission' && !remaining.items.length) session.pendingMissionCount = null;
+    if (type === 'mission' && !remaining.items.length) session.px4MissionLoad = null;
     if (remaining.items.length) throw new GcsError('PROTOCOL_ERROR', 'Clear acknowledged but items remain');
   }
 

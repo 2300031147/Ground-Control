@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { setTimeout as wait } from 'node:timers/promises';
 import { createGcsEngine } from '../../src/index.js';
+import { planItem } from '../../src/services/missions/plan-file.js';
 import { createArduPilotSimulator } from '../../simulations/ardupilot/index.js';
 import { createPx4Simulator } from '../../simulations/px4/index.js';
 
@@ -36,6 +38,47 @@ describe('Flight Control & Mission Execution Service (Safety-Gated)', () => {
     await expect(gcs.flightControl.startMission(vKey, auth)).rejects.toThrow(/safety policy/i);
     expect(sim.armed).toBe(false);
     expect(gcs.commands.getCommandAuditLog(vKey).some((a) => a.outcome === 'blocked_by_safety_policy')).toBe(true);
+  });
+
+  it('waits for a later matching PX4 status and cancels selection across mission replacement', async () => {
+    const sim = createPx4Simulator({ sysId: 2 });
+    const port = await sim.startTcpServer(0);
+    const gcs = createGcsEngine({
+      dbPath: ':memory:', logLevel: 'silent', security: { allowFlightControlCommands: true },
+    });
+    await gcs.engine.start();
+    cleanups.push(async () => {
+      await gcs.engine.stop();
+      await sim.stop();
+    });
+    const key = 'px:2:1';
+    const auth = { authorized: true, actor: 'test' };
+    await gcs.connections.addLink({ id: 'px', type: 'tcp', mode: 'client', host: '127.0.0.1', port });
+    await gcs.connections.connect('px');
+    sim.emitHeartbeat();
+    await wait(75);
+    gcs.vehicles.trustVehicle(key, true);
+    const upload = (alt: number) => gcs.missions.uploadMission(key, {
+      type: 'mission', items: [planItem(0, 22, 20, 70, 30), planItem(1, 16, 20.01, 70, alt)],
+    }, auth);
+    const report = (total: number) => sim.sendMessage('MISSION_CURRENT', { seq: 0, total });
+    await upload(40);
+    const selection = gcs.flightControl.setCurrentMissionItem(key, 1, auth);
+    report(2);
+    await wait(325);
+    report(1);
+    await wait(75);
+    expect(sim.currentMissionSeq).toBe(0);
+    report(2);
+    await selection;
+    expect(sim.currentMissionSeq).toBe(1);
+
+    await upload(50);
+    const pending = gcs.flightControl.setCurrentMissionItem(key, 0, auth);
+    await upload(60);
+    report(2);
+    await expect(pending).rejects.toThrow(/mission changed/i);
+    expect(sim.currentMissionSeq).toBe(1);
   });
 
   it('executes arm/disarm, mode changes, takeoff, land, RTL, goto, and mission start when explicitly enabled in isolated simulation', async () => {
