@@ -151,103 +151,15 @@ export default function TelemetryHudCard({ snapshot, source, imperial, videoStre
           )}
         </div>
       ) : (
-        <div className="hud-minimized-row">
-          <button
-            type="button"
-            className="glass-panel hud-camera-pill-btn"
-            onClick={() => setCameraOpen(true)}
-            title="Show camera feed"
-            aria-label="Show camera feed"
-          >
-            <Camera size={16} />
-          </button>
-
-          {infoOpen ? (
-            <div className="glass-panel hud-telemetry-card hud-dock-card">
-              <div className="hud-info-section">
-                <button
-                  type="button"
-                  className="hud-info-toggle"
-                  onClick={() => setInfoOpen(false)}
-                  aria-expanded="true"
-                  title="Collapse telemetry info"
-                >
-                  <span>Telemetry</span>
-                  <ChevronDown size={13} />
-                </button>
-
-                <div className="hud-tile">
-                  <Crosshair size={14} />
-                  <span className="hud-tile-label">Bearing</span>
-                  <span className="hud-tile-val">{bearingText}</span>
-                </div>
-
-                <div className="hud-pair">
-                  <div className="hud-tile">
-                    <div className="hud-tile-icon">
-                      <MapPin size={13} />
-                    </div>
-                    <div>
-                      <div className="hud-tile-label">Ground Distance</div>
-                      <div className="hud-tile-val">{distText}</div>
-                    </div>
-                  </div>
-
-                  <div className="hud-tile">
-                    <div className="hud-tile-icon">
-                      <Flag size={13} />
-                    </div>
-                    <div>
-                      <div className="hud-tile-label">Wind speed</div>
-                      <div className="hud-tile-val">{'—'} m/s</div>
-                    </div>
-                  </div>
-
-                  <div className="hud-tile">
-                    <div className="hud-tile-icon">
-                      <Gauge size={13} />
-                    </div>
-                    <div>
-                      <div className="hud-tile-label">Ground speed</div>
-                      <div className="hud-tile-val">{groundSpeedText}</div>
-                    </div>
-                  </div>
-
-                  <div className="hud-tile">
-                    <div className="hud-tile-icon">
-                      <Wind size={13} />
-                    </div>
-                    <div>
-                      <div className="hud-tile-label">Air speed</div>
-                      <div className="hud-tile-val">{airSpeedText}</div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <button
-              type="button"
-              className="glass-panel hud-info-bar hud-info-bar-floating"
-              onClick={() => setInfoOpen(true)}
-              aria-expanded="false"
-              title="Expand telemetry info"
-            >
-              <span className="hud-bar-metrics">
-                <span>
-                  <Crosshair size={11} /> {bearingText}
-                </span>
-                <span>
-                  <MapPin size={11} /> {distText}
-                </span>
-                <span>
-                  <Gauge size={11} /> {groundSpeedText}
-                </span>
-              </span>
-              <ChevronUp size={13} />
-            </button>
-          )}
-        </div>
+        <button
+          type="button"
+          className="glass-panel hud-camera-pill-btn"
+          onClick={() => setCameraOpen(true)}
+          title="Show camera & telemetry"
+          aria-label="Show camera and telemetry"
+        >
+          <Camera size={16} />
+        </button>
       )}
     </div>
   );

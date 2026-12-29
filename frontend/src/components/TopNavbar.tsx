@@ -9,14 +9,39 @@ import {
   HelpCircle,
   SlidersHorizontal,
   PlayCircle,
-  Wifi,
-  WifiOff,
   Bell,
   Sun,
   Moon,
   LogIn,
 } from 'lucide-react';
 import { getInitials } from './LoginModal.tsx';
+
+function PlugIcon({ connected }: { connected: boolean }) {
+  const color = connected ? '#22C55E' : '#EF4444';
+  return (
+    <svg
+      width="17"
+      height="17"
+      viewBox="0 0 24 24"
+      fill={color}
+      aria-hidden="true"
+      style={{ display: 'block', transition: 'fill 0.15s ease' }}
+    >
+      <g transform="rotate(-45 12 12)">
+        <g transform={connected ? 'translate(0.9 0)' : 'translate(-1.3 0)'}>
+          <rect x="0.2" y="10.7" width="4.6" height="2.6" rx="0.6" />
+          <path d="M9.6 6.7A5.3 5.3 0 0 0 9.6 17.3Z" />
+          <rect x="9.6" y="8.5" width="3.7" height="2" rx="1" />
+          <rect x="9.6" y="13.5" width="3.7" height="2" rx="1" />
+        </g>
+        <g transform={connected ? 'translate(-2.4 0)' : 'translate(1.2 0)'}>
+          <path d="M14.4 6.7A5.3 5.3 0 0 1 14.4 17.3Z" />
+          <rect x="19.2" y="10.7" width="4.6" height="2.6" rx="0.6" />
+        </g>
+      </g>
+    </svg>
+  );
+}
 
 const NAV_ITEMS = [
   { id: 'mission', label: 'Mission Control', icon: Home },
@@ -33,7 +58,7 @@ interface TopNavbarProps {
   activeTab: string;
   liveLabel: string;
   onSelectTab: (value: string) => void;
-  backendStatus: string;
+  hasConnections: boolean;
   onOpenConnectionDrawer: () => void;
   onOpenAlertsDrawer: () => void;
   alertCount: number;
@@ -47,7 +72,7 @@ export default function TopNavbar({
   activeTab,
   liveLabel,
   onSelectTab,
-  backendStatus,
+  hasConnections,
   onOpenConnectionDrawer,
   onOpenAlertsDrawer,
   alertCount,
@@ -56,7 +81,6 @@ export default function TopNavbar({
   operatorSession,
   onOpenLoginModal,
 }: TopNavbarProps) {
-  const isConnected = backendStatus === 'connected';
 
   return (
     <header className="top-navbar">
@@ -134,11 +158,14 @@ export default function TopNavbar({
           className="nav-icon-pill"
           onClick={onOpenConnectionDrawer}
           title={
-            isConnected ? 'GCS-Engine Connected (Click to manage links)' : 'Offline — Click to connect GCS-Engine'
+            hasConnections
+              ? 'Connected (Click to manage links)'
+              : 'No active connections — Click to manage links'
           }
+          aria-label={hasConnections ? 'Connections active' : 'No active connections'}
         >
-          {isConnected ? <Wifi size={16} color="#4ADE80" /> : <WifiOff size={16} />}
-          <span className="status-dot" style={{ background: isConnected ? '#4ADE80' : '#F59E0B' }} />
+          <PlugIcon connected={hasConnections} />
+          <span className="status-dot" style={{ background: hasConnections ? '#22C55E' : '#EF4444' }} />
         </button>
 
         <button

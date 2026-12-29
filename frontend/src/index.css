@@ -889,12 +889,6 @@ button {
   bottom: auto;
 }
 
-.hud-minimized-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-}
-
 .hud-camera-pill-btn {
   width: 40px;
   height: 40px;
@@ -984,15 +978,6 @@ button {
 .hud-info-bar:hover {
   border-color: var(--border-strong);
   background: var(--nav-hover-bg);
-}
-
-.hud-info-bar-floating {
-  width: auto;
-  height: 40px;
-  border-radius: 11px;
-  padding: 0 12px;
-  background: var(--bg-glass);
-  border-color: var(--border-strong);
 }
 
 .hud-bar-metrics {

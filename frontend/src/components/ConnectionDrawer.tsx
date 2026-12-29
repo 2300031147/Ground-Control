@@ -146,16 +146,14 @@ function UsbStatus({ links }: { links: any }) {
   );
 }
 import React, { useState } from 'react';
-import { X, Wifi, Plus, Trash2, RefreshCw, AlertTriangle } from 'lucide-react';
-import { gcsApi, getGcsConfig, nativeDevHost, saveGcsConfig } from '../api/gcsClient.ts';
+import { X, Plus, Trash2, AlertTriangle } from 'lucide-react';
+import { gcsApi } from '../api/gcsClient.ts';
 
 interface ConnectionDrawerProps {
   mode: any;
   onClose: () => void;
   backendStatus: string;
-  backendError: string;
   links: any;
-  onReconnect: () => void;
   onAddLink: (config: Fields) => void;
   onConnectLink: (value: string) => void;
   onDisconnectLink: (value: string) => void;
@@ -167,18 +165,13 @@ export default function ConnectionDrawer({
   mode, // 'connection' | 'alerts'
   onClose,
   backendStatus,
-  backendError,
   links,
-  onReconnect,
   onAddLink,
   onConnectLink,
   onDisconnectLink,
   onRemoveLink,
   alerts,
 }: ConnectionDrawerProps) {
-  const cfg = getGcsConfig();
-  const [baseUrl, setBaseUrl] = useState(cfg.baseUrl);
-  const [token, setToken] = useState(cfg.token);
   const [newLinkId, setNewLinkId] = useState('udp-link');
   const [newLinkType, setNewLinkType] = useState('udp');
   const [newPort, setNewPort] = useState('14550');
@@ -192,12 +185,6 @@ export default function ConnectionDrawer({
         .then((r) => setDevices(r.devices))
         .catch(() => setDevices([]));
   }, [newLinkType]);
-
-  const handleSave = (e: any) => {
-    e.preventDefault();
-    saveGcsConfig(baseUrl, token);
-    onReconnect();
-  };
 
   return (
     <div className="drawer-backdrop" onClick={onClose}>
@@ -232,66 +219,7 @@ export default function ConnectionDrawer({
           </div>
         ) : (
           <>
-            <div className="station-card" style={{ cursor: 'default' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
-                  <Wifi size={15} color={backendStatus === 'connected' ? '#4ADE80' : '#F59E0B'} />
-                  Backend Status
-                </span>
-                <span
-                  className="status-chip"
-                  style={{
-                    color: backendStatus === 'connected' ? '#4ADE80' : '#F59E0B',
-                  }}
-                >
-                  {backendStatus === 'connected' ? 'CONNECTED' : 'OFFLINE'}
-                </span>
-              </div>
-              {backendError && (
-                <div style={{ marginTop: 6, fontSize: 10.5, color: '#9CA3AF' }}>
-                  {backendError}. Start backend with <code>npm run start:server</code> inside{' '}
-                  <code>GCS-Engine</code>.
-                </div>
-              )}
-            </div>
-
             {backendStatus === 'connected' && <UsbStatus links={links} />}
-            {nativeDevHost ? <small>USB discovery runs on the host. Restart the Windows launcher if the engine is offline.</small> : <form
-              onSubmit={handleSave}
-              className="station-card"
-              style={{ cursor: 'default', display: 'flex', flexDirection: 'column', gap: 10 }}
-            >
-              <div style={{ fontWeight: 600, fontSize: 12 }}>API Endpoint &amp; Bearer Token</div>
-              <div>
-                <div className="spec-label" style={{ marginBottom: 4 }}>
-                  HTTP BASE URL
-                </div>
-                <div className="param-pill">
-                  <input
-                    className="param-input"
-                    value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
-                    placeholder="Same-origin (/api) or http://127.0.0.1:48080"
-                  />
-                </div>
-              </div>
-              <div>
-                <div className="spec-label" style={{ marginBottom: 4 }}>
-                  GCS_API_TOKEN
-                </div>
-                <div className="param-pill">
-                  <input
-                    className="param-input"
-                    type="password"
-                    value={token}
-                    onChange={(e) => setToken(e.target.value)}
-                  />
-                </div>
-              </div>
-              <button type="submit" className="btn-primary">
-                <RefreshCw size={13} /> Save &amp; Reconnect
-              </button>
-            </form>}
             <div
               className="station-card"
               style={{ cursor: 'default', display: 'flex', flexDirection: 'column', gap: 10 }}

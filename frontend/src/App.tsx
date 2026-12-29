@@ -64,7 +64,6 @@ export default function App() {
   // Backend connectivity & real MAVLink state
   const {
     backendStatus,
-    backendError,
     links,
     liveVehicles,
     activeVehicleKey,
@@ -285,6 +284,10 @@ export default function App() {
       clearInterval(timer);
     };
   }, [online, activeVehicleKey, activeTab, showToast]);
+  const hasConnections =
+    backendStatus === 'connected' &&
+    (links.some((link) => link.state === 'connected') || liveVehicles.some((v) => isLive(v)));
+
   return (
     <div className="app-shell">
       {controls.motorTests.length > 0 && (
@@ -302,7 +305,7 @@ export default function App() {
       <TopNavbar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
-        backendStatus={backendStatus}
+        hasConnections={hasConnections}
         onOpenConnectionDrawer={() => setDrawerMode('connection')}
         onOpenAlertsDrawer={() => setDrawerMode('alerts')}
         alertCount={messages.length}
@@ -580,10 +583,8 @@ export default function App() {
           mode={drawerMode}
           onClose={() => setDrawerMode(null)}
           backendStatus={backendStatus}
-          backendError={backendError}
           links={links}
           alerts={messages}
-          onReconnect={() => reconnect((n) => n + 1)}
           onAddLink={async (payload: Fields) => {
             try {
               await gcsApi.addLink(payload);
