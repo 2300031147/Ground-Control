@@ -1607,3 +1607,29 @@ button {
   overflow-wrap: anywhere;
 }
 .motor-test-status .btn-primary { background: #bd2d23; color: white; white-space: nowrap; }
+
+.usb-scan-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.controller-scan {
+  display: grid;
+  gap: 6px;
+}
+.controller-scan .btn-primary {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+}
+.controller-scan small {
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.controller-scan small[role="alert"] {
+  color: #f59e0b;
+}

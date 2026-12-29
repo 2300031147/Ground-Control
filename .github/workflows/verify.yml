@@ -72,3 +72,6 @@ jobs:
         run: xvfb-run -a bash start-local.sh --smoke-test
       - name: Check desktop packaging dependencies
         run: node --test scripts/packaging.test.mjs
+      - name: Check Docker development UI with the host engine
+        if: runner.os == 'Linux'
+        run: node start-local.mjs --docker --smoke-test

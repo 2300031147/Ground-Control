@@ -75,6 +75,7 @@ export class UsbDiscovery {
   }
   status() {
     return {
+      runtime: process.env.GCS_CONTAINER === 'docker' ? 'docker' : process.platform,
       enabled: this.enabled,
       radios: this.radios,
       error: this.error,
@@ -89,6 +90,18 @@ export class UsbDiscovery {
         accessDenied,
       })),
     };
+  }
+  // Refresh the OS inventory without changing discovery preferences, clearing
+  // identity conflicts or restarting healthy links.
+  async rescan() {
+    await this.pending;
+    if (this.enabled) {
+      for (const port of this.records.values()) {
+        if (port.state === 'retry') port.retry = 0;
+      }
+      await this.scan();
+    }
+    return this.status();
   }
   async configure(enabled: boolean, radios = this.radios) {
     this.radios = radios;

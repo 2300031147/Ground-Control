@@ -66,6 +66,7 @@ it.each([cube, {path:'COM15',pnpId:'USB\\VID_2DAE&PID_1058&MI_00\\123',serialNum
     expect(g.connections.getLinkStats(id).bytesSent).toBeGreaterThan(0);
     await usb.scan();
     expect(usb.status().ports[0]?.state).toBe('connected');
+    await expect(usb.rescan()).resolves.toMatchObject({ ports: [{ state: 'connected', linkId: id }] });
     expect(g.vehicles.listVehicles()[0]?.identity.trusted).toBe(false);
     port!.emit('data',Buffer.from(encoder.encode('AUTOPILOT_VERSION',{
       board_version:1063*65536+1,vendor_id:0x2dae,product_id:0x1058,
@@ -75,6 +76,7 @@ it.each([cube, {path:'COM15',pnpId:'USB\\VID_2DAE&PID_1058&MI_00\\123',serialNum
     await g.connections.disconnect(id);
     await usb.scan();
     expect(usb.status().ports[0]?.state).toBe('paused');
+    await expect(usb.rescan()).resolves.toMatchObject({ ports: [{ state: 'paused', linkId: id }] });
     attached = false;
     await usb.scan();
     expect(g.connections.listLinks()).toHaveLength(0);
@@ -82,6 +84,7 @@ it.each([cube, {path:'COM15',pnpId:'USB\\VID_2DAE&PID_1058&MI_00\\123',serialNum
     await usb.scan();
     expect(usb.status().ports[0]?.linkId).not.toBe(id);
     await usb.configure(false);
+    await expect(usb.rescan()).resolves.toMatchObject({ enabled: false, ports: [] });
     expect(g.connections.listLinks()).toHaveLength(0);
     await g.connections.addLink({ type: 'serial', id: 'manual', path: cube.path, baudRate: 57600 });
     await usb.configure(true);

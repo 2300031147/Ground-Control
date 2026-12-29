@@ -1,18 +1,24 @@
-import { vehicleFamily } from './firmwareTargets.ts';
+import { crossFlightUsb, vehicleFamily } from './firmwareTargets.ts';
 import type { Vehicle } from '../contracts.ts';
 import { isLive } from '../api/controllers.ts';
 export type Stack = 'ardupilot' | 'px4';
+export type RadioLinkModel = 'CrossFlight' | 'CrossFlight-CE';
+export interface RadioLinkProbe {
+  usbModel: RadioLinkModel;
+  model?: RadioLinkModel;
+  installed?: { family: string; version: string };
+}
 export interface Release {
   id: string;
   model: string;
   family: string;
   version: string;
-  channel: 'Stable' | 'Beta' | 'Previous' | 'Development';
+  channel: 'Stable' | 'Beta' | 'Previous' | 'Development' | 'RadioLink';
   size?: number;
 }
 export interface Device {
   path: string;
-  firmwareModel?: 'CrossFlight' | 'mini-pix';
+  firmwareModel?: RadioLinkModel | 'mini-pix' | 'conflict';
   serialNumber: string;
   vendorId: string;
   productId?: string;
@@ -20,6 +26,7 @@ export interface Device {
   manufacturer?: string;
 }
 export interface Probe {
+  radioLink?: RadioLinkProbe;
   port: string;
   serial: string;
   boardId: number;
@@ -86,6 +93,10 @@ export function rebootStatus(
   if (!vehicle) return null;
   const { firmwareFamily, firmwareVersion: version, hardware } = vehicle.identity;
   const image = installed.image;
+  if (image.channel === 'RadioLink' && (matches[0]?.firmwareModel === 'mini-pix' ||
+      matches[0]?.firmwareModel === 'conflict' ||
+      (crossFlightUsb(matches[0]) === 'CrossFlight-CE' && image.model !== 'CrossFlight-CE')))
+    return 'CrossFlight model differs after restart. Check the USB device.';
   if (firmwareFamily !== image.stack || (hardware?.apjBoardId && hardware.apjBoardId !== image.boardId))
     return 'Controller identity differs after restart. Check the USB device.';
   if (image.stack === 'ardupilot' && image.family !== 'Custom') {

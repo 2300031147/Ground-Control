@@ -1,6 +1,9 @@
 import type { UsbDiscovery } from './usb.js';
 import { classifyUsb } from './usbIdentity.js';
-import { assertUsbFirmwareTarget, usbFirmwareModel } from '../services/firmware-flash/compatibility.js';
+import { assertUsbFirmwareTarget, radioLinkIdentity, usbFirmwareModel } from '../services/firmware-flash/compatibility.js';
+import {
+  assertRadioLinkSelection, radioLinkModels, type RadioLinkProbe, type RadioLinkSelection,
+} from '../services/firmware-flash/radiolink.js';
 import { inspectDfu } from '../services/firmware-flash/dfu.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -14,6 +17,11 @@ const review = z.strictObject({
   session: z.uuid().optional(),
   skipMatching: z.boolean().optional(),
   verifyInstalled: z.boolean().optional(),
+  radioLink: z.strictObject({
+    model: z.enum(radioLinkModels),
+    releaseId: z.string().regex(/^[0-9a-f]{64}$/),
+    confirmModelAndBootloader: z.literal(true),
+  }).optional(),
   port,
   boardId: z.int().positive(),
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
@@ -31,7 +39,9 @@ export class Recovery {
     id: string;
     serial: string;
     timer: NodeJS.Timeout;
+    initialModel?: ReturnType<typeof usbFirmwareModel>;
     probe?: {
+      radioLink?: RadioLinkProbe;
       port: string;
       boardId: number;
       boardRev: number;
@@ -63,12 +73,18 @@ export class Recovery {
     try {
       const devices = await g.connections.listSerialDevices();
       const device = devices.find((d) => d.path === port && d.serialNumber === serial);
-      assertUsbFirmwareTarget(device);
       if (devices.filter((d) => d.serialNumber === serial && classifyUsb(d).recoveryEligible).length > 1)
         throw new GcsError('CONFLICT', 'Multiple boards have this USB serial number. Disconnect the others.');
       if (!device || !classifyUsb(device).recoveryEligible)
         throw new GcsError('PRECONDITION_FAILED', 'Select the direct USB controller again.');
       const link = this.usb.status().ports.find((d) => d.path === port && !d.radio);
+      const live = g.vehicles.listVehicles().find(v => v.connectionStatus === 'connected' &&
+        v.identity.linkId === link?.linkId && v.identity.componentId === 1);
+      const hardware = live?.identity.hardware;
+      const reported = hardware?.vendorId === 0x8836 && hardware.productId === 0x1717 ? 'CrossFlight' : undefined;
+      const initialModel = radioLinkIdentity(device, reported) ?? usbFirmwareModel(device);
+      if (initialModel && hardware?.apjBoardId && hardware.apjBoardId !== 3)
+        throw new GcsError('CONFLICT', 'Connected controller and USB label report different boards.');
       if (
         g.vehicles
           .listVehicles()
@@ -97,7 +113,7 @@ export class Recovery {
         this.endSession();
       }, 300000);
       timer.unref();
-      this.session = { id, serial, timer };
+      this.session = { id, serial, timer, initialModel };
       return { session: id };
     } catch (e) {
       this.usb.resume();
@@ -113,14 +129,19 @@ export class Recovery {
     this.pending = undefined;
     if (g.vehicles.listVehicles().some((v) => v.connectionStatus === 'connected'))
       throw new GcsError('PRECONDITION_FAILED', 'Waiting for vehicle links to close.');
-    const device = (await g.connections.listSerialDevices()).find(
+    const devices = await g.connections.listSerialDevices();
+    const device = devices.find(
       (d) => d.path === params.port && d.serialNumber === session.serial,
     );
     if (!device?.vendorId || !classifyUsb(device).recoveryEligible || g.connections.serialInUse(device.path))
       throw new GcsError('PRECONDITION_FAILED', 'Reconnect the selected USB controller in bootloader mode.');
-    assertUsbFirmwareTarget(device);
+    if (devices.filter(d => d.serialNumber === session.serial && classifyUsb(d).recoveryEligible).length !== 1)
+      throw new GcsError('CONFLICT', 'Multiple boards share the selected serial number.');
+    const vendor = radioLinkIdentity(device, session.initialModel);
     session.timer.refresh();
-    const info = await g.firmwareFlash.identify(device.path);
+    const info = vendor ? await g.firmwareFlash.identify(device.path, vendor) : await g.firmwareFlash.identify(device.path);
+    if (vendor && (!('radioLink' in info) || !info.radioLink))
+      throw new GcsError('UNSUPPORTED', 'Could not verify the CrossFlight bootloader. Use RadioLink recovery.');
     session.probe = { ...info, port: device.path, vendorId: device.vendorId, productId: device.productId };
     this.state = 'identified';
     return { ...info, serial: session.serial, port: device.path };
@@ -134,6 +155,7 @@ export class Recovery {
     vendorId: string;
     productId: string | undefined;
     geometry: { boardRev: number; flashSize: number; externalCapacity?: number };
+    radioLink?: RadioLinkSelection;
     bytes: Buffer;
     boardId: number;
   };
@@ -207,8 +229,20 @@ export class Recovery {
           throw new GcsError('UNAUTHORIZED', 'Inspect again before erasing');
       }
       const path = b?.port ?? previous!.port;
-      const device = (await g.connections.listSerialDevices()).find((d) => d.path === path);
-      assertUsbFirmwareTarget(device, b?.boardId ?? previous?.boardId);
+      const devices = await g.connections.listSerialDevices();
+      const device = devices.find((d) => d.path === path);
+      const probe = this.session?.probe;
+      const selection = b ? b.radioLink : previous?.radioLink;
+      const vendor = probe?.radioLink;
+      assertUsbFirmwareTarget(device, b?.boardId ?? previous?.boardId, vendor?.usbModel);
+      if (vendor || selection) {
+        if (!vendor || !selection || !device || (b && (!b.skipMatching || b.verifyInstalled)) ||
+            (b && b.sha256 !== selection.releaseId) ||
+            radioLinkIdentity(device, this.session?.initialModel) !== vendor.usbModel ||
+            devices.filter(d => d.serialNumber === device.serialNumber && classifyUsb(d).recoveryEligible).length !== 1)
+          throw new GcsError('CONFLICT', 'Identify one CrossFlight and confirm its official RadioLink package.');
+        assertRadioLinkSelection(vendor, selection);
+      }
       const classification = device && classifyUsb(device);
       if (classification?.adapter)
         throw new GcsError(
@@ -231,7 +265,6 @@ export class Recovery {
       if (g.vehicles.listVehicles().some((v) => v.connectionStatus === 'connected'))
         throw new GcsError('PRECONDITION_FAILED', 'Disconnect vehicle links before recovery');
       if (g.connections.serialInUse(path)) throw new GcsError('CONFLICT', 'Close the USB telemetry link first.');
-      const probe = this.session?.probe;
       if (
         probe &&
         (probe.port !== path ||
@@ -249,6 +282,7 @@ export class Recovery {
       const result = await g.firmwareFlash.flashFirmware({
         portPath: path,
         usbDevice: device,
+        radioLink: vendor && selection ? { probe: vendor, selection } : undefined,
         firmwareBytes: bytes,
         expectedBoardId: b?.boardId ?? previous!.boardId,
         inspectOnly: inspect,
@@ -269,9 +303,10 @@ export class Recovery {
       }
       if (!inspect) {
         this.state = 'verified';
+        const verifiedAt = Date.now();
         this.usb?.expectRestart?.(device.serialNumber);
         this.endSession();
-        return result;
+        return { ...result, verifiedAt };
       }
       const ticket = randomUUID(),
         expires = Date.now() + 60000;
@@ -285,6 +320,7 @@ export class Recovery {
         geometry: { boardRev: result.boardRev, flashSize: result.flashSize,
           externalCapacity: 'externalCapacity' in result ? result.externalCapacity : undefined },
         bytes,
+        radioLink: selection,
         boardId: image.boardId,
       };
       this.state = 'review';

@@ -3,6 +3,7 @@ import { request } from './http.ts';
 const ENV_BASE_URL = import.meta.env?.VITE_GCS_API_URL;
 const DEFAULT_BASE_URL = ENV_BASE_URL !== undefined ? ENV_BASE_URL : 'http://127.0.0.1:48080';
 const DEFAULT_TOKEN = import.meta.env?.VITE_GCS_API_TOKEN || 'dev-local-secret-token-change-me';
+export const nativeDevHost = import.meta.env?.VITE_GCS_NATIVE_HOST === 'true';
 
 export function getActiveActor() {
   try {
@@ -18,6 +19,8 @@ export function getActiveActor() {
 }
 
 export function getGcsConfig() {
+  // The Windows Docker launcher creates a new local engine and token each time.
+  if (nativeDevHost) return { baseUrl: DEFAULT_BASE_URL, token: DEFAULT_TOKEN };
   const storedUrl = localStorage.getItem('gcs_base_url');
   return {
     baseUrl: storedUrl !== null ? storedUrl : DEFAULT_BASE_URL,

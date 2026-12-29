@@ -1,5 +1,6 @@
 import type { Fields } from '../contracts.ts';
 import { station, useRead, useTask } from './Tools.tsx';
+import { ControllerScan } from './ControllerScan.tsx';
 function UsbStatus({ links }: { links: any }) {
   const { data, error } = useRead('usb', 1300);
   const { run, feedback, busy } = useTask();
@@ -10,7 +11,10 @@ function UsbStatus({ links }: { links: any }) {
     });
   return (
     <section className="station-card tools" style={{ display: 'grid', gap: 8, cursor: 'default' }}>
-      <strong>USB controllers and telemetry radios</strong>
+      <div className="usb-scan-heading">
+        <strong>USB controllers and telemetry radios</strong>
+        <ControllerScan />
+      </div>
       {data && (
         <>
           <label>
@@ -122,7 +126,9 @@ function UsbStatus({ links }: { links: any }) {
             </div>
           ))}
           {data.enabled && !data.ports.length && !data.candidates?.length && (
-            <p>Waiting for USB controller or radio</p>
+            data.runtime === 'docker' ? (
+              <p>The engine runs in Docker. For Windows COM ports, run <code>start-docker-windows.cmd</code> on Windows and open the address it prints.</p>
+            ) : <p>Waiting for USB controller or radio</p>
           )}
           {data.ports.some((p: any) => ['retry', 'paused'].includes(p.state)) && (
             <button onClick={() => set(true)}>Retry USB connections</button>
@@ -137,7 +143,7 @@ function UsbStatus({ links }: { links: any }) {
 }
 import React, { useState } from 'react';
 import { X, Wifi, Plus, Trash2, RefreshCw, AlertTriangle } from 'lucide-react';
-import { gcsApi, getGcsConfig, saveGcsConfig } from '../api/gcsClient.ts';
+import { gcsApi, getGcsConfig, nativeDevHost, saveGcsConfig } from '../api/gcsClient.ts';
 
 interface ConnectionDrawerProps {
   mode: any;
@@ -245,7 +251,8 @@ export default function ConnectionDrawer({
               )}
             </div>
 
-            <form
+            {backendStatus === 'connected' && <UsbStatus links={links} />}
+            {nativeDevHost ? <small>USB discovery runs on the host. Restart the Windows launcher if the engine is offline.</small> : <form
               onSubmit={handleSave}
               className="station-card"
               style={{ cursor: 'default', display: 'flex', flexDirection: 'column', gap: 10 }}
@@ -280,9 +287,7 @@ export default function ConnectionDrawer({
               <button type="submit" className="btn-primary">
                 <RefreshCw size={13} /> Save &amp; Reconnect
               </button>
-            </form>
-            {backendStatus === 'connected' && <UsbStatus links={links} />}
-
+            </form>}
             <div
               className="station-card"
               style={{ cursor: 'default', display: 'flex', flexDirection: 'column', gap: 10 }}

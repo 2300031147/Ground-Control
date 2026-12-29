@@ -422,6 +422,8 @@ export default function App() {
               )}
             </div>
             <DockingSidebar
+              backendConnected={backendStatus === 'connected'}
+              openConnections={() => setDrawerMode('connection')}
               searchQuery={searchQuery}
               onSearchChange={setSearchQuery}
               liveVehicles={backendStatus === 'connected' ? liveVehicles : []}

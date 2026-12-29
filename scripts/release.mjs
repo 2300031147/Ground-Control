@@ -29,12 +29,12 @@ const builds = ['linux-x64.AppImage', 'source.zip', 'windows-x64.exe'].map((suff
   alias: suffix === 'source.zip' ? '../../Aerovhyn-GCS.zip' : prefix + suffix,
 }));
 const projectFiles = {
-  '': '.env.example .gitignore START-HERE.md docker-compose.yml start-local.cmd start-local.mjs start-local.sh',
+  '': '.env.example .gitignore START-HERE.md docker-compose.yml start-docker-windows.cmd start-local.cmd start-local.mjs start-local.sh',
   'GCS-Engine': '.dockerignore .gitignore AGENTS.md Dockerfile README.md tsconfig.json',
   frontend:
     '.dockerignore Dockerfile QGC-GAPS.md index.html nginx.conf tsconfig.json tsconfig.tests.json vite.config.ts',
   desktop:
-    '.gitignore README.md afterPack.cjs build.mjs electron-builder.yml icon.png icon.svg main.cjs preload.cjs serial-access.cjs serial-access.test.cjs windows-driver.cjs windows-driver.ps1 windows-driver.test.cjs windows-driver.test.ps1',
+    '.gitignore README.md afterPack.cjs build.mjs compose.windows.yml docker-dev.mjs electron-builder.yml icon.png icon.svg main.cjs preload.cjs serial-access.cjs serial-access.test.cjs windows-driver.cjs windows-driver.ps1 windows-driver.test.cjs windows-driver.test.ps1',
 };
 const trees = [
   '.github/workflows',

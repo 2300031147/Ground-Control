@@ -43,6 +43,7 @@ export async function discoverSerialDevices(): Promise<SerialDeviceInfo[]> {
           match.vendorId ??= usb.vendorId;
           match.productId ??= usb.productId;
           match.manufacturer ??= usb.manufacturer;
+          match.friendlyName ??= usb.friendlyName;
           match.serialNumber ??= usb.serialNumber;
           match.pnpId ??= usb.pnpId;
         }

@@ -21,6 +21,9 @@ function usbKey(device: SerialDeviceInfo) {
 export function classifyUsb(device: SerialDeviceInfo) {
   const name = [device.manufacturer, device.pnpId, device.friendlyName].join(' ');
   const key = usbKey(device);
+  // "RadioLink" is also the controller manufacturer. Keep actual radio names excluded.
+  const cross = key === '8836:1717' || /cross[ _-]*flight/i.test(name);
+  const roleName = cross || loader.test(name) ? name.replace(/radio[ _-]*link/gi, '') : name;
   // A bridge stays ineligible for recovery even if a label also mentions a bootloader.
   const adapter = bridges.has(key) || radioName.test(name);
   const ignored = /^\/dev\/ttyS\d+$/.test(device.path) || secondary.test(name) || peripheral.test(name) || device.path.startsWith('/dev/tty.');
@@ -29,14 +32,15 @@ export function classifyUsb(device: SerialDeviceInfo) {
     device.vendorId &&
     !adapter &&
     !ignored &&
-    !/radio|DFU/i.test(name)
+    !/radio|DFU/i.test(roleName)
   );
   const role =
     ignored || loader.test(name)
       ? 'ignored'
       : adapter
         ? 'radio'
-        : !/radio|sik/i.test(name) && (controllers.has(key) || controllerName.test(name))
+        : !/radio|sik/i.test(roleName) && (controllers.has(key) || controllerName.test(name) ||
+            (cross && (!!device.serialNumber || /cross[ _-]*flight/i.test(name))))
           ? 'controller'
           : 'unknown';
   return { role, adapter, recoveryEligible };

@@ -19,6 +19,7 @@ FROM node:24-bookworm-slim AS runtime
 WORKDIR /app
 
 ENV NODE_ENV=production \
+    GCS_CONTAINER=docker \
     GCS_HOST=0.0.0.0 \
     GCS_PORT=48080 \
     GCS_DB_PATH=/app/data/gcs.sqlite \

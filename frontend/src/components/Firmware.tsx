@@ -16,6 +16,7 @@ import { ControllerBackup } from './FirmwareSteps.tsx';
 import { Section, auth, useRead, useTask, station } from './Tools.tsx';
 import ManualFirmware from './ManualFirmware.tsx';
 import { ReleasePicker, post } from './ReleasePicker.tsx';
+import { RadioLinkPicker } from './RadioLinkPicker.tsx';
 import './firmware.css';
 
 interface Session {
@@ -25,6 +26,7 @@ interface Session {
   stack: Stack;
   family: string;
   currentVersion?: string;
+  radioLink: boolean;
 }
 type Stage = { image: Package; review: Review };
 const steps = ['Connect', 'Choose', 'Review', 'Install'];
@@ -60,8 +62,9 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
   const [matched, match] = useState(false);
   const [approved, approve] = useState(false);
   const [changeAccepted, acceptChange] = useState(false);
-  const familyChange = session && stage && session.family && stage.image.stack === 'ardupilot' &&
-    stage.image.family !== 'Custom' && session.family !== stage.image.family;
+  const currentFamily = session?.family || probe?.radioLink?.installed?.family;
+  const familyChange = stage && currentFamily && stage.image.stack === 'ardupilot' &&
+    stage.image.family !== 'Custom' && currentFamily !== stage.image.family;
   const confirmChange = familyChange && !changeAccepted;
   const [work, working] = useState('');
   const [error, warn] = useState('');
@@ -79,13 +82,21 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
   )?.path;
   const live = controller && linkedPath === device?.path ? controller : null;
   const hint = detectTarget(device ? live?.identity : controller?.identity, device);
+  const vendor = !!(device && hint.radioLink && device.firmwareModel !== 'conflict' &&
+    device.firmwareModel !== 'mini-pix' && (!hint.boardId || hint.boardId === 3));
+  const restriction = vendor ? null : hint.restriction;
   const busy = !!work || backups.busy || status.data?.busy;
   const step = installed || matched || executing.current ? 3 : stage ? 2 : probe ? 1 : 0;
   const current = session
     ? ports.find((d) => d.serialNumber === session.device.serialNumber && d.path === probe?.port)
     : undefined;
   const connected = !!probe && !!current && keyOf(current) === confirmed;
-  const blocked = firmwareRestriction(probe?.boardId, current);
+  const blocked = probe?.radioLink
+    ? (probe.boardId !== 3 || current?.firmwareModel === 'mini-pix' || current?.firmwareModel === 'conflict' ||
+        (current?.firmwareModel === 'CrossFlight-CE' && probe.radioLink.model !== 'CrossFlight-CE')
+      ? 'CrossFlight identity changed. Identify the controller again.' : null)
+    : session?.radioLink ? 'RadioLink verification unavailable. Update the GCS or use RadioLink recovery.'
+      : firmwareRestriction(probe?.boardId, current);
   const expired = stage && now >= stage.review.expires;
   const timedOut = session && !matched && !installed && status.data?.state === 'session expired' && !busy;
   const reboot =
@@ -125,7 +136,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
     }
   }
   async function begin() {
-    if (!device || hint.restriction || confirmed !== keyOf(device)) return;
+    if (!device || restriction || confirmed !== keyOf(device)) return;
     warn('');
     working('Releasing USB for identification…');
     try {
@@ -146,6 +157,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
         family: vehicleFamily(live?.identity.mavType),
         reported: live?.identity.hardware?.apjBoardId,
         currentVersion: live?.identity.firmwareVersion?.formatted,
+        radioLink: vendor,
       });
     } catch (e) {
       warn(message(e));
@@ -186,6 +198,10 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
         return;
       } catch (e) {
         if (done) return;
+        if (message(e).includes('RadioLink recovery')) {
+          warn(message(e));
+          return;
+        }
         if (Date.now() >= end) {
           warn(message(e) + ' Check USB bootloader mode and retry.');
           return;
@@ -219,6 +235,9 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
         sha256: image.sha256,
         confirmBench: true,
         skipMatching: true,
+        ...(probe.radioLink && { radioLink: {
+          model: image.model, releaseId: image.sha256, confirmModelAndBootloader: true,
+        } }),
       });
       if (!alive.current) {
         await cancel(session.id);
@@ -256,7 +275,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
     warn('');
     working('Installing firmware. Keep USB connected.');
     try {
-      const result = await post<{ crcVerified: boolean; boardId: number }>('recovery/execute', {
+      const result = await post<{ crcVerified: boolean; boardId: number; verifiedAt?: number }>('recovery/execute', {
         ticket: stage.review.ticket,
         confirmErase: true,
         confirmBackup: true,
@@ -266,7 +285,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
         throw Error('Flash verification was not confirmed.');
       active.current = '';
       const { base64, ...image } = stage.image;
-      finish({ serial: probe.serial, started: Date.now(), image });
+      finish({ serial: probe.serial, started: result.verifiedAt ?? Date.now(), image });
       setStage(undefined);
     } catch (e) {
       setStage(undefined);
@@ -319,7 +338,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
               <button disabled={busy} aria-pressed={recovery} onClick={() => recover(!recovery)}>
                 USB recovery
               </button>
-              <button disabled={busy} onClick={manual}>
+              <button disabled={busy || vendor} onClick={manual}>
                 Manual package tools
               </button>
             </div>
@@ -340,7 +359,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
             locked={busy}
             discovery={discovery}
           />
-          <Section title={hint.target?.name || 'Flight controller'}>
+          <Section title={vendor ? 'RadioLink ' + hint.radioLink : hint.target?.name || 'Flight controller'}>
             {ports.length > 0 && (
               <label>
                 Direct USB device
@@ -362,11 +381,12 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
                 </select>
               </label>
             )}
-            {hint.restriction ? (
-              <p role="alert">{hint.restriction}</p>
+            {restriction ? (
+              <p role="alert">{restriction}</p>
             ) : device ? (
               <>
-                <p>USB device detected. Identify the board before choosing firmware.</p>
+                <p>{vendor ? 'CrossFlight detected. Only RadioLink firmware will be offered.' :
+                  'USB device detected. Identify the board before choosing firmware.'}</p>
                 <label className="fw-check">
                   <input
                     type="checkbox"
@@ -456,6 +476,14 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
                 </button>
               </div>
             </Section>
+          ) : !stage && probe.radioLink ? (
+            <RadioLinkPicker
+              probe={probe.radioLink}
+              initialFamily={session.family}
+              busy={busy}
+              stage={prepare}
+              back={stop}
+            />
           ) : !stage ? (
             <ReleasePicker
               probe={probe}
@@ -478,7 +506,8 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
                 <label className="fw-check" role="alert">
                   <input type="checkbox" disabled={busy || expired} checked={changeAccepted}
                     onChange={e => acceptChange(e.target.checked)} />
-                  I intend to change vehicle firmware from {session.family} to {stage.image.family}.
+                  I intend to change vehicle firmware from {currentFamily} to {stage.image.family}.
+                  {probe.radioLink && ' Changing vehicle type resets RadioLink parameters.'}
                 </label>
               )}
               <details>

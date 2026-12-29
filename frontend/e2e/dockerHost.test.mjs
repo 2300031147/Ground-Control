@@ -1,0 +1,52 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+import { createServer } from 'vite';
+import { startHost } from '../../desktop/docker-dev.mjs';
+
+test('Docker development UI uses the native API and scans from both connection controls', { timeout: 45000 }, async t => {
+  const host = await startHost({ smoke: true });
+  t.after(host.stop);
+  const origin = 'http://127.0.0.1:5174';
+  const api = host.env.VITE_GCS_API_URL;
+  assert.equal(new URL(api).hostname, '127.0.0.1');
+  assert.equal((await fetch(api + '/api/usb')).status, 401);
+  const headers = { Authorization: 'Bearer ' + host.env.VITE_GCS_API_TOKEN };
+  const usb = await fetch(api + '/api/usb', { headers });
+  assert.equal(usb.headers.get('access-control-allow-origin'), origin);
+  assert.equal((await usb.json()).runtime, process.platform);
+  Object.assign(process.env, host.env, { VITE_GCS_NATIVE_HOST: 'true' });
+  const ui = await createServer({ server: { host: '127.0.0.1', port: 5174, strictPort: true } });
+  t.after(() => ui.close());
+  await ui.listen();
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(15000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/*', route =>
+    [origin, api].includes(new URL(route.request().url()).origin) ? route.continue() : route.abort());
+  await page.addInitScript(() => {
+    localStorage.setItem('gcs_base_url', 'http://127.0.0.1:1');
+    localStorage.setItem('gcs_api_token', 'stale');
+  });
+  await page.goto(origin);
+  await page.getByTitle(/GCS-Engine Connected/).waitFor();
+  const sidebar = page.getByRole('complementary', { name: 'Flight controllers' });
+  const scan = sidebar.getByRole('button', { name: 'Scan for FC' });
+  page.once('dialog', dialog => dialog.dismiss());
+  await scan.click();
+  await page.waitForFunction(() => document.querySelector('.controller-scan button')?.disabled === false);
+  assert.equal((await (await fetch(api + '/api/usb', {headers})).json()).enabled, false);
+  page.once('dialog', dialog => dialog.accept());
+  await scan.click();
+  await sidebar.getByText(/No controller port found/).waitFor();
+  assert.equal((await (await fetch(api + '/api/usb', {headers})).json()).enabled, true);
+  await page.getByRole('button', { name: 'Manage connections' }).click();
+  const drawer = page.locator('.drawer-panel');
+  await drawer.getByText(/USB discovery runs on the host/).waitFor();
+  await drawer.getByRole('button', { name: 'Scan for FC' }).click();
+  await drawer.getByText(/No controller port found/).waitFor();
+  assert.deepEqual(errors, []);
+});

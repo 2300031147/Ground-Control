@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { preview } from 'vite';
 import { isolatedBackend } from '../../scripts/test-server.mjs';
+import { CrossFlightFixture } from '../../GCS-Engine/tests/fixtures/crossflight.ts';
 
 test('production UI connects and opens planner, setup and parameter deep links', { timeout: 45000 }, async (t) => {
   const ui = await preview({ configFile: false, preview: { host: '127.0.0.1', port: 0 } });
@@ -90,8 +91,8 @@ test('production UI connects and opens planner, setup and parameter deep links',
   await picker.waitFor();
   assert.equal(await picker.inputValue(), '');
   await picker.selectOption({ index: 1 });
-  await fw.getByText(/CrossFlight requires RadioLink/).waitFor();
-  assert.equal(await fw.getByRole('button', { name: 'Identify controller' }).count(), 0);
+  await fw.getByText(/Only RadioLink firmware/).waitFor();
+  assert.ok(await fw.getByRole('button', { name: 'Identify controller' }).isDisabled());
   assert.equal(await fw.getByText('Erase and install').count(), 0);
   await picker.selectOption({ index: 2 });
   await fw.getByText(/USB device detected/).waitFor();
@@ -205,3 +206,67 @@ test('production UI connects and opens planner, setup and parameter deep links',
   await page.getByText('Connect a flight controller to read its parameters.').waitFor();
   assert.deepEqual(errors, []);
 });
+
+for (const model of ['CrossFlight', 'CrossFlight-CE']) {
+  test(model + ' guided update uses the production API with an isolated serial device', { timeout: 90000 }, async t => {
+    const ui = await preview({ configFile: false, preview: { host: '127.0.0.1', port: 0 } });
+    t.after(() => ui.close());
+    const address = ui.httpServer.address();
+    assert.ok(address && typeof address !== 'string');
+    const origin = 'http://127.0.0.1:' + address.port;
+    const fixture = new CrossFlightFixture();
+    const ce = model === 'CrossFlight-CE';
+    if (ce) Object.assign(fixture.device, { path: '/dev/ttyACM0', friendlyName: 'CrossFlight-CE BL' });
+    const { server, token } = await isolatedBackend(t, origin, fixture);
+    const { host, port } = await server.start();
+    const api = 'http://' + host + ':' + port;
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.route('**/*', route =>
+      [api, origin].includes(new URL(route.request().url()).origin) ? route.continue() : route.abort());
+    await page.addInitScript(({ api, token }) => {
+      localStorage.setItem('gcs_base_url', api);
+      localStorage.setItem('gcs_api_token', token);
+    }, {api, token});
+    await page.goto(origin);
+    await page.getByTitle(/GCS-Engine Connected/).waitFor();
+    await page.getByRole('navigation', { name: 'Primary Navigation' }).getByRole('button', { name: 'Calibration & Setup' }).click();
+    await page.getByRole('navigation', { name: 'Vehicle setup' }).getByRole('button', { name: 'Firmware', exact: true }).click();
+    const fw = page.locator('.firmware-flow');
+    await fw.getByText(/Only RadioLink firmware/).waitFor();
+    await fw.getByRole('checkbox', { name: /Direct USB,/ }).check();
+    await fw.getByRole('button', { name: 'Identify controller' }).click();
+    await fw.getByText('RadioLink firmware', {exact:true}).waitFor();
+    const picker = fw.getByRole('combobox', { name: 'Printed model' });
+    if (!ce) {
+      assert.equal(await picker.inputValue(), '');
+      await picker.selectOption(model);
+    } else assert.equal(await picker.count(), 0);
+    const release = fw.getByRole('combobox', { name: 'Vehicle firmware' });
+    await release.selectOption('Copter');
+    assert.equal(await release.locator('option').count(), 7);
+    assert.equal(await fw.getByText(/mini-pix|flight stack|local package/i).count(), 0);
+    const review = fw.getByRole('button', {name:'Download and review'});
+    assert.ok(await review.isDisabled());
+    await fw.getByRole('checkbox', {name:/I checked the/}).check();
+    assert.ok(await review.isEnabled());
+    assert.equal(fixture.erases, 0);
+    if (process.env.GCS_TEST_RADIOLINK_DOWNLOADS === '1') {
+      await review.click();
+      const erase = fw.getByRole('button', {name:'Erase and install'});
+      await erase.waitFor({timeout:55000});
+      assert.ok(await erase.isDisabled());
+      assert.ok((await fw.innerText()).includes(model + ' · Copter · 4.7.3'));
+      assert.equal(fixture.erases, 0);
+      await fw.getByRole('checkbox', {name:/I verified the target/}).check();
+      await erase.click();
+      await fw.getByText(/Waiting for the same controller/).waitFor();
+      assert.equal(fixture.erases, 1);
+      assert.equal(fixture.boots, 1);
+    } else await fw.getByRole('button', { name: 'Cancel' }).click();
+    assert.deepEqual(errors, []);
+  });
+}

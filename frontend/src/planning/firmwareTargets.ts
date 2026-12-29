@@ -13,12 +13,20 @@ export function vehicleFamily(type: number) {
 
 const usbHex = (value: any) => Number(value).toString(16).padStart(4, '0');
 
-export function firmwareRestriction(boardId?: number, device?: Fields | null, reportedUsb?: string | null) {
+export function crossFlightUsb(device?: Fields | null, reportedUsb?: string | null) {
   const usb = [device?.vendorId, device?.productId].map(v => v?.replace(/^0x/i, '')).join(':');
   const label = [device?.friendlyName, device?.manufacturer, device?.pnpId].join(' ');
+  if (device?.firmwareModel === 'CrossFlight-CE' || /cross[ _-]*flight[ _-]*ce(?:$|[^a-z0-9])/i.test(label))
+    return 'CrossFlight-CE';
   if (device?.firmwareModel === 'CrossFlight' || reportedUsb === '8836:1717' || usb === '8836:1717' ||
-      /cross[ _-]*flight|VID_8836&PID_1717/i.test(label))
-    return 'CrossFlight requires RadioLink firmware and its supported updater. Do not install Mini Pix firmware. See radiolink.com/crossflight_firmware.';
+      /cross[ _-]*flight|VID_8836[&+]PID_1717/i.test(label)) return 'CrossFlight';
+  return null;
+}
+
+export function firmwareRestriction(boardId?: number, device?: Fields | null, reportedUsb?: string | null) {
+  if (device?.firmwareModel === 'conflict') return 'Conflicting USB labels. Check the controller model.';
+  if (crossFlightUsb(device, reportedUsb))
+    return 'CrossFlight requires RadioLink firmware. Use the guided update with a direct USB connection.';
   if (boardId === 3 && device?.firmwareModel !== 'mini-pix')
     return 'Board ID 3 is shared by CrossFlight and Mini Pix. Automatic selection and flashing are blocked until the USB model is identified. For CrossFlight, use RadioLink recovery.';
   return null;
@@ -49,6 +57,7 @@ export function detectTarget(identity?: Fields | null, device?: Fields | null) {
   const target = standard.length === 1 ? standard[0] : null;
   return {
     restriction,
+    radioLink: crossFlightUsb(device, reported),
     target,
     candidates,
     conflict,

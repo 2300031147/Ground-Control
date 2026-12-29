@@ -205,6 +205,7 @@ async function start() {
     const ids = [
       ...JSON.parse(fs.readFileSync(join(engineRoot, 'dist/api/flightUsbIds.json'), 'utf8')),
       '2dae:1017',
+      '8836:1717', // RadioLink CrossFlight family, outside the ArduPilot manifest
     ];
     if (smoke) {
       scanCommand(ids);

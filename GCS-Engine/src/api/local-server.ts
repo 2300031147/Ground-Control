@@ -288,6 +288,11 @@ export class LocalApiServer {
           (p==='/api/station-runtime'||p==='/api/links'||/^\/api\/links\/[^/]+\/connect$/.test(p)||p.startsWith('/api/usb'))) {
         throw new GcsError('CONFLICT','Finish or cancel firmware setup before changing links.');
       }
+      if (p === '/api/usb/scan' && method === 'POST') {
+        z.strictObject({}).parse(await this.readJsonBody(req));
+        this.sendJson(res, 200, await this.usb.rescan());
+        return;
+      }
       if(p==='/api/usb/scan-controller'&&method==='POST'){
         const {id}=z.strictObject({id:z.string().uuid()}).parse(await this.readJsonBody(req));
         this.sendJson(res,200,await this.usb.scanController(id));return;

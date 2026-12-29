@@ -1,6 +1,6 @@
 {
   "name": "gcs-engine",
-  "version": "0.1.12",
+  "version": "0.1.14",
   "description": "Independent standalone Ground Control Station (GCS) backend engine supporting ArduPilot and PX4 via MAVLink",
   "type": "module",
   "license": "PROPRIETARY",

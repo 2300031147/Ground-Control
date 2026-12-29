@@ -1,5 +1,9 @@
 import {externalImage,externalTransfer} from './external.js';
 import { assertImageTarget, assertUsbFirmwareTarget } from './compatibility.js';
+import {
+  assertRadioLinkBoard, assertRadioLinkSelection, checkRadioLinkBytes, checkRadioLinkImage,
+  radioLinkProbe, type RadioLinkModel, type RadioLinkSelection, type RadioLinkProbe,
+} from './radiolink.js';
 import type { SerialDeviceInfo } from '../../transport/index.js';
 import zlib from 'node:zlib';
 import type { ManagedService } from '../../core/index.js';
@@ -118,6 +122,7 @@ export function parseFirmwareImage(rawJsonBytes: Uint8Array): ParsedFirmwareImag
 type FlashOptions = {
   portPath: string;
   usbDevice?: SerialDeviceInfo;
+  radioLink?: { probe: RadioLinkProbe; selection: RadioLinkSelection };
   baudRate?: number;
   firmwareBytes: Uint8Array;
   expectedBoardId: number;
@@ -135,8 +140,8 @@ export class FirmwareFlashService implements ManagedService {
 
   constructor(private readonly portFactory: SerialPortFactory = createDefaultSerialPort) {}
 
-  async identify(portPath: string) {
-    return this.transfer({ portPath, inspectOnly: true, confirmErase: false, identifyOnly: true });
+  async identify(portPath: string, usbModel?: RadioLinkModel) {
+    return this.transfer({ portPath, inspectOnly: true, confirmErase: false, identifyOnly: true, usbModel });
   }
   async flashFirmware(opts: FlashOptions) {
     return this.transfer({ ...opts, identifyOnly: false });
@@ -144,7 +149,7 @@ export class FirmwareFlashService implements ManagedService {
   private async transfer(
     opts:
       | (FlashOptions & { identifyOnly: false })
-      | (Omit<FlashOptions, 'firmwareBytes' | 'expectedBoardId'> & { identifyOnly: true }),
+      | (Omit<FlashOptions, 'firmwareBytes' | 'expectedBoardId'> & { identifyOnly: true; usbModel?: RadioLinkModel }),
   ) {
     if (opts.verifyInstalled && (!opts.inspectOnly || opts.confirmErase))
       throw new GcsError('UNAUTHORIZED', 'CRC inspection must be read-only');
@@ -157,8 +162,18 @@ export class FirmwareFlashService implements ManagedService {
     if (opts.signal?.aborted) throw new GcsError('CANCELLED', 'Firmware flash cancelled');
     if (opts.usbDevice && opts.usbDevice.path !== opts.portPath)
       throw new GcsError('CONFLICT', 'USB path differs from the inspected device');
-    if (!opts.identifyOnly) assertUsbFirmwareTarget(opts.usbDevice, opts.expectedBoardId);
-    const fw = opts.identifyOnly ? null : parseFirmwareImage(opts.firmwareBytes);
+    const vendor = opts.radioLink;
+    if (!opts.identifyOnly) assertUsbFirmwareTarget(opts.usbDevice, opts.expectedBoardId, vendor?.probe.usbModel);
+    const bytes = opts.identifyOnly ? null : Buffer.from(opts.firmwareBytes);
+    if (vendor && bytes) {
+      const { probe, selection } = vendor;
+      assertRadioLinkSelection(probe, selection);
+      if (!opts.inspectedGeometry || (opts.inspectOnly && !opts.verifyInstalled))
+        throw new GcsError('PRECONDITION_FAILED', 'Inspect the CrossFlight flash before installation.');
+      checkRadioLinkBytes(selection.model, selection.releaseId, bytes);
+    }
+    const fw = bytes && parseFirmwareImage(bytes);
+    if (vendor && fw) checkRadioLinkImage(vendor.selection.model, vendor.selection.releaseId, fw);
     if (fw && !opts.identifyOnly && fw.boardId !== opts.expectedBoardId) {
       throw new GcsError(
         'VALIDATION_ERROR',
@@ -257,11 +272,26 @@ export class FirmwareFlashService implements ManagedService {
 
       if (!boardId || blRev < 3 || !flashSize || flashSize > 16777216 || flashSize % 4 !== 0)
         throw new GcsError('UNSUPPORTED', 'Unsupported board ID, bootloader revision or flash size');
-      if (!fw) return { boardId, boardRev, flashSize, blRev, crcVerified: false };
+      const readCrc = async () => {
+        await writeBytes(new Uint8Array([BL_GET_CRC, BL_EOC]));
+        const value = await readBytes(4, 10000);
+        await getSync();
+        return new DataView(value.buffer, value.byteOffset, 4).getUint32(0, true);
+      };
+      if (!fw) {
+        const usbModel = opts.identifyOnly && opts.usbModel;
+        if (usbModel) assertRadioLinkBoard(boardId, boardRev, flashSize, blRev);
+        const radioLink = usbModel ? radioLinkProbe(usbModel, await readCrc(), blRev) : undefined;
+        return { boardId, boardRev, flashSize, blRev, crcVerified: false, radioLink };
+      }
       if (boardId !== fw.boardId) {
         throw new GcsError('VALIDATION_ERROR', `Connected board ID ${boardId} != firmware board ID ${fw.boardId}`);
       }
-      assertImageTarget(fw, flashSize);
+      if (vendor) {
+        assertRadioLinkBoard(boardId, boardRev, flashSize, blRev);
+        if (blRev !== vendor.probe.blRev || await readCrc() !== vendor.probe.installedCrc)
+          throw new GcsError('CONFLICT', 'CrossFlight bootloader or installed firmware changed. Identify again.');
+      } else assertImageTarget(fw, flashSize);
       if (
         opts.inspectedGeometry &&
         (boardRev !== opts.inspectedGeometry.boardRev || flashSize !== opts.inspectedGeometry.flashSize)
@@ -285,25 +315,26 @@ export class FirmwareFlashService implements ManagedService {
         {read:readBytes,write:writeBytes,sync:getSync}) : undefined;
       const compareFlash = async () => {
         opts.onProgress?.({ phase: 'verify', progressPct: 90, message: 'Verifying flash CRC32' });
-        await writeBytes(new Uint8Array([BL_GET_CRC, BL_EOC]));
-        const crcBytes = await readBytes(4, 3000);
-        await getSync();
-        const deviceCrc = new DataView(crcBytes.buffer, crcBytes.byteOffset, 4).getUint32(0, true);
+        const deviceCrc = await readCrc();
         const expectedCrc = computeCrc32(fw.imageBytes, flashSize > 0 ? flashSize : fw.flashSize);
         return { deviceCrc, expectedCrc };
       };
       if (opts.verifyInstalled) {
+        if (vendor) return { boardId, boardRev, flashSize, blRev, externalCapacity,
+          crcVerified: vendor.probe.installedCrc === fw.crc32 };
         const { deviceCrc, expectedCrc } = await compareFlash();
         return { boardId, boardRev, flashSize, blRev, externalCapacity,
           crcVerified: deviceCrc === expectedCrc && (!ext || await ext.verify()) };
       }
       if (opts.inspectOnly === true) return { boardId, boardRev, flashSize, externalCapacity, crcVerified: false };
+      if (vendor && vendor.probe.installedCrc === fw.crc32)
+        throw new GcsError('CONFLICT', 'RadioLink firmware already matches. Erase blocked.');
       if (ext && opts.inspectedGeometry?.externalCapacity !== externalCapacity)
         throw new GcsError('PRECONDITION_FAILED','Inspect both flash banks before erasing');
       opts.onProgress?.({ phase: 'erase', progressPct: 20, message: `Erasing flash (blRev=${blRev})` });
       if (opts.signal?.aborted) throw new GcsError('CANCELLED', 'Cancelled before erase');
       await writeBytes(new Uint8Array([BL_CHIP_ERASE, BL_EOC]));
-      await getSync(opts.eraseTimeoutMs ?? 15000);
+      await getSync(opts.eraseTimeoutMs ?? (vendor ? 30000 : 15000));
 
       if(ext){
         opts.onProgress?.({phase:'program',progressPct:20,message:'Programming and verifying external flash'});

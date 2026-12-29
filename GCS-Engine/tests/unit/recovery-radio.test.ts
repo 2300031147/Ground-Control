@@ -3,7 +3,7 @@ import { Recovery } from '../../src/api/recovery.js';
 import type { GcsBackendApi } from '../../src/api/index.js';
 import { assertImageTarget, assertUsbFirmwareTarget, usbFirmwareModel } from '../../src/services/firmware-flash/compatibility.js';
 
-it('refuses CrossFlight before inspection, including a Windows COM port with no model text', async () => {
+it('refuses unguided CrossFlight installation before inspection, including a Windows COM port with no model text', async () => {
   const recovery = new Recovery();
   const device = { path: 'COM8', serialNumber: 'board', vendorId: '8836', productId: '1717' };
   const flashFirmware = vi.fn();

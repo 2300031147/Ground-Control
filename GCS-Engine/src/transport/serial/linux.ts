@@ -26,6 +26,7 @@ export async function linuxUsbPorts(dev = '/dev', sys = '/sys/class/tty'): Promi
           vendorId,
           productId,
           manufacturer,
+          friendlyName: product,
           serialNumber,
           pnpId: [product, iface && 'if' + iface].filter(Boolean).join('-'),
         });

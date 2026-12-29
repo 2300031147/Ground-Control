@@ -51,6 +51,13 @@ test('matching requires a fresh controller on the same USB serial and firmware s
   assert.match(status(vehicle)!, /mismatch/);
   installed.image.version = '4.7.2';
   assert.match(status(vehicle)!, /mismatch/);
+  const radioLink = { ...installed, image: { ...installed.image, boardId: 3, version: '4.7.3',
+    model: 'CrossFlight', channel: 'RadioLink' } };
+  const ports = [{ radio: false, linkId: 'new', path: 'COM8' }];
+  const ce = { path: 'COM8', serialNumber:'N', vendorId: '8836', productId: '1717', friendlyName: 'CrossFlight-CE' };
+  assert.match(rebootStatus(radioLink, [ce], ports, [vehicle])!, /model differs/);
+  radioLink.image.model = 'CrossFlight-CE';
+  assert.match(rebootStatus(radioLink, [ce], ports, [vehicle])!, /confirmed/);
 });
 test('a shared board ID does not preselect a variant or an unrelated family', () => {
   const entry = { model: 'NewBoard', channel: 'Stable' as const, family: 'Plane', version: '4.8.0', id: 'a' };

@@ -11,13 +11,19 @@ if (Number(process.versions.node.split('.')[0]) < 24) throw Error('Install Node.
 if (!windows) process.umask(0o077);
 const desktop = join(root, 'desktop');
 const smoke = process.argv.includes('--smoke-test');
+const dockerDev = process.argv.includes('--docker');
 delete process.env.ELECTRON_RUN_AS_NODE;
 function run(cwd, exe, args) {
   const result = spawnSync(exe, args, { cwd, stdio: 'inherit' });
   if (result.error) throw result.error;
   if (result.status !== 0) process.exit(result.status || 1);
 }
-for (const sub of ['GCS-Engine', 'frontend', 'desktop']) {
+if (dockerDev) {
+  console.log('Checking Docker Desktop. Start it in Linux container mode before continuing.');
+  run(root, 'docker', ['compose', 'version']);
+  run(root, 'docker', ['info', '--format', '{{.ServerVersion}}']);
+}
+for (const sub of dockerDev ? ['GCS-Engine'] : ['GCS-Engine', 'frontend', 'desktop']) {
   const cwd = join(root, sub);
   const stamp = join(cwd, 'node_modules', '.gcs-host');
   const lock = createHash('sha256')
@@ -33,8 +39,13 @@ for (const sub of ['GCS-Engine', 'frontend', 'desktop']) {
   }
 }
 run(join(root, 'GCS-Engine'), process.execPath, ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.json']);
-run(join(root, 'frontend'), process.execPath, ['node_modules/vite/bin/vite.js', 'build']);
-const requireDesktop = createRequire(join(desktop, 'package.json'));
-const electron = requireDesktop('electron');
-console.log('Starting Aerovhyn GCS in Electron');
-run(desktop, electron, ['.', ...(smoke ? ['--smoke-test'] : [])]);
+if (dockerDev) {
+  const { runDockerDev } = await import('./desktop/docker-dev.mjs');
+  await runDockerDev({ smoke });
+} else {
+  run(join(root, 'frontend'), process.execPath, ['node_modules/vite/bin/vite.js', 'build']);
+  const requireDesktop = createRequire(join(desktop, 'package.json'));
+  const electron = requireDesktop('electron');
+  console.log('Starting Aerovhyn GCS in Electron');
+  run(desktop, electron, ['.', ...(smoke ? ['--smoke-test'] : [])]);
+}

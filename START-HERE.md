@@ -9,10 +9,21 @@ The launcher builds the current frontend and backend and opens the same Electron
 
 For a hardware-free startup check, run `bash start-local.sh --smoke-test` or `.\start-local.cmd --smoke-test`. The check uses a temporary profile, disables USB discovery and driver setup, verifies that the UI connects and exits automatically.
 
+## Windows development with Docker Desktop
+
+Use the **main** branch with the full repository. The `desktop` folder uses the sibling frontend and GCS-Engine sources. Each computer installs its own dependencies.
+
+1. Start Docker Desktop with Linux containers. Install Node.js 24 LTS with npm on Windows.
+2. Double-click **start-docker-windows.cmd** in the repository root in Windows Explorer. Keep its terminal open. This mode serves the live frontend from Docker and runs GCS-Engine on Windows, where the COM ports are visible.
+3. Open [the development UI](http://127.0.0.1:5174) on the same Windows machine. Connect the FC by USB. Look for **Scan for FC** above the vehicle search or in **Connections** via the Wi-Fi icon. The engine listens for a MAVLink heartbeat. It asks before scanning unfamiliar serial ports.
+4. Edit files in `frontend/src` for live reload. Restart the launcher after editing the backend, Dockerfile, dependencies or Vite configuration. End the session with Ctrl+C after firmware operations finish.
+
+Plain `docker compose up` runs both services in containers on the original ports. It does not map Windows COM ports. Use the launcher on Windows, outside WSL, for physical USB. If the controller has no COM port in Device Manager, close the launcher and use **start-local.cmd** for the desktop driver check. Avoid running two ground stations against one device.
+
 ## Auto-connect
 
 1. Close other ground stations and serial monitors. Use a data-capable USB cable or a paired telemetry radio.
-2. Look in Connections for the port and heartbeat status. Enable automatic USB and radio discovery if disabled. A radio without a powered paired controller cannot report a vehicle.
+2. Select **Scan for FC** to refresh the port list immediately. Look in Connections for port and heartbeat status. Enable automatic USB and radio discovery if disabled. A radio without a powered paired controller cannot report a vehicle.
 3. If no port appears on Windows, check Device Manager under Ports (COM & LPT). Check the board manufacturer's driver instructions. On Linux check the device permissions and serial group membership. Do not run the GCS as administrator or root to bypass permission errors.
 
 ## Firmware

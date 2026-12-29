@@ -1,7 +1,10 @@
 import type { Vehicle } from '../contracts.ts';
 import React from 'react';
 import { Search, Disc } from 'lucide-react';
+import { ControllerScan } from './ControllerScan.tsx';
 interface DockingSidebarProps {
+  backendConnected: boolean;
+  openConnections: () => void;
   searchQuery: string;
   onSearchChange: (value: string) => void;
   liveVehicles: Vehicle[];
@@ -10,6 +13,8 @@ interface DockingSidebarProps {
 }
 
 export default function DockingSidebar({
+  backendConnected,
+  openConnections,
   searchQuery,
   onSearchChange,
   liveVehicles,
@@ -25,6 +30,7 @@ export default function DockingSidebar({
   );
   return (
     <aside className="dock-sidebar" aria-label="Flight controllers">
+      <ControllerScan disabled={!backendConnected} openConnections={openConnections} />
       <div className="search-box">
         <Search size={14} color="#6B7280" />
         <input

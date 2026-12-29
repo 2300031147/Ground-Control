@@ -1,3 +1,4 @@
+import { listRadioLink, fetchRadioLink } from './radiolinkFirmware.js';
 import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { z } from 'zod';
@@ -111,6 +112,7 @@ async function catalog(stack: Release['stack']) {
   }
 }
 export async function listFirmware(body: unknown) {
+  if (body && typeof body === 'object' && 'stack' in body && body.stack === 'radiolink') return listRadioLink(body);
   const { stack, boardId, refresh } = request.extend({ refresh: z.boolean().optional() }).parse(body);
   const existing = cache.get(stack);
   if (refresh && existing && existing.expires - Date.now() < 14 * 60000) cache.delete(stack);
@@ -165,6 +167,7 @@ export function validatePackage(entry: Release, bytes: Buffer) {
   };
 }
 export async function fetchFirmware(body: unknown) {
+  if (body && typeof body === 'object' && 'stack' in body && body.stack === 'radiolink') return fetchRadioLink(body);
   const { stack, boardId, id } = packageRequest.parse(body);
   const item = (await catalog(stack)).find((r) => r.boardId === boardId && releaseKey(r) === id);
   if (!item) throw new GcsError('CONFLICT', 'Release unavailable for this board. Reload the catalog.');

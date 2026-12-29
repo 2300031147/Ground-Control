@@ -1,5 +1,6 @@
 import { GcsError } from '../../models/index.js';
 import type { SerialDeviceInfo } from '../../transport/index.js';
+import type { RadioLinkModel } from './radiolink.js';
 
 // RadioLink CrossFlight (HC32F4A0) and ArduPilot mini-pix (STM32F405)
 // both report APJ board ID 3. Neither the ID nor a successful CRC identifies the CPU.
@@ -7,15 +8,33 @@ import type { SerialDeviceInfo } from '../../transport/index.js';
 export function usbFirmwareModel(device: SerialDeviceInfo) {
   const label = [device.manufacturer, device.friendlyName, device.pnpId].join(' ');
   const usb = [device.vendorId, device.productId].map(v => v?.replace(/^0x/i, '')).join(':');
-  if (usb === '8836:1717' || /cross[ _-]*flight|VID_8836&PID_1717/i.test(label)) return 'CrossFlight';
-  if (/(?:^|[^a-z0-9])mini[ _-]*pix(?:$|[^a-z0-9])/i.test(label)) return 'mini-pix';
+  const mini = /(?:^|[^a-z0-9])mini[ _-]*pix(?:$|[^a-z0-9])/i.test(label);
+  if (usb === '8836:1717' || /cross[ _-]*flight|VID_8836[&+]PID_1717/i.test(label)) {
+    if (mini) return 'conflict';
+    return /cross[ _-]*flight[ _-]*ce(?:$|[^a-z0-9])/i.test(label) ? 'CrossFlight-CE' : 'CrossFlight';
+  }
+  if (mini) return 'mini-pix';
   return undefined;
 }
 
-export function assertUsbFirmwareTarget(device: SerialDeviceInfo | undefined, boardId?: number) {
+export function radioLinkIdentity(device: SerialDeviceInfo, initial?: ReturnType<typeof usbFirmwareModel>) {
+  const models = [initial, usbFirmwareModel(device)];
+  const family = models.includes('CrossFlight-CE') ? 'CrossFlight-CE' :
+    models.includes('CrossFlight') ? 'CrossFlight' : undefined;
+  if (models.includes('conflict') || (family && models.includes('mini-pix')))
+    throw new GcsError('CONFLICT', 'Conflicting USB model labels. Identify the controller again.');
+  return family;
+}
+
+export function assertUsbFirmwareTarget(device: SerialDeviceInfo | undefined, boardId?: number, vendor?: RadioLinkModel) {
   const model = device && usbFirmwareModel(device);
-  if (model === 'CrossFlight')
-    throw new GcsError('UNSUPPORTED', 'CrossFlight requires RadioLink firmware and its supported updater. Never select Mini Pix.');
+  if (vendor) {
+    if (!device?.serialNumber || !device.vendorId || boardId !== 3 || radioLinkIdentity(device, vendor) !== vendor)
+      throw new GcsError('CONFLICT', 'CrossFlight USB identity changed. Identify the controller again.');
+    return;
+  }
+  if (model === 'conflict' || model === 'CrossFlight' || model === 'CrossFlight-CE')
+    throw new GcsError('UNSUPPORTED', 'CrossFlight requires RadioLink firmware. Use the guided USB update.');
   if (boardId === 3 && model !== 'mini-pix')
     throw new GcsError('UNSUPPORTED', 'Board ID 3 is shared by CrossFlight and Mini Pix. USB model unconfirmed. Use the manufacturer’s updater.');
   if (model === 'mini-pix' && boardId !== undefined && boardId !== 3)

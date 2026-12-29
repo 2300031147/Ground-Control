@@ -5,17 +5,25 @@ Use the x64 portable EXE on Windows or the x64 AppImage on Linux. Both include E
 On Linux use the following commands from the download directory.
 
 ```sh
-chmod +x Aerovhyn-GCS-0.1.12-linux-x64.AppImage
-./Aerovhyn-GCS-0.1.12-linux-x64.AppImage
+chmod +x Aerovhyn-GCS-0.1.14-linux-x64.AppImage
+./Aerovhyn-GCS-0.1.14-linux-x64.AppImage
 ```
 
 If FUSE mounting is unavailable, launch with the built-in extraction flag.
 
 ```sh
-./Aerovhyn-GCS-0.1.12-linux-x64.AppImage --appimage-extract-and-run
+./Aerovhyn-GCS-0.1.14-linux-x64.AppImage --appimage-extract-and-run
 ```
 
 Desktop data is stored in Electron's per-user app directory. The bundled API listens on loopback with a fresh token and port per launch. The app restores the bundled API connection on every startup. Flight control commands and bench outputs default to disabled as in the standalone server.
+
+## Windows Docker development
+
+Run **start-docker-windows.cmd** from the repository root on Windows with Node.js 24 and Docker Desktop running. Open [the Windows development UI](http://127.0.0.1:5174). The launcher uses a separate Compose project, a loopback-only UI, a fresh API token and a native host engine. Keep the terminal open. The normal Compose stack at port 5173 cannot see Windows COM ports by default.
+
+**Scan for FC** appears above vehicle search and in Connections. USB discovery stays on Windows, including when the controller is disconnected and plugged in again. Unknown devices need confirmation before probing. Use **start-local.cmd** for the full Electron app and Windows driver prompts. [Setup and troubleshooting](../START-HERE.md#windows-development-with-docker-desktop)
+
+The development database lives at `GCS-Engine/data/windows-dev.sqlite`. Flight commands and bench outputs are disabled in this mode. Do not expose the development server or its runtime environment to other machines. Stop it with Ctrl+C when finished.
 
 ## Build
 
@@ -64,3 +72,9 @@ node --test desktop/windows-driver.test.cjs
 ## Release consistency
 
 Use the same package version in the frontend, engine and desktop manifests and lockfiles. Run the desktop build from a stable workspace. It checks the packaged renderer and engine, creates a versioned source ZIP, updates the unversioned copies and generates both SHA-256 lists. To verify an existing release against the workspace, run `node scripts/release.mjs` from the repository root. Application Settings → General displays all three versions.
+
+## RadioLink firmware
+
+Open Calibration & Setup → Firmware with one controller directly connected by USB. Export a parameter backup, remove propellers and disconnect the flight battery. Confirm the model printed on the case. Both variants share the same USB ID. The guided update offers reviewed RadioLink 4.7.3 packages for the selected vehicle type and asks before erasing. Keep USB connected through the restart check.
+
+Check the official [CrossFlight](https://www.radiolink.com/crossflight_firmware) or [CrossFlight-CE](https://www.radiolink.com/crossflightce_firmware) instructions first. Older CrossFlight bootloaders may require RadioLink’s own upgrade procedure. Aerovhyn does not replace bootloaders. These test builds have been checked against a serial emulator. Physical validation is pending.
