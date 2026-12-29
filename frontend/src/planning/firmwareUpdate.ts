@@ -48,6 +48,7 @@ export interface Package {
 }
 export interface Review {
   externalSize?: number;
+  crcVerified: boolean;
   ticket: string;
   expires: number;
   imageSize: number;

@@ -28,7 +28,7 @@ interface Session {
   currentVersion?: string;
   radioLink: boolean;
 }
-type Stage = { image: Package; review: Review };
+type Stage = { image: Package; review: Review; action: 'offer' | 'reinstall' | 'update' };
 const steps = ['Connect', 'Choose', 'Review', 'Install'];
 const message = (e: unknown) => (e instanceof Error ? e.message : 'Operation failed');
 const cancel = (session: string) => post('recovery/cancel', { session });
@@ -59,7 +59,6 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
   const [probe, identify] = useState<Probe>();
   const [stage, setStage] = useState<Stage>();
   const [installed, finish] = useState<Installed>();
-  const [matched, match] = useState(false);
   const [approved, approve] = useState(false);
   const [changeAccepted, acceptChange] = useState(false);
   const currentFamily = session?.family || probe?.radioLink?.installed?.family;
@@ -86,7 +85,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
     device.firmwareModel !== 'mini-pix' && (!hint.boardId || hint.boardId === 3));
   const restriction = vendor ? null : hint.restriction;
   const busy = !!work || backups.busy || status.data?.busy;
-  const step = installed || matched || executing.current ? 3 : stage ? 2 : probe ? 1 : 0;
+  const step = installed || executing.current ? 3 : stage ? 2 : probe ? 1 : 0;
   const current = session
     ? ports.find((d) => d.serialNumber === session.device.serialNumber && d.path === probe?.port)
     : undefined;
@@ -98,7 +97,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
     : session?.radioLink ? 'RadioLink verification unavailable. Update the GCS or use RadioLink recovery.'
       : firmwareRestriction(probe?.boardId, current);
   const expired = stage && now >= stage.review.expires;
-  const timedOut = session && !matched && !installed && status.data?.state === 'session expired' && !busy;
+  const timedOut = session && !installed && status.data?.state === 'session expired' && !busy;
   const reboot =
     installed && rebootStatus(installed, ports, discovery.data?.ports ?? [], links.data?.vehicles ?? []);
   const restartOverdue = installed && !reboot && now - installed.started > 90000;
@@ -118,7 +117,6 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
     setStage(undefined);
     approve(false);
     finish(undefined);
-    match(false);
     confirm('');
     warn('');
     working('');
@@ -167,7 +165,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
   }
   // Follow a changed COM path only when its USB serial still identifies the selected board.
   useEffect(() => {
-    if (!session || probe || matched || installed) return;
+    if (!session || probe || installed) return;
     let done = false,
       timer: ReturnType<typeof setTimeout>;
     const end = Date.now() + 30000;
@@ -214,7 +212,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
       done = true;
       clearTimeout(timer);
     };
-  }, [session, probe, retry, matched, installed]);
+  }, [session, probe, retry, installed]);
   async function prepare(load: () => Promise<Package>) {
     if (!probe || !session || !connected || blocked) return;
     warn('');
@@ -235,6 +233,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
         sha256: image.sha256,
         confirmBench: true,
         skipMatching: true,
+        offerReinstall: true,
         ...(probe.radioLink && { radioLink: {
           model: image.model, releaseId: image.sha256, confirmModelAndBootloader: true,
         } }),
@@ -244,14 +243,11 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
         return;
       }
       if (review.sha256 !== image.sha256) throw Error('Package changed during review.');
-      if (review.alreadyInstalled) {
-        active.current = '';
-        match(true);
-        return;
-      }
-      if (!review.ticket) throw Error('No installation authorization was issued.');
+      if (review.crcVerified !== (review.alreadyInstalled === true))
+        throw Error('Could not confirm the installed firmware. Identify the controller again.');
+      if (!review.ticket || !Number.isFinite(review.expires)) throw Error('No installation authorization was issued.');
       tick(Date.now());
-      setStage({ image, review });
+      setStage({ image, review, action: review.alreadyInstalled ? 'offer' : 'update' });
     } catch (e) {
       warn(message(e));
     } finally {
@@ -261,6 +257,8 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
   async function install() {
     if (
       !stage ||
+      stage.action === 'offer' ||
+      (stage.action === 'reinstall') !== stage.review.crcVerified ||
       !session ||
       !probe ||
       !approved ||
@@ -279,6 +277,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
         ticket: stage.review.ticket,
         confirmErase: true,
         confirmBackup: true,
+        ...(stage.action === 'reinstall' && { confirmReinstall: true }),
         auth,
       });
       if (!result.crcVerified || result.boardId !== probe.boardId)
@@ -493,15 +492,34 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
               stage={prepare}
               back={stop}
             />
+          ) : stage.action === 'offer' ? (
+            <Section title="Stored image matches">
+              <strong>{stage.image.model} · {stage.image.family} · {stage.image.version}</strong>
+              <p>The firmware checksum matches. Nothing was erased. Reconnect USB and check telemetry if you finish here.</p>
+              <p>Reinstalling erases and rewrites this firmware. You’ll review it before erasing.</p>
+              <div className="tool-row">
+                <button disabled={busy} onClick={() => setStage(undefined)}>Back</button>
+                <button className="primary" disabled={busy} onClick={stop}>Done without changes</button>
+                {expired ? (
+                  <button disabled={busy} onClick={() => prepare(async () => stage.image)}>Refresh review</button>
+                ) : (
+                  <button disabled={busy} onClick={() => setStage({ ...stage, action: 'reinstall' })}>
+                    Reinstall same firmware
+                  </button>
+                )}
+              </div>
+            </Section>
           ) : (
-            <Section title="Review firmware installation">
+            <Section title={stage.action === 'reinstall' ? 'Review firmware reinstall' : 'Review firmware installation'}>
               <strong>
                 {stage.image.model} · {stage.image.family} · {stage.image.version}
               </strong>
               <p>
                 {stage.image.channel} · {stage.review.imageSize.toLocaleString()} bytes{stage.review.externalSize ? " + " + stage.review.externalSize.toLocaleString() + " external bytes (both banks will be erased)" : ""} · {stage.image.integrity}
               </p>
-              <p>Board and flash capacity checked. The installed image differs.</p>
+              <p>{stage.action === 'reinstall'
+                ? 'The stored image matches. Keep USB connected through the erase, rewrite and restart check.'
+                : 'Board and flash capacity checked. The installed image differs.'}</p>
               {familyChange && (
                 <label className="fw-check" role="alert">
                   <input type="checkbox" disabled={busy || expired} checked={changeAccepted}
@@ -530,8 +548,9 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
                 <button
                   disabled={busy}
                   onClick={() => {
-                    setStage(undefined);
+                    setStage(stage.action === 'reinstall' ? { ...stage, action: 'offer' } : undefined);
                     approve(false);
+                    acceptChange(false);
                     warn('');
                   }}
                 >
@@ -543,7 +562,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
                   </button>
                 ) : (
                   <button className="primary" disabled={busy || !approved || !!confirmChange} onClick={install}>
-                    Erase and install
+                    {stage.action === 'reinstall' ? 'Erase and reinstall' : 'Erase and install'}
                   </button>
                 )}
                 <small>
@@ -562,14 +581,6 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
             aria-label="Firmware installation"
           />
           {status.data?.busy && <p role="status">{status.data.progress?.message}</p>}
-        </Section>
-      )}
-      {matched && (
-        <Section title="Stored image matches">
-          <p>No erase was performed. A matching checksum does not confirm startup. Reconnect USB and check telemetry.</p>
-          <div>
-            <button onClick={reset}>Done</button>
-          </div>
         </Section>
       )}
       {installed && (

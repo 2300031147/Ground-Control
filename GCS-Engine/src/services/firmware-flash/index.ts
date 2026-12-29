@@ -126,7 +126,8 @@ type FlashOptions = {
   baudRate?: number;
   firmwareBytes: Uint8Array;
   expectedBoardId: number;
-  inspectedGeometry?: { boardRev: number; flashSize: number; externalCapacity?: number };
+  inspectedGeometry?: { boardRev: number; blRev?: number; flashSize: number; externalCapacity?: number };
+  guidedAction?: 'update' | 'reinstall';
   confirmErase: boolean;
   inspectOnly?: boolean;
   verifyInstalled?: boolean;
@@ -153,6 +154,9 @@ export class FirmwareFlashService implements ManagedService {
   ) {
     if (opts.verifyInstalled && (!opts.inspectOnly || opts.confirmErase))
       throw new GcsError('UNAUTHORIZED', 'CRC inspection must be read-only');
+    if (opts.guidedAction && (opts.identifyOnly || opts.inspectOnly || !opts.confirmErase ||
+        !opts.usbDevice?.serialNumber || !opts.usbDevice.vendorId || !opts.inspectedGeometry?.blRev))
+      throw new GcsError('PRECONDITION_FAILED', 'Review the direct USB controller before installing firmware.');
     if (
       (opts.inspectOnly !== true && opts.confirmErase !== true) ||
       (!opts.identifyOnly && !Number.isSafeInteger(opts.expectedBoardId))
@@ -294,9 +298,10 @@ export class FirmwareFlashService implements ManagedService {
       } else assertImageTarget(fw, flashSize);
       if (
         opts.inspectedGeometry &&
-        (boardRev !== opts.inspectedGeometry.boardRev || flashSize !== opts.inspectedGeometry.flashSize)
+        (boardRev !== opts.inspectedGeometry.boardRev || flashSize !== opts.inspectedGeometry.flashSize ||
+          (opts.inspectedGeometry.blRev !== undefined && blRev !== opts.inspectedGeometry.blRev))
       ) {
-        throw new GcsError('CONFLICT', 'Board revision or flash capacity changed after inspection');
+        throw new GcsError('CONFLICT', 'Board revision, bootloader or flash capacity changed after inspection');
       }
       if (fw.imageBytes.length > flashSize) {
         throw new GcsError(
@@ -313,22 +318,29 @@ export class FirmwareFlashService implements ManagedService {
         throw new GcsError('UNSUPPORTED','External storage is missing, changed or too small');
       const ext=fw.externalBytes ? externalTransfer(fw.externalBytes,computeCrc32(fw.externalBytes),
         {read:readBytes,write:writeBytes,sync:getSync}) : undefined;
-      const compareFlash = async () => {
-        opts.onProgress?.({ phase: 'verify', progressPct: 90, message: 'Verifying flash CRC32' });
+      const compareFlash = async (beforeErase = false) => {
+        opts.onProgress?.({ phase: 'verify', progressPct: beforeErase ? 15 : 90,
+          message: beforeErase ? 'Checking installed firmware before erase' : 'Verifying flash CRC32' });
         const deviceCrc = await readCrc();
         const expectedCrc = computeCrc32(fw.imageBytes, flashSize > 0 ? flashSize : fw.flashSize);
         return { deviceCrc, expectedCrc };
       };
+      const matchesInstalled = async () => {
+        // The RadioLink probe CRC was checked against this connection above.
+        if (vendor) return vendor.probe.installedCrc === fw.crc32;
+        const { deviceCrc, expectedCrc } = await compareFlash(!opts.inspectOnly);
+        return deviceCrc === expectedCrc && (!ext || await ext.verify());
+      };
       if (opts.verifyInstalled) {
-        if (vendor) return { boardId, boardRev, flashSize, blRev, externalCapacity,
-          crcVerified: vendor.probe.installedCrc === fw.crc32 };
-        const { deviceCrc, expectedCrc } = await compareFlash();
-        return { boardId, boardRev, flashSize, blRev, externalCapacity,
-          crcVerified: deviceCrc === expectedCrc && (!ext || await ext.verify()) };
+        return { boardId, boardRev, flashSize, blRev, externalCapacity, crcVerified: await matchesInstalled() };
       }
-      if (opts.inspectOnly === true) return { boardId, boardRev, flashSize, externalCapacity, crcVerified: false };
-      if (vendor && vendor.probe.installedCrc === fw.crc32)
+      if (opts.inspectOnly === true) return { boardId, boardRev, flashSize, blRev, externalCapacity, crcVerified: false };
+      if (opts.guidedAction) {
+        if (await matchesInstalled() !== (opts.guidedAction === 'reinstall'))
+          throw new GcsError('CONFLICT', 'Installed firmware changed since review. No erase performed.');
+      } else if (vendor && vendor.probe.installedCrc === fw.crc32) {
         throw new GcsError('CONFLICT', 'RadioLink firmware already matches. Erase blocked.');
+      }
       if (ext && opts.inspectedGeometry?.externalCapacity !== externalCapacity)
         throw new GcsError('PRECONDITION_FAILED','Inspect both flash banks before erasing');
       opts.onProgress?.({ phase: 'erase', progressPct: 20, message: `Erasing flash (blRev=${blRev})` });

@@ -16,6 +16,7 @@ const target = z.strictObject({ port, serial: z.string().min(1), confirmBench: z
 const review = z.strictObject({
   session: z.uuid().optional(),
   skipMatching: z.boolean().optional(),
+  offerReinstall: z.literal(true).optional(),
   verifyInstalled: z.boolean().optional(),
   radioLink: z.strictObject({
     model: z.enum(radioLinkModels),
@@ -32,6 +33,7 @@ const execute = z.strictObject({
   ticket: z.uuid(),
   confirmErase: z.literal(true),
   confirmBackup: z.literal(true),
+  confirmReinstall: z.literal(true).optional(),
   auth: z.strictObject({ actor: z.string().trim().min(1), authorized: z.literal(true) }),
 });
 export class Recovery {
@@ -45,6 +47,7 @@ export class Recovery {
       port: string;
       boardId: number;
       boardRev: number;
+      blRev: number;
       flashSize: number;
       vendorId: string;
       productId?: string;
@@ -154,7 +157,8 @@ export class Recovery {
     serial: string;
     vendorId: string;
     productId: string | undefined;
-    geometry: { boardRev: number; flashSize: number; externalCapacity?: number };
+    geometry: { boardRev: number; blRev: number; flashSize: number; externalCapacity?: number };
+    guidedAction?: 'update' | 'reinstall';
     radioLink?: RadioLinkSelection;
     bytes: Buffer;
     boardId: number;
@@ -203,6 +207,8 @@ export class Recovery {
     if (route === 'POST cancel') {
       if (this.session && z.strictObject({ session: z.uuid() }).parse(body).session !== this.session.id)
         throw new GcsError('UNAUTHORIZED', 'Session changed');
+      if (this.session && this.pending?.guidedAction === 'reinstall')
+        this.usb?.expectRestart?.(this.session.serial);
       this.endSession();
       this.pending = undefined;
       this.state = 'cancelled';
@@ -213,6 +219,8 @@ export class Recovery {
     try {
       const inspect = route === 'POST inspect';
       const b = inspect ? review.parse(body) : undefined;
+      if (b?.offerReinstall && (!b.skipMatching || b.verifyInstalled))
+        throw new GcsError('VALIDATION_ERROR', 'Reinstall requires a guided comparison with the installed firmware.');
       if (
         b &&
         (this.session || b.session || b.skipMatching) &&
@@ -227,19 +235,23 @@ export class Recovery {
         const approval = execute.parse(body);
         if (!previous || approval.ticket !== previous.ticket || Date.now() >= previous.expires)
           throw new GcsError('UNAUTHORIZED', 'Inspect again before erasing');
+        if ((previous.guidedAction === 'reinstall') !== (approval.confirmReinstall === true))
+          throw new GcsError('UNAUTHORIZED', 'Erase confirmation does not match the reviewed firmware action.');
       }
       const path = b?.port ?? previous!.port;
       const devices = await g.connections.listSerialDevices();
       const device = devices.find((d) => d.path === path);
       const probe = this.session?.probe;
+      const serial = this.session?.serial;
+      if (probe && devices.filter(d => d.serialNumber === serial && classifyUsb(d).recoveryEligible).length !== 1)
+        throw new GcsError('CONFLICT', 'The selected USB serial number is missing or duplicated. Identify the controller again.');
       const selection = b ? b.radioLink : previous?.radioLink;
       const vendor = probe?.radioLink;
       assertUsbFirmwareTarget(device, b?.boardId ?? previous?.boardId, vendor?.usbModel);
       if (vendor || selection) {
         if (!vendor || !selection || !device || (b && (!b.skipMatching || b.verifyInstalled)) ||
             (b && b.sha256 !== selection.releaseId) ||
-            radioLinkIdentity(device, this.session?.initialModel) !== vendor.usbModel ||
-            devices.filter(d => d.serialNumber === device.serialNumber && classifyUsb(d).recoveryEligible).length !== 1)
+            radioLinkIdentity(device, this.session?.initialModel) !== vendor.usbModel)
           throw new GcsError('CONFLICT', 'Identify one CrossFlight and confirm its official RadioLink package.');
         assertRadioLinkSelection(vendor, selection);
       }
@@ -287,11 +299,13 @@ export class Recovery {
         expectedBoardId: b?.boardId ?? previous!.boardId,
         inspectOnly: inspect,
         inspectedGeometry: inspect ? probe : previous!.geometry,
+        guidedAction: inspect ? undefined : previous!.guidedAction,
         verifyInstalled: b?.verifyInstalled === true || b?.skipMatching === true,
         confirmErase: !inspect,
         onProgress: (p) => (this.progress = p),
       });
-      if (b?.skipMatching && result.crcVerified) {
+      const matched = b?.skipMatching === true && result.crcVerified;
+      if (matched && !b?.offerReinstall) {
         this.state = 'matched';
         this.usb?.expectRestart?.(device.serialNumber);
         this.endSession();
@@ -317,15 +331,17 @@ export class Recovery {
         serial: device.serialNumber,
         vendorId: device.vendorId,
         productId: device.productId,
-        geometry: { boardRev: result.boardRev, flashSize: result.flashSize,
+        geometry: { boardRev: result.boardRev, blRev: result.blRev, flashSize: result.flashSize,
           externalCapacity: 'externalCapacity' in result ? result.externalCapacity : undefined },
+        guidedAction: matched ? 'reinstall' : b?.skipMatching ? 'update' : undefined,
         bytes,
         radioLink: selection,
         boardId: image.boardId,
       };
-      this.state = 'review';
+      this.state = matched ? 'matched' : 'review';
       return {
         ...result,
+        ...(matched && { alreadyInstalled: true }),
         ticket,
         expires,
         sha256: digest,

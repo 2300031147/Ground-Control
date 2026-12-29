@@ -123,6 +123,7 @@ test('production UI connects and opens planner, setup and parameter deep links',
     'firmware/package': image,
     'recovery/inspect': {
       ticket: 'test-ticket',
+      crcVerified: false,
       expires: Date.now() + 60000,
       imageSize: image.imageSize,
       sha256: image.sha256,
