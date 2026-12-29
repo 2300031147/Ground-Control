@@ -1,8 +1,36 @@
 import { regionalFormat } from '../api/locale.ts';
 import type { Fields } from '../contracts.ts';
-import React, { useState } from 'react';
-import { X, LogIn, UserPlus, LogOut, ShieldCheck, Eye, EyeOff, Server } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { X, LogIn, UserPlus, LogOut, ShieldCheck, Eye, EyeOff, Server, Camera, Trash2 } from 'lucide-react';
 import { getGcsConfig, saveGcsConfig } from '../api/gcsClient.ts';
+
+function resizeImageToAvatar(file: File, size = 192): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read image file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Unsupported image format.'));
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas unavailable.'));
+          return;
+        }
+        const side = Math.min(img.width, img.height);
+        const sx = (img.width - side) / 2;
+        const sy = (img.height - side) / 2;
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+        resolve(canvas.toDataURL('image/jpeg', 0.86));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 const USERS_KEY = 'aerovhyn_operators';
 const SESSION_KEY = 'aerovhyn_session';
@@ -46,6 +74,7 @@ export function getInitials(name = '') {
 interface LoginModalProps {
   session: any;
   onLogin: (session: Fields) => void;
+  onUpdateSession?: (session: Fields, notice?: string) => void;
   onLogout: () => void;
   onClose: () => void;
   onOpenConnectionDrawer: () => void;
@@ -55,11 +84,13 @@ interface LoginModalProps {
 export default function LoginModal({
   session,
   onLogin,
+  onUpdateSession,
   onLogout,
   onClose,
   onOpenConnectionDrawer,
   backendStatus,
 }: LoginModalProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [tab, setTab] = useState('signin'); // 'signin' | 'register'
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -82,11 +113,40 @@ export default function LoginModal({
       callsign: user.callsign || user.name.toUpperCase().replace(/\s+/g, '-'),
       email: user.email,
       role: user.role,
+      avatarUrl: user.avatarUrl ?? null,
       signedInAt: new Date().toLocaleTimeString(regionalFormat, { hour: '2-digit', minute: '2-digit' }),
     };
     saveOperatorSession(nextSession);
     onLogin(nextSession);
     onClose();
+  };
+
+  const persistAvatar = (avatarUrl: string | null, notice: string) => {
+    if (!session) return;
+    const nextSession = { ...session, avatarUrl };
+    saveOperatorSession(nextSession);
+    const operators = loadOperators();
+    const updatedOps = operators.map((u) => (u.id === session.id ? { ...u, avatarUrl } : u));
+    localStorage.setItem(USERS_KEY, JSON.stringify(updatedOps));
+    if (onUpdateSession) onUpdateSession(nextSession, notice);
+    else onLogin(nextSession);
+  };
+
+  const handleAvatarSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setError('Please select a valid image file (PNG, JPG, WebP).');
+      return;
+    }
+    try {
+      setError('');
+      const dataUrl = await resizeImageToAvatar(file, 192);
+      persistAvatar(dataUrl, 'Profile photo updated');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not update profile photo.');
+    }
   };
 
   const handleSignIn = (e: any) => {
@@ -168,21 +228,75 @@ export default function LoginModal({
 
         {session ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {error && (
+              <div
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  background: 'rgba(239, 68, 68, 0.12)',
+                  border: '1px solid rgba(239, 68, 68, 0.35)',
+                  color: '#FCA5A5',
+                  fontSize: 11,
+                }}
+              >
+                {error}
+              </div>
+            )}
             <div
               className="station-card"
-              style={{ cursor: 'default', padding: 14, display: 'flex', alignItems: 'center', gap: 12 }}
+              style={{ cursor: 'default', padding: 14, display: 'flex', alignItems: 'center', gap: 14 }}
             >
-              <div className="avatar-btn" style={{ width: 42, height: 42, fontSize: 14 }}>
-                {getInitials(session.name)}
-              </div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                style={{ display: 'none' }}
+                onChange={handleAvatarSelected}
+              />
+              <button
+                type="button"
+                className="profile-avatar-picker"
+                onClick={() => fileInputRef.current?.click()}
+                title="Change profile photo"
+                aria-label="Change profile photo"
+              >
+                {session.avatarUrl ? (
+                  <img src={session.avatarUrl} alt={session.name} />
+                ) : (
+                  <span>{getInitials(session.name)}</span>
+                )}
+                <span className="profile-avatar-badge" aria-hidden="true">
+                  <Camera size={11} />
+                </span>
+              </button>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontWeight: 700, fontSize: 13.5 }}>{session.name}</div>
                 <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{session.email}</div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
                   <span className="status-chip" style={{ color: '#60A5FA', fontWeight: 600 }}>
                     {session.role}
                   </span>
                   <span className="status-chip tabular">Signed in {session.signedInAt}</span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 }}>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    style={{ padding: '4px 9px', fontSize: 10.5 }}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <Camera size={11} /> {session.avatarUrl ? 'Change photo' : 'Upload photo'}
+                  </button>
+                  {session.avatarUrl && (
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      style={{ padding: '4px 8px', fontSize: 10.5 }}
+                      onClick={() => persistAvatar(null, 'Profile photo removed')}
+                    >
+                      <Trash2 size={11} /> Remove
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

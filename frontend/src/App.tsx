@@ -73,6 +73,7 @@ export default function App() {
     connectionVersion,
     reconnect,
     alerts,
+    setAlerts,
     bootstrapBackend,
   } = useBackend();
   const [drawerMode, setDrawerMode] = useState<string | null>(null); // null | 'connection' | 'alerts'
@@ -201,9 +202,12 @@ export default function App() {
     localStorage.setItem('aerovhyn_theme', theme);
   }, [theme]);
 
+  const [warningsClearedAtMs, setWarningsClearedAtMs] = useState(0);
+
   useEffect(() => {
     setDiagnostics([]);
     setHistory([]);
+    setWarningsClearedAtMs(0);
   }, [activeVehicleKey]);
 
   const videoStream = current(Object.values<Fields>(liveTelemetry?.videoStreams ?? {})[0]);
@@ -239,14 +243,65 @@ export default function App() {
     window.speechSynthesis.speak(speech);
   }, [latestWarning, id, prefs.general?.audio]);
   const messages = [
-    ...warnings.map((w) => ({
-      title: activeVehicleKey,
-      message: w.text,
-      level: 'warn',
-      time: new Date(w.receivedAtMs).toLocaleTimeString(),
-    })),
+    ...warnings
+      .filter((w) => (w.receivedAtMs ?? 0) > warningsClearedAtMs)
+      .map((w) => ({
+        title: activeVehicleKey,
+        message: w.text,
+        level: 'warn',
+        time: new Date(w.receivedAtMs).toLocaleTimeString(),
+      })),
     ...alerts,
   ];
+  const handleClearAlerts = () => {
+    const latestWarningMs = warnings.reduce((max, w) => Math.max(max, w.receivedAtMs ?? 0), 0);
+    setWarningsClearedAtMs(Math.max(Date.now(), latestWarningMs));
+    setAlerts([]);
+  };
+
+  const resolveAlertTarget = (
+    alert: Fields,
+  ): { tab?: string; section?: string; drawer?: string; label: string } => {
+    const text = `${alert.title ?? ''} ${alert.message ?? ''}`.toLowerCase();
+    if (/mag|compass|declination|heading\s*variance/.test(text))
+      return { tab: 'calibration', section: 'compass', label: 'Compass' };
+    if (/accel|level\s*horizon|ins\s*not\s*calib/.test(text))
+      return { tab: 'calibration', section: 'accelerometer', label: 'Accelerometer' };
+    if (/gyro/.test(text)) return { tab: 'calibration', section: 'gyro', label: 'Gyro' };
+    if (/battery|volt|current|power|\besc\b|batt/.test(text))
+      return { tab: 'calibration', section: 'power', label: 'Power Setup' };
+    if (/\brc\b|radio|transmitter|stick|throttle/.test(text))
+      return { tab: 'calibration', section: 'radio', label: 'Radio (RC)' };
+    if (/motor|prop|servo|rpm|actuator|frame/.test(text))
+      return { tab: 'calibration', section: 'motors', label: 'Motors Setup' };
+    if (/flight\s*mode|mode\s*switch/.test(text))
+      return { tab: 'calibration', section: 'flight_modes', label: 'Flight Modes' };
+    if (/param|eeprom|mismatch/.test(text))
+      return { tab: 'calibration', section: 'parameters', label: 'Parameters' };
+    if (/mission|waypoint|fence|geofence|rally|route|survey/.test(text))
+      return { tab: 'routes', label: 'Flight Routes' };
+    if (/record|dataflash|\blog\b|sd\s*card/.test(text))
+      return { tab: 'recordings', label: 'Recordings & Logs' };
+    if (/replay/.test(text)) return { tab: 'replay', label: 'Replay' };
+    if (/disconnect|heartbeat|serial|udp|tcp|socket|backend|port\b/.test(text))
+      return { drawer: 'connection', label: 'Connections & Links' };
+    if (/firmware|diagnostic|sensor|health|ekf|prearm|\barm\b|gps|ahrs|imu|baro|calibrat/.test(text))
+      return { tab: 'help', label: 'Diagnostics & Guide' };
+    if (/setting|station|policy|storage|map\s*pack/.test(text))
+      return { tab: 'station', label: 'Settings' };
+    return { tab: 'mission', label: 'Mission Control' };
+  };
+
+  const handleAlertClick = (alert: Fields) => {
+    const target = resolveAlertTarget(alert);
+    if (target.drawer) {
+      setDrawerMode(target.drawer);
+      return;
+    }
+    if (target.section) setSetupSection(target.section);
+    if (target.tab) setActiveTab(target.tab);
+    setDrawerMode(null);
+  };
   useEffect(() => {
     if (!online || !hud || !pos || !liveTelemetry) {
       setHistory([]);
@@ -585,6 +640,9 @@ export default function App() {
           backendStatus={backendStatus}
           links={links}
           alerts={messages}
+          onClearAlerts={handleClearAlerts}
+          onAlertClick={handleAlertClick}
+          getAlertLabel={(a) => resolveAlertTarget(a).label}
           onAddLink={async (payload: Fields) => {
             try {
               await gcsApi.addLink(payload);
@@ -641,6 +699,10 @@ export default function App() {
             setOperatorSession(nextSession);
             reconnect((n) => n + 1);
             showToast(`Signed in as ${nextSession.name} (${nextSession.role})`);
+          }}
+          onUpdateSession={(nextSession: Fields, notice?: string) => {
+            setOperatorSession(nextSession);
+            if (notice) showToast(notice);
           }}
           onLogout={() => {
             setOperatorSession(null);

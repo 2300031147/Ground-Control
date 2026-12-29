@@ -146,7 +146,7 @@ function UsbStatus({ links }: { links: any }) {
   );
 }
 import React, { useState } from 'react';
-import { X, Plus, Trash2, AlertTriangle } from 'lucide-react';
+import { X, Plus, Trash2, AlertTriangle, ChevronRight } from 'lucide-react';
 import { gcsApi } from '../api/gcsClient.ts';
 
 interface ConnectionDrawerProps {
@@ -159,6 +159,9 @@ interface ConnectionDrawerProps {
   onDisconnectLink: (value: string) => void;
   onRemoveLink: (value: string) => void;
   alerts: any;
+  onClearAlerts?: () => void;
+  onAlertClick?: (alert: Fields) => void;
+  getAlertLabel?: (alert: Fields) => string;
 }
 
 export default function ConnectionDrawer({
@@ -171,6 +174,9 @@ export default function ConnectionDrawer({
   onDisconnectLink,
   onRemoveLink,
   alerts,
+  onClearAlerts,
+  onAlertClick,
+  getAlertLabel,
 }: ConnectionDrawerProps) {
   const [newLinkId, setNewLinkId] = useState('udp-link');
   const [newLinkType, setNewLinkType] = useState('udp');
@@ -189,13 +195,26 @@ export default function ConnectionDrawer({
   return (
     <div className="drawer-backdrop" onClick={onClose}>
       <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <h3 style={{ fontSize: 15, fontWeight: 600 }}>
-            {mode === 'alerts' ? 'System Alerts & StatusText' : 'GCS-Engine Connection & Links'}
+            {mode === 'alerts' ? 'System Alerts & Status Text' : 'GCS-Engine Connection & Links'}
           </h3>
-          <button type="button" className="nav-icon-pill" onClick={onClose}>
-            <X size={16} />
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {mode === 'alerts' && alerts.length > 0 && onClearAlerts && (
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={onClearAlerts}
+                title="Clear all notifications and warnings"
+                style={{ padding: '4px 9px', fontSize: 11 }}
+              >
+                <Trash2 size={12} /> Clear all
+              </button>
+            )}
+            <button type="button" className="nav-icon-pill" onClick={onClose}>
+              <X size={16} />
+            </button>
+          </div>
         </div>
 
         {mode === 'alerts' ? (
@@ -205,16 +224,44 @@ export default function ConnectionDrawer({
                 No active warnings or diagnostic alerts.
               </div>
             ) : (
-              alerts.map((a: any, idx: number) => (
-                <div key={idx} className="station-card" style={{ display: 'flex', gap: 10 }}>
-                  <AlertTriangle size={15} color={a.level === 'error' ? '#EF4444' : '#F59E0B'} />
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: 11.5 }}>{a.title}</div>
-                    <div style={{ color: '#9CA3AF', fontSize: 11, marginTop: 2 }}>{a.message}</div>
-                    <div style={{ color: '#6B7280', fontSize: 10, marginTop: 3 }}>{a.time}</div>
-                  </div>
-                </div>
-              ))
+              alerts.map((a: any, idx: number) => {
+                const targetLabel = getAlertLabel?.(a);
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    className="station-card alert-item-btn"
+                    onClick={() => onAlertClick?.(a)}
+                    title={targetLabel ? `Go to ${targetLabel}` : 'Open related page'}
+                  >
+                    <AlertTriangle
+                      size={15}
+                      color={a.level === 'error' ? '#EF4444' : '#F59E0B'}
+                      style={{ flexShrink: 0, marginTop: 1 }}
+                    />
+                    <div style={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
+                      <div style={{ fontWeight: 600, fontSize: 11.5 }}>{a.title}</div>
+                      <div style={{ color: '#9CA3AF', fontSize: 11, marginTop: 2 }}>{a.message}</div>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          marginTop: 5,
+                        }}
+                      >
+                        <span style={{ color: '#6B7280', fontSize: 10 }}>{a.time}</span>
+                        {targetLabel && (
+                          <span className="alert-target-hint">
+                            Open {targetLabel} <ChevronRight size={11} />
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })
             )}
           </div>
         ) : (

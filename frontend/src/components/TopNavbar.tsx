@@ -189,7 +189,13 @@ export default function TopNavbar({
             onClick={onOpenLoginModal}
             title={`Signed in as ${operatorSession.name} (${operatorSession.role})`}
           >
-            <span className="operator-pill-avatar">{getInitials(operatorSession.name)}</span>
+            <span className="operator-pill-avatar">
+              {operatorSession.avatarUrl ? (
+                <img src={operatorSession.avatarUrl} alt={operatorSession.name} />
+              ) : (
+                getInitials(operatorSession.name)
+              )}
+            </span>
             <span className="operator-pill-meta">
               <span className="operator-pill-name">{operatorSession.callsign}</span>
               <span className="operator-pill-role">{operatorSession.role}</span>

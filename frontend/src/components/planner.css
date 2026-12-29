@@ -128,19 +128,17 @@ html[data-theme='light'] .qgc-plan-viewport {
   transition: all 0.14s ease;
 }
 
-.qgc-plan-tool-btn:hover {
+.qgc-plan-viewport.tools button.qgc-plan-tool-btn:hover:not(:disabled) {
   background: var(--nav-hover-bg);
+  border-color: var(--border-subtle);
   color: var(--text-primary);
 }
 
-.qgc-plan-tool-btn.active {
-  background: rgba(59, 130, 246, 0.2);
-  border-color: rgba(59, 130, 246, 0.55);
-  color: #60a5fa;
-}
-
-html[data-theme='light'] .qgc-plan-tool-btn.active {
-  color: #1d4ed8;
+.qgc-plan-viewport.tools button.qgc-plan-tool-btn.active,
+.qgc-plan-viewport.tools button.qgc-plan-tool-btn.active:hover:not(:disabled) {
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-border);
+  color: var(--btn-primary-fg);
 }
 
 .qgc-plan-tool-sep {
@@ -195,7 +193,7 @@ html[data-theme='light'] .qgc-plan-tool-btn.active {
   gap: 6px;
   padding: 7px 11px;
   border-radius: 999px;
-  border: 1px solid rgba(59, 130, 246, 0.55);
+  border: 1px solid var(--border-strong);
   color: var(--text-primary);
   font-size: 11px;
   font-weight: 600;
@@ -204,9 +202,10 @@ html[data-theme='light'] .qgc-plan-tool-btn.active {
   transition: all 0.15s ease;
 }
 
-.qgc-panel-switch-btn:hover {
-  border-color: var(--accent-blue);
-  background: rgba(59, 130, 246, 0.28);
+.qgc-plan-viewport.tools button.qgc-panel-switch-btn:hover:not(:disabled) {
+  border-color: var(--btn-primary-bg);
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
 }
 
 .qgc-popover-header {
@@ -273,9 +272,17 @@ html[data-theme='light'] .qgc-plan-tool-btn.active {
   transition: all 0.14s ease;
 }
 
-.qgc-layer-tab.active {
-  background: var(--accent-blue);
-  color: #ffffff;
+.qgc-plan-viewport.tools button.qgc-layer-tab:hover:not(:disabled) {
+  background: var(--nav-hover-bg);
+  border-color: transparent;
+  color: var(--text-primary);
+}
+
+.qgc-plan-viewport.tools button.qgc-layer-tab.active,
+.qgc-plan-viewport.tools button.qgc-layer-tab.active:hover:not(:disabled) {
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-border);
+  color: var(--btn-primary-fg);
   font-weight: 600;
 }
 
@@ -322,8 +329,12 @@ html[data-theme='light'] .qgc-command-list::-webkit-scrollbar-thumb {
 }
 
 .qgc-cmd-card.selected {
-  border-color: var(--accent-blue);
-  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.25);
+  border-color: var(--btn-primary-bg);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18);
+}
+
+html[data-theme='light'] .qgc-cmd-card.selected {
+  box-shadow: 0 0 0 1px rgba(9, 22, 36, 0.18);
 }
 
 .qgc-cmd-header {
@@ -341,8 +352,9 @@ html[data-theme='light'] .qgc-command-list::-webkit-scrollbar-thumb {
   text-align: left;
 }
 
-.qgc-cmd-header:hover {
+.qgc-plan-viewport.tools button.qgc-cmd-header:hover:not(:disabled) {
   background: var(--nav-hover-bg);
+  border-color: transparent;
 }
 
 .qgc-cmd-left {
@@ -368,9 +380,9 @@ html[data-theme='light'] .qgc-command-list::-webkit-scrollbar-thumb {
 }
 
 .qgc-cmd-card.selected .qgc-seq-badge {
-  background: var(--accent-blue);
-  border-color: var(--accent-blue);
-  color: #ffffff;
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-border);
+  color: var(--btn-primary-fg);
 }
 
 .qgc-seq-badge.home {
@@ -539,10 +551,28 @@ html[data-theme='light'] .qgc-banner-warn {
 .qgc-banner-info {
   padding: 6px 8px;
   border-radius: 7px;
-  background: rgba(59, 130, 246, 0.14);
-  border: 1px solid rgba(59, 130, 246, 0.35);
+  background: var(--bg-glass-tile);
+  border: 1px solid var(--border-strong);
   color: var(--text-primary);
   font-size: 10.5px;
+}
+
+/* Override generic .tools blue hover/pressed states inside Plan View */
+.qgc-plan-viewport.tools button:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--nav-hover-bg);
+}
+
+.qgc-plan-viewport.tools button[aria-pressed='true']:not(.qgc-plan-tool-btn):not(.qgc-layer-tab):not(.qgc-pattern-type-btn) {
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-border);
+  color: var(--btn-primary-fg);
+}
+
+.qgc-plan-viewport.tools button.btn-primary:hover:not(:disabled) {
+  background: var(--btn-primary-bg-hover);
+  border-color: var(--btn-primary-border);
+  color: var(--btn-primary-fg);
 }
 
 /* Compact overrides for Tools components nested inside QGC popovers/editor */
@@ -661,14 +691,17 @@ html[data-theme='light'] .qgc-banner-warn {
   transition: all 0.14s ease;
 }
 
-.qgc-pattern-type-btn:hover {
+.qgc-plan-viewport.tools button.qgc-pattern-type-btn:hover:not(:disabled) {
   color: var(--text-primary);
   background: var(--nav-hover-bg);
+  border-color: transparent;
 }
 
-.qgc-pattern-type-btn.active {
-  background: var(--accent-blue);
-  color: #ffffff;
+.qgc-plan-viewport.tools button.qgc-pattern-type-btn.active,
+.qgc-plan-viewport.tools button.qgc-pattern-type-btn.active:hover:not(:disabled) {
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-border);
+  color: var(--btn-primary-fg);
   font-weight: 600;
 }
 
@@ -707,7 +740,7 @@ html[data-theme='light'] .qgc-banner-warn {
 }
 
 .qgc-pattern-check input[type='checkbox'] {
-  accent-color: var(--accent-blue);
+  accent-color: var(--btn-primary-bg);
   cursor: pointer;
 }
 

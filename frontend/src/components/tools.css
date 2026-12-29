@@ -73,8 +73,9 @@
   background: var(--accent-blue-glow);
 }
 .tools button.primary {
-  background: var(--accent-blue);
-  color: white;
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+  border-color: var(--btn-primary-border);
 }
 .tools button:disabled {
   opacity: 0.45;

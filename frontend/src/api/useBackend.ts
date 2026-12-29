@@ -101,6 +101,7 @@ export function useBackend() {
     connectionVersion,
     reconnect,
     alerts,
+    setAlerts,
     bootstrapBackend,
   };
 }

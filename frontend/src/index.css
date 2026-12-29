@@ -27,6 +27,10 @@
   --glass-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
   --accent-blue: #3b82f6;
   --accent-blue-glow: rgba(59, 130, 246, 0.35);
+  --btn-primary-bg: #ffffff;
+  --btn-primary-bg-hover: #e5e7eb;
+  --btn-primary-fg: #000000;
+  --btn-primary-border: rgba(255, 255, 255, 0.25);
   --accent-green: #4ade80;
   --accent-green-dim: rgba(74, 222, 128, 0.18);
   --accent-orange: #ea580c;
@@ -63,6 +67,10 @@ html[data-theme='light'] {
   --battery-outline: rgba(15, 23, 42, 0.42);
   --chip-bg: rgba(15, 23, 42, 0.06);
   --glass-shadow: 0 12px 30px rgba(15, 23, 42, 0.16);
+  --btn-primary-bg: #091624;
+  --btn-primary-bg-hover: #132840;
+  --btn-primary-fg: #ffffff;
+  --btn-primary-border: #091624;
 }
 
 * {
@@ -1168,14 +1176,18 @@ button {
 }
 
 .cam-url-overlay button {
-  background: var(--accent-blue);
-  border: none;
+  background: var(--btn-primary-bg);
+  border: 1px solid var(--btn-primary-border);
   border-radius: 4px;
   padding: 2px 7px;
   font-size: 10px;
   font-weight: 600;
-  color: #fff;
+  color: var(--btn-primary-fg);
   cursor: pointer;
+}
+
+.cam-url-overlay button:hover {
+  background: var(--btn-primary-bg-hover);
 }
 
 /* Bottom-Right Chart */
@@ -1312,9 +1324,9 @@ button {
 }
 
 .btn-primary {
-  background: var(--accent-blue);
-  color: #ffffff;
-  border: none;
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+  border: 1px solid var(--btn-primary-border);
   border-radius: 8px;
   padding: 7px 14px;
   font-size: 12px;
@@ -1324,10 +1336,11 @@ button {
   align-items: center;
   justify-content: center;
   gap: 6px;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .btn-primary:hover {
-  background: #2563eb;
+  background: var(--btn-primary-bg-hover);
 }
 
 .btn-ghost {
@@ -1357,17 +1370,17 @@ button {
   height: 36px;
   padding: 0 15px;
   border-radius: 9px;
-  border: 1px solid rgba(59, 130, 246, 0.45);
-  background: var(--accent-blue);
-  color: #ffffff;
+  border: 1px solid var(--btn-primary-border);
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: background 0.15s ease, transform 0.12s ease;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
 }
 
 .login-nav-btn:hover {
-  background: #2563eb;
+  background: var(--btn-primary-bg-hover);
 }
 
 .operator-pill-btn {
@@ -1400,6 +1413,92 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.operator-pill-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.profile-avatar-picker {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  background: var(--accent-blue);
+  color: #ffffff;
+  font-size: 18px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  overflow: visible;
+  transition: border-color 0.15s ease, transform 0.12s ease;
+}
+
+.profile-avatar-picker:hover {
+  border-color: var(--text-primary);
+  transform: scale(1.03);
+}
+
+.profile-avatar-picker img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+}
+
+.profile-avatar-badge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+  border: 2px solid var(--bg-surface);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.alert-item-btn {
+  width: 100%;
+  display: flex;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.alert-item-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-card-elevated);
+}
+
+.alert-target-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.alert-item-btn:hover .alert-target-hint {
+  color: var(--text-primary);
 }
 
 .operator-pill-meta {
