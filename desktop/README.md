@@ -5,21 +5,23 @@ Use the x64 portable EXE on Windows or the x64 AppImage on Linux. Both include E
 On Linux use the following commands from the download directory.
 
 ```sh
-chmod +x Aerovhyn-GCS-0.1.14-linux-x64.AppImage
-./Aerovhyn-GCS-0.1.14-linux-x64.AppImage
+chmod +x Aerovhyn-GCS-0.1.15-linux-x64.AppImage
+./Aerovhyn-GCS-0.1.15-linux-x64.AppImage
 ```
 
 If FUSE mounting is unavailable, launch with the built-in extraction flag.
 
 ```sh
-./Aerovhyn-GCS-0.1.14-linux-x64.AppImage --appimage-extract-and-run
+./Aerovhyn-GCS-0.1.15-linux-x64.AppImage --appimage-extract-and-run
 ```
 
 Desktop data is stored in Electron's per-user app directory. The bundled API listens on loopback with a fresh token and port per launch. The app restores the bundled API connection on every startup. Flight control commands and bench outputs default to disabled as in the standalone server.
 
 ## Windows Docker development
 
-Run **start-docker-windows.cmd** from the repository root on Windows with Node.js 24 and Docker Desktop running. Open [the Windows development UI](http://127.0.0.1:5174). The launcher uses a separate Compose project, a loopback-only UI, a fresh API token and a native host engine. Keep the terminal open. The normal Compose stack at port 5173 cannot see Windows COM ports by default.
+With both services in Docker, open [localhost:5173](http://localhost:5173) in Chrome or Edge. Choose **Scan for FC** and select the Windows COM port. Keep the tab open. The browser handles the selected port and the engine stays in Docker.
+
+For automatic Windows discovery, run **start-docker-windows.cmd** from the repository root on Windows with Node.js 24 and Docker Desktop running. It opens [the Windows development UI](http://127.0.0.1:5174). The launcher uses a separate Compose project, a loopback-only UI, a fresh API token and a native host engine. Keep the terminal open.
 
 **Scan for FC** appears above vehicle search and in Connections. USB discovery stays on Windows, including when the controller is disconnected and plugged in again. Unknown devices need confirmation before probing. Use **start-local.cmd** for the full Electron app and Windows driver prompts. [Setup and troubleshooting](../START-HERE.md#windows-development-with-docker-desktop)
 

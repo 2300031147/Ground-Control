@@ -7,6 +7,7 @@ import { encodeWsTextFrame } from './websocket-frame.js';
 import { AuthSchema, ParamSetBodySchema } from './request-schemas.js';
 import {px4Catalog} from '../services/parameters/px4-catalog.js';
 import {UsbDiscovery} from './usb.js';
+import { BrowserUsb } from './browser-usb.js';
 import { Recovery,inspectPackage } from './recovery.js';
 import { buildingWays, px4Stable, stableImage, terrainTile } from './downloads.js';
 import { media, source } from './media.js';
@@ -61,6 +62,7 @@ export class LocalApiServer {
   }
   private readonly runtime:StationRuntime;
   private readonly usb:UsbDiscovery;
+  private readonly browserUsb: BrowserUsb;
   private readonly recovery:Recovery;
   private server: http.Server | null = null;
   private readonly wsClients = new Set<stream.Duplex>();
@@ -79,6 +81,7 @@ export class LocalApiServer {
     }
     this.runtime=new StationRuntime(gcs);
     this.usb=new UsbDiscovery(gcs);
+    this.browserUsb = new BrowserUsb(gcs, () => this.recovery.active || this.peripherals.busy);
     this.peripherals=new PeripheralUpdates(gcs,this.usb);
     this.recovery=new Recovery(this.usb);
     this.host = options.host ?? '127.0.0.1';
@@ -107,8 +110,12 @@ export class LocalApiServer {
       void this.handleHttp(req, res);
     });
 
-    server.on('upgrade', (req, socket) => {
+    server.on('upgrade', (req, socket, head) => {
       const url = new URL(req.url ?? '/', `http://${this.host}`);
+      if (url.pathname === '/ws/usb') {
+        this.browserUsb.upgrade(req, socket, head);
+        return;
+      }
       const tokenParam = url.searchParams.get('token');
       const authorized =
         this.checkBearer(req) || (tokenParam !== null && constantTimeEquals(tokenParam, this.options.authToken));
@@ -172,6 +179,7 @@ export class LocalApiServer {
   async stop(): Promise<void> {
     this.runtime.stop();
     this.recovery.endSession();
+    await this.browserUsb.stop();
     await this.usb.stop();
     this.gcs.inputs.stop();
     this.unsubBus?.();
@@ -255,7 +263,7 @@ export class LocalApiServer {
       }
       if(method==='POST' && ['/api/peripherals/review','/api/peripherals/install'].includes(p)){
         const body=await this.readJsonBody(req);
-        if(this.recovery.active)throw new GcsError('CONFLICT','Finish USB recovery first');
+        if(this.recovery.active || this.browserUsb.active)throw new GcsError('CONFLICT','Finish USB recovery or disconnect browser USB first');
         this.sendJson(res,200,await this.peripherals.run(p.endsWith('/install'),body));return;
       }
       if(this.peripherals.busy && method==='POST' && p.startsWith('/api/recovery/'))
@@ -288,6 +296,11 @@ export class LocalApiServer {
           (p==='/api/station-runtime'||p==='/api/links'||/^\/api\/links\/[^/]+\/connect$/.test(p)||p.startsWith('/api/usb'))) {
         throw new GcsError('CONFLICT','Finish or cancel firmware setup before changing links.');
       }
+      if (p === '/api/usb/browser' && method === 'POST') {
+        z.strictObject({}).parse(await this.readJsonBody(req));
+        this.sendJson(res, 200, this.browserUsb.authorize(req.headers.origin));
+        return;
+      }
       if (p === '/api/usb/scan' && method === 'POST') {
         z.strictObject({}).parse(await this.readJsonBody(req));
         this.sendJson(res, 200, await this.usb.rescan());
@@ -317,6 +330,8 @@ export class LocalApiServer {
         return;
       }
 
+      if (this.browserUsb.active && method === 'POST' && /^\/api\/recovery\/(begin|probe|inspect|execute)$/.test(p))
+        throw new GcsError('CONFLICT', 'Disconnect browser USB and use a native USB connection for firmware.');
       if (/^\/api\/(maps|video|recovery)(\/|$)/.test(p)) {
         const body=method==='POST'?await this.readJsonBody(req,
           p==='/api/recovery/inspect'||p==='/api/maps/import'?this.options.maxBodyBytes??12*1024*1024:this.maxBodyBytes):undefined;

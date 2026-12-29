@@ -41,7 +41,7 @@ export class TransportManager implements ManagedService {
     return discoverSerialDevices();
   }
 
-  addLink(rawConfig: LinkConfig): TransportLink {
+  addLink(rawConfig: LinkConfig, serialFactory = this.serialPortFactory): TransportLink {
     const parsed = LinkConfigSchema.safeParse(rawConfig);
     if (!parsed.success) {
       throw new GcsError('VALIDATION_ERROR', `Invalid link config: ${parsed.error.message}`);
@@ -76,7 +76,7 @@ export class TransportManager implements ManagedService {
 
     let link: TransportLink;
     if (config.type === 'serial') {
-      link = new SerialTransportLink(config, callbacks, this.serialPortFactory);
+      link = new SerialTransportLink(config, callbacks, serialFactory);
     } else if (config.type === 'udp') {
       link = new UdpTransportLink(config, callbacks);
     } else {
@@ -128,9 +128,9 @@ export class TransportManager implements ManagedService {
   serialInUse(path:string){
     return [...this.links.values()].some(l=>l.config.type==='serial'&&l.config.path===path);
   }
-  async openUsb(path:string,id:string,baudRate=115200){
+  async openUsb(path:string,id:string,baudRate=115200, factory?: SerialPortFactory){
     if(this.serialInUse(path))throw new GcsError('CONFLICT','Serial port already registered');
-    const link=this.addLink({id,type:'serial',path,baudRate,autoReconnect:false,timeoutMs:3500});
+    const link=this.addLink({id,type:'serial',path,baudRate,autoReconnect:false,timeoutMs:3500}, factory);
     this.autoPorts.set(id,new SerialIdentity());
     await link.connect();
   }

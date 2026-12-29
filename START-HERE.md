@@ -13,12 +13,25 @@ For a hardware-free startup check, run `bash start-local.sh --smoke-test` or `.\
 
 Use the **main** branch with the full repository. The `desktop` folder uses the sibling frontend and GCS-Engine sources. Each computer installs its own dependencies.
 
+### Both services in Docker on port 5173
+
+1. From the repository root, run `git pull --ff-only` and `docker compose up -d --build`. Rebuild both services together.
+2. Open [localhost:5173](http://localhost:5173) in Chrome or Edge on the Windows PC. Close other ground stations. Connect the controller by a USB data cable.
+3. Click **Scan for FC**, select the controller's COM port in the browser prompt and choose **Connect**. The same chooser is available under **Manage connections → Connect via browser USB**. If the chooser is empty, check Windows Device Manager under Ports. The browser can only offer serial ports recognized by Windows.
+4. Keep this tab open. The browser forwards serial traffic to the local Docker engine at 115200 baud. The app waits for a MAVLink controller heartbeat. Disconnect using **Disconnect browser USB**. Select the port again after unplugging or reloading. Only one browser USB session is allowed per engine.
+
+The browser needs permission to open a port. Automatic scanning inside the container still only sees devices mapped into Docker. For automatic Windows discovery, radio baud-rate scanning or a browser without Web Serial, use the launcher below. Use the native Electron application for firmware.
+
+Compose publishes the web UI and HTTP API on loopback by default. `GCS_WEB_BIND` controls that bind address. Keep this development setup local. Browser USB accepts local origins only.
+
+### Native Windows engine and Docker UI on port 5174
+
 1. Start Docker Desktop with Linux containers. Install Node.js 24 LTS with npm on Windows.
 2. Double-click **start-docker-windows.cmd** in the repository root in Windows Explorer. Keep its terminal open. This mode serves the live frontend from Docker and runs GCS-Engine on Windows, where the COM ports are visible.
 3. Open [the development UI](http://127.0.0.1:5174) on the same Windows machine. Connect the FC by USB. Look for **Scan for FC** above the vehicle search or in **Connections** via the Wi-Fi icon. The engine listens for a MAVLink heartbeat. It asks before scanning unfamiliar serial ports.
 4. Edit files in `frontend/src` for live reload. Restart the launcher after editing the backend, Dockerfile, dependencies or Vite configuration. End the session with Ctrl+C after firmware operations finish.
 
-Plain `docker compose up` runs both services in containers on the original ports. It does not map Windows COM ports. Use the launcher on Windows, outside WSL, for physical USB. If the controller has no COM port in Device Manager, close the launcher and use **start-local.cmd** for the desktop driver check. Avoid running two ground stations against one device.
+Run the launcher in Windows, outside WSL. If the controller has no COM port in Device Manager, close the launcher and use **start-local.cmd** for the desktop driver check. Avoid running two ground stations against one device.
 
 ## Auto-connect
 

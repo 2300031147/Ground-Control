@@ -7,7 +7,7 @@ services:
     container_name: aerovhyn-gcs-engine
     restart: unless-stopped
     ports:
-      - "48080:48080"
+      - "${GCS_WEB_BIND:-127.0.0.1}:48080:48080"
       - "14550:14550/udp"
     environment:
       GCS_HOST: "0.0.0.0"
@@ -36,7 +36,7 @@ services:
       gcs-engine:
         condition: service_healthy
     ports:
-      - "5173:80"
+      - "${GCS_WEB_BIND:-127.0.0.1}:5173:80"
 
 volumes:
   gcs_data:

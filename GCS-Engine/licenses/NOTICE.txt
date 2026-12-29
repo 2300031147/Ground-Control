@@ -43,7 +43,9 @@ This product includes the following third-party permissive runtime dependencies:
 - split2@4.2.0 (ISC)
 - strnum@2.5.1 (MIT)
 - thread-stream@4.2.1 (MIT)
+- ws@8.23.4 (MIT)
 - xml-naming@0.3.1 (MIT)
+- xz-decompress@0.2.3 (MIT)
 - zod@4.6.7 (MIT)
 
 MAVLink protocol XML definitions & component metadata schemas:

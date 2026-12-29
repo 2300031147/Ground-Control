@@ -99,7 +99,7 @@ export interface EngineService {
 
 export interface ConnectionService {
   serialInUse(path:string):boolean;
-  openUsb(path:string,id:string,baudRate?:number):Promise<void>;
+  openUsb(path:string,id:string,baudRate?:number, factory?: SerialPortFactory):Promise<void>;
   identityConflict(id:string):boolean;
   identityChanged(id:string):boolean;
 
@@ -352,7 +352,7 @@ export function createGcsEngine(
 
   const connectionsApi: ConnectionService = {
     serialInUse:path=>transport.serialInUse(path),
-    openUsb:(path,id,baud)=>transport.openUsb(path,id,baud),
+    openUsb:(path,id,baud,factory)=>transport.openUsb(path,id,baud,factory),
     identityConflict:id=>transport.identityConflict(id),
     identityChanged:id=>transport.identityChanged(id),
 

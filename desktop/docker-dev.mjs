@@ -71,6 +71,11 @@ export async function runDockerDev({ smoke }) {
       console.log('PASS Docker frontend and host USB API ready');
     } else {
       console.log('Open ' + origin + ' on this computer. USB scanning runs on the host. Press Ctrl+C to stop.');
+      if (process.platform === 'win32') {
+        const browser = spawn('explorer.exe', [origin], { stdio: 'ignore', windowsHide: true });
+        browser.on('error', () => console.warn('Open the development address in your browser.'));
+        browser.unref();
+      }
       await exit.promise;
     }
   } finally {

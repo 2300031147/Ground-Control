@@ -1,6 +1,7 @@
 import type { Fields } from '../contracts.ts';
 import { station, useRead, useTask } from './Tools.tsx';
 import { ControllerScan } from './ControllerScan.tsx';
+import { localSerial } from '../api/browserUsb.ts';
 function UsbStatus({ links }: { links: any }) {
   const { data, error } = useRead('usb', 1300);
   const { run, feedback, busy } = useTask();
@@ -13,7 +14,9 @@ function UsbStatus({ links }: { links: any }) {
     <section className="station-card tools" style={{ display: 'grid', gap: 8, cursor: 'default' }}>
       <div className="usb-scan-heading">
         <strong>USB controllers and telemetry radios</strong>
-        <ControllerScan />
+        <ControllerScan discovery={data && {
+          runtime: data.runtime, enabled: data.enabled, ports: data.ports, candidates: data.candidates ?? [],
+        }} />
       </div>
       {data && (
         <>
@@ -127,7 +130,8 @@ function UsbStatus({ links }: { links: any }) {
           ))}
           {data.enabled && !data.ports.length && !data.candidates?.length && (
             data.runtime === 'docker' ? (
-              <p>The engine runs in Docker. For Windows COM ports, run <code>start-docker-windows.cmd</code> on Windows and open the address it prints.</p>
+              localSerial() ? <p>Docker uses the selected browser port for MAVLink. Firmware requires the native desktop app.</p> :
+              <p>For USB, open localhost:5173 in Chrome or Edge, or run <code>start-docker-windows.cmd</code> on Windows.</p>
             ) : <p>Waiting for USB controller or radio</p>
           )}
           {data.ports.some((p: any) => ['retry', 'paused'].includes(p.state)) && (
