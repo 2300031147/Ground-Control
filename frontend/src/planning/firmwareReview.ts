@@ -1,4 +1,5 @@
 import type { Fields } from '../contracts.ts';
+import { firmwareRestriction } from './firmwareTargets.ts';
 // The backend owns USB classification. Older servers only publish radioAdapter.
 export function directUsb(device?: Fields) {
   return Boolean(
@@ -26,6 +27,7 @@ export function readyForInspection({
     !connected &&
       secured &&
       directUsb(device) &&
+      !firmwareRestriction(boardId, device) &&
       Number.isSafeInteger(boardId) &&
       boardId > 0 &&
       file &&
@@ -38,6 +40,7 @@ export function readyForInspection({
 export function currentReview(review: Fields | null, device: Fields, now: number) {
   return Boolean(
     directUsb(device) &&
+      !firmwareRestriction(review?.boardId, device) &&
       review?.ticket &&
       review.expires > now &&
       device?.path === review.port &&

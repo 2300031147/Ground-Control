@@ -1,6 +1,39 @@
 import { expect, it, vi } from 'vitest';
 import { Recovery } from '../../src/api/recovery.js';
 import type { GcsBackendApi } from '../../src/api/index.js';
+import { assertImageTarget, assertUsbFirmwareTarget, usbFirmwareModel } from '../../src/services/firmware-flash/compatibility.js';
+
+it('refuses CrossFlight before inspection, including a Windows COM port with no model text', async () => {
+  const recovery = new Recovery();
+  const device = { path: 'COM8', serialNumber: 'board', vendorId: '8836', productId: '1717' };
+  const flashFirmware = vi.fn();
+  const gcs = {
+    connections: { listSerialDevices: async () => [device] },
+    firmwareFlash: { flashFirmware },
+  } as unknown as GcsBackendApi;
+  expect(await recovery.handle(gcs, 'GET devices', undefined)).toMatchObject({
+    devices: [{ firmwareModel: 'CrossFlight' }],
+  });
+  await expect(recovery.handle(gcs, 'POST inspect', {
+    port: device.path, boardId: 3, sha256: 'b'.repeat(64), base64: 'YQ==', confirmBench: true,
+  })).rejects.toThrow(/CrossFlight requires RadioLink/);
+  expect(flashFirmware).not.toHaveBeenCalled();
+  expect(usbFirmwareModel({ path: 'COM7', pnpId: 'USB\\VID_8836&PID_1717' })).toBe('CrossFlight');
+  expect(usbFirmwareModel({ path: '/dev/ttyACM0', friendlyName: 'ArduPilot Crossflight-BL' })).toBe('CrossFlight');
+});
+
+it('requires independent USB, processor and flash geometry evidence for shared board ID 3', () => {
+  const mini = { path: 'COM2', friendlyName: 'Mini-Pix (COM2)' };
+  const image = { boardId: 3, model: 'mini-pix', description: 'Firmware for a STM32F405xx board',
+    format: 'apj', flashSize: 1032192 };
+  expect(() => assertUsbFirmwareTarget(undefined, 3)).toThrow(/shared/);
+  expect(() => assertUsbFirmwareTarget({ path: 'COM8', vendorId: '1209', productId: '5741' }, 3)).toThrow(/shared/);
+  expect(() => assertUsbFirmwareTarget(mini, 3)).not.toThrow();
+  expect(() => assertImageTarget(image, 1032192)).not.toThrow();
+  expect(() => assertImageTarget(image, 1908736)).toThrow(/capacity/);
+  expect(() => assertImageTarget({ ...image, description: 'HC32F4A0xx' }, 1032192)).toThrow(/processor/);
+  expect(() => assertImageTarget({ ...image, model: 'Crossflight' }, 1032192)).toThrow(/CrossFlight/);
+});
 
 it('rejects the FTDI telemetry adapter before any bootloader traffic', async () => {
   const radio = { path: '/dev/ttyUSB0', serialNumber: 'radio', vendorId: '0403', productId: '6001' };

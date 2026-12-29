@@ -24,6 +24,9 @@ test('firmware screen renders the selected target without granting erase access'
   assert.match(html, /Review/);
   assert.doesNotMatch(html, /Download CubeOrangePlus Copter stable/);
   assert.match(html, /Download parameter backup/);
+  const cross = render({ ...identity, hardware: { apjBoardId: 3, vendorId: 0x8836, productId: 0x1717 } });
+  assert.match(cross, /CrossFlight requires RadioLink/);
+  assert.doesNotMatch(cross, /mini-pix|Identify controller|Erase and install/);
   assert.doesNotMatch(html, /Erase and install|STM32|DFU/);
   const ambiguous = render({ ...identity, hardware: { apjBoardId: 9 } });
   assert.match(ambiguous, /Confirm model/);

@@ -1,7 +1,7 @@
 import {PeripheralFirmware} from './PeripheralFirmware.tsx';
 import React, { useState, useRef, useEffect } from 'react';
 import type { Vehicle } from '../contracts.ts';
-import { detectTarget, vehicleFamily } from '../planning/firmwareTargets.ts';
+import { detectTarget, firmwareRestriction, vehicleFamily } from '../planning/firmwareTargets.ts';
 import { directUsb } from '../planning/firmwareReview.ts';
 import {
   rebootStatus,
@@ -85,10 +85,12 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
     ? ports.find((d) => d.serialNumber === session.device.serialNumber && d.path === probe?.port)
     : undefined;
   const connected = !!probe && !!current && keyOf(current) === confirmed;
+  const blocked = firmwareRestriction(probe?.boardId, current);
   const expired = stage && now >= stage.review.expires;
   const timedOut = session && !matched && !installed && status.data?.state === 'session expired' && !busy;
   const reboot =
     installed && rebootStatus(installed, ports, discovery.data?.ports ?? [], links.data?.vehicles ?? []);
+  const restartOverdue = installed && !reboot && now - installed.started > 90000;
   useEffect(() => {
     alive.current = true;
     const timer = setInterval(() => tick(Date.now()), 1000);
@@ -123,7 +125,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
     }
   }
   async function begin() {
-    if (!device || confirmed !== keyOf(device)) return;
+    if (!device || hint.restriction || confirmed !== keyOf(device)) return;
     warn('');
     working('Releasing USB for identification…');
     try {
@@ -198,7 +200,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
     };
   }, [session, probe, retry, matched, installed]);
   async function prepare(load: () => Promise<Package>) {
-    if (!probe || !session || !connected) return;
+    if (!probe || !session || !connected || blocked) return;
     warn('');
     approve(false);
     acceptChange(false);
@@ -243,6 +245,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
       !session ||
       !probe ||
       !approved ||
+      blocked ||
       confirmChange ||
       executing.current ||
       !connected ||
@@ -252,7 +255,6 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
     executing.current = true;
     warn('');
     working('Installing firmware. Keep USB connected.');
-    const started = Date.now();
     try {
       const result = await post<{ crcVerified: boolean; boardId: number }>('recovery/execute', {
         ticket: stage.review.ticket,
@@ -264,7 +266,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
         throw Error('Flash verification was not confirmed.');
       active.current = '';
       const { base64, ...image } = stage.image;
-      finish({ serial: probe.serial, started, image });
+      finish({ serial: probe.serial, started: Date.now(), image });
       setStage(undefined);
     } catch (e) {
       setStage(undefined);
@@ -360,7 +362,9 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
                 </select>
               </label>
             )}
-            {device ? (
+            {hint.restriction ? (
+              <p role="alert">{hint.restriction}</p>
+            ) : device ? (
               <>
                 <p>USB device detected. Identify the board before choosing firmware.</p>
                 <label className="fw-check">
@@ -385,7 +389,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
             ) : (
               <p>{ports.length ? 'Select a USB device.' : 'Connect your flight controller directly by USB.'}</p>
             )}
-            {hint.boardId && !hint.target && <p>Board ID {hint.boardId} · Confirm model after identification</p>}
+            {!hint.restriction && hint.boardId && !hint.target && <p>Board ID {hint.boardId} · Confirm model after identification</p>}
             {devices.error && <p role="alert">{devices.error}</p>}
             {!ports.length && !!devices.data?.devices.length && (
               <p>No eligible serial bootloader found. A direct USB connection with a serial number is required.</p>
@@ -438,7 +442,12 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
               Bootloader {probe.blRev} · {probe.flashSize.toLocaleString()} bytes
             </small>
           </div>
-          {!connected ? (
+          {blocked ? (
+            <Section title="Firmware installation blocked">
+              <p role="alert">{blocked}</p>
+              <button onClick={stop} disabled={busy}>Close USB session</button>
+            </Section>
+          ) : !connected ? (
             <Section title="Controller disconnected">
               <p>Reconnect the same board or cancel and identify it again.</p>
               <div>
@@ -527,27 +536,25 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
         </Section>
       )}
       {matched && (
-        <Section title="Already installed">
-          <p>The flash CRC matches. No erase was performed. Reconnect USB to restart the controller.</p>
+        <Section title="Stored image matches">
+          <p>No erase was performed. A matching checksum does not confirm startup. Reconnect USB and check telemetry.</p>
           <div>
             <button onClick={reset}>Done</button>
           </div>
         </Section>
       )}
       {installed && (
-        <Section title="Flash CRC verified">
-          <p role="status">
+        <Section title={reboot ? 'Controller restart check' : restartOverdue ? 'Restart unconfirmed' : 'Keep USB connected'}>
+          <p role={restartOverdue ? 'alert' : 'status'}>
             {reboot ??
-              (now - installed.started > 90000
-                ? 'Restart not confirmed. Check USB, auto-detection and the reported firmware version.'
-                : 'Waiting for the same controller to reconnect…')}
+              (restartOverdue
+                ? 'No confirmed startup. Do not fly or repeat the flash. Check the USB connection and manufacturer recovery instructions.'
+                : 'Write checksum matched. Waiting for the same controller to start and report its firmware version…')}
           </p>
           {!reboot && discovery.data?.enabled === false && (
             <p role="alert">Enable USB auto-detection in Connections to verify the running version.</p>
           )}
-          <div>
-            <button onClick={reset}>Done</button>
-          </div>
+          {(reboot || restartOverdue) && <div><button onClick={reset}>Close</button></div>}
         </Section>
       )}
       {error && <p role="alert">{error}</p>}

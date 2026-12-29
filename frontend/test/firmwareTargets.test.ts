@@ -24,6 +24,16 @@ test('PX4 selection requires an exact release asset', () => {
   assert.equal(vehicleFamily(1), 'Plane');
   assert.equal(vehicleFamily(0), '');
 });
+test('CrossFlight must never resolve to Mini Pix via the shared board ID', () => {
+  const identity = { hardware: { apjBoardId: 3 } };
+  for (const device of [undefined, { vendorId: '8836', productId: '1717' }, { friendlyName: 'CrossFlight-BL' }]) {
+    const result = detectTarget(identity, device);
+    assert.equal(result.target, null);
+    assert.deepEqual(result.candidates, []);
+    assert.match(result.restriction!, /CrossFlight/);
+  }
+  assert.equal(detectTarget(identity, { firmwareModel: 'mini-pix' }).target?.name, 'mini-pix');
+});
 test('retained radio identity cannot override a different USB board', () => {
   const controller = { hardware: { apjBoardId: 1063, vendorId: 0x2dae, productId: 0x1058 } };
   const changed = detectTarget(controller, { vendorId: '2DAE', productId: '1016' });

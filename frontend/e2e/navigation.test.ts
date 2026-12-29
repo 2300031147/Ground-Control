@@ -79,7 +79,8 @@ test('production UI connects and opens planner, setup and parameter deep links',
         devices: ['A', 'B'].map((serialNumber) => ({
           path: 'USB-' + serialNumber,
           serialNumber,
-          vendorId: '26ac',
+          vendorId: serialNumber === 'A' ? '8836' : '26ac',
+          productId: serialNumber === 'A' ? '1717' : '0011',
           radioAdapter: false,
         })),
       },
@@ -88,6 +89,10 @@ test('production UI connects and opens planner, setup and parameter deep links',
   const picker = fw.getByRole('combobox', { name: 'Direct USB device' });
   await picker.waitFor();
   assert.equal(await picker.inputValue(), '');
+  await picker.selectOption({ index: 1 });
+  await fw.getByText(/CrossFlight requires RadioLink/).waitFor();
+  assert.equal(await fw.getByRole('button', { name: 'Identify controller' }).count(), 0);
+  assert.equal(await fw.getByText('Erase and install').count(), 0);
   await picker.selectOption({ index: 2 });
   await fw.getByText(/USB device detected/).waitFor();
   assert.match(await picker.inputValue(), /USB-B/);
@@ -152,9 +157,10 @@ test('production UI connects and opens planner, setup and parameter deep links',
   assert.ok(await erase.isDisabled());
   await fw.getByRole('checkbox', { name: /I verified the target/ }).check();
   await erase.click();
-  await fw.getByText('Flash CRC verified', { exact: true }).waitFor();
+  await fw.getByText('Keep USB connected', { exact: true }).waitFor();
+  await fw.getByText(/Waiting for the same controller to start/).waitFor();
   assert.equal(requests.filter((item) => item === 'recovery/execute').length, 1);
-  await fw.getByRole('button', { name: 'Done' }).click();
+  assert.equal(await fw.getByRole('button', { name: /Done|Close/ }).count(), 0);
   await setupNav.getByRole('button', { name: 'Sensors', exact: true }).click();
   await page.getByRole('navigation', { name: 'Sensors options' }).waitFor();
 

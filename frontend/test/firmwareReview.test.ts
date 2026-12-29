@@ -19,6 +19,8 @@ const ready = {
 test('USB firmware checks exclude radios, active links and invalid packages', () => {
   assert.ok(readyForInspection(ready));
   for (const patch of [
+    { boardId: 3 },
+    { device: { ...device, vendorId: '8836', productId: '1717' } },
     { device: { ...device, recoveryEligible: false } },
     { device: { ...device, radioAdapter: undefined } },
     { device: { ...device, radioAdapter: true } },

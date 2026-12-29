@@ -259,7 +259,7 @@ export function EraseReview({ review, device, file, now, locked, run, invalidate
                 confirmBackup: true,
               });
               if (!result.crcVerified) throw Error('Flash verification was not confirmed.');
-              return 'CRC verified. Reconnect and check the firmware version, settings and sensor status before use.';
+              return 'Write checksum matched. Keep USB connected. Startup remains unconfirmed until the controller reports its running version.';
             })
           }
         >

@@ -5,14 +5,14 @@ Use the x64 portable EXE on Windows or the x64 AppImage on Linux. Both include E
 On Linux use the following commands from the download directory.
 
 ```sh
-chmod +x Aerovhyn-GCS-0.1.11-linux-x64.AppImage
-./Aerovhyn-GCS-0.1.11-linux-x64.AppImage
+chmod +x Aerovhyn-GCS-0.1.12-linux-x64.AppImage
+./Aerovhyn-GCS-0.1.12-linux-x64.AppImage
 ```
 
 If FUSE mounting is unavailable, launch with the built-in extraction flag.
 
 ```sh
-./Aerovhyn-GCS-0.1.11-linux-x64.AppImage --appimage-extract-and-run
+./Aerovhyn-GCS-0.1.12-linux-x64.AppImage --appimage-extract-and-run
 ```
 
 Desktop data is stored in Electron's per-user app directory. The bundled API listens on loopback with a fresh token and port per launch. The app restores the bundled API connection on every startup. Flight control commands and bench outputs default to disabled as in the standalone server.

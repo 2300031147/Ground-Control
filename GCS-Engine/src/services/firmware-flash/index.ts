@@ -1,4 +1,6 @@
 import {externalImage,externalTransfer} from './external.js';
+import { assertImageTarget, assertUsbFirmwareTarget } from './compatibility.js';
+import type { SerialDeviceInfo } from '../../transport/index.js';
 import zlib from 'node:zlib';
 import type { ManagedService } from '../../core/index.js';
 import { GcsError, type ServiceHealth } from '../../models/index.js';
@@ -11,6 +13,7 @@ export interface ParsedFirmwareImage {
   imageSize: number;
   flashSize?: number;
   description?: string;
+  model?: string;
   imageBytes: Uint8Array;
   externalBytes?: Uint8Array;
   crc32: number;
@@ -102,6 +105,7 @@ export function parseFirmwareImage(rawJsonBytes: Uint8Array): ParsedFirmwareImag
     externalBytes,
     flashSize,
     description: typeof doc.description === 'string' ? doc.description : undefined,
+    model: typeof doc.summary === 'string' ? doc.summary : undefined,
     imageBytes,
     crc32: computeCrc32(imageBytes, flashSize),
   };
@@ -113,6 +117,7 @@ export function parseFirmwareImage(rawJsonBytes: Uint8Array): ParsedFirmwareImag
  */
 type FlashOptions = {
   portPath: string;
+  usbDevice?: SerialDeviceInfo;
   baudRate?: number;
   firmwareBytes: Uint8Array;
   expectedBoardId: number;
@@ -150,6 +155,9 @@ export class FirmwareFlashService implements ManagedService {
       throw new GcsError('UNAUTHORIZED', 'Board ID and explicit erase confirmation required');
     }
     if (opts.signal?.aborted) throw new GcsError('CANCELLED', 'Firmware flash cancelled');
+    if (opts.usbDevice && opts.usbDevice.path !== opts.portPath)
+      throw new GcsError('CONFLICT', 'USB path differs from the inspected device');
+    if (!opts.identifyOnly) assertUsbFirmwareTarget(opts.usbDevice, opts.expectedBoardId);
     const fw = opts.identifyOnly ? null : parseFirmwareImage(opts.firmwareBytes);
     if (fw && !opts.identifyOnly && fw.boardId !== opts.expectedBoardId) {
       throw new GcsError(
@@ -253,6 +261,7 @@ export class FirmwareFlashService implements ManagedService {
       if (boardId !== fw.boardId) {
         throw new GcsError('VALIDATION_ERROR', `Connected board ID ${boardId} != firmware board ID ${fw.boardId}`);
       }
+      assertImageTarget(fw, flashSize);
       if (
         opts.inspectedGeometry &&
         (boardRev !== opts.inspectedGeometry.boardRev || flashSize !== opts.inspectedGeometry.flashSize)
@@ -347,7 +356,7 @@ export class FirmwareFlashService implements ManagedService {
       opts.onProgress?.({
         phase: 'done',
         progressPct: 100,
-        message: 'Flash verified. Waiting for controller restart.',
+        message: 'Write checksum matched. Keep USB connected while the controller restarts.',
       });
 
       return { boardId, boardRev, flashSize, blRev, bootAcknowledged, crcVerified: true };

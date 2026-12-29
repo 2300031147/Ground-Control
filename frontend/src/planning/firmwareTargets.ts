@@ -13,6 +13,17 @@ export function vehicleFamily(type: number) {
 
 const usbHex = (value: any) => Number(value).toString(16).padStart(4, '0');
 
+export function firmwareRestriction(boardId?: number, device?: Fields | null, reportedUsb?: string | null) {
+  const usb = [device?.vendorId, device?.productId].map(v => v?.replace(/^0x/i, '')).join(':');
+  const label = [device?.friendlyName, device?.manufacturer, device?.pnpId].join(' ');
+  if (device?.firmwareModel === 'CrossFlight' || reportedUsb === '8836:1717' || usb === '8836:1717' ||
+      /cross[ _-]*flight|VID_8836&PID_1717/i.test(label))
+    return 'CrossFlight requires RadioLink firmware and its supported updater. Do not install Mini Pix firmware. See radiolink.com/crossflight_firmware.';
+  if (boardId === 3 && device?.firmwareModel !== 'mini-pix')
+    return 'Board ID 3 is shared by CrossFlight and Mini Pix. Automatic selection and flashing are blocked until the USB model is identified. For CrossFlight, use RadioLink recovery.';
+  return null;
+}
+
 function usbMatches(key: string | null) {
   // 1209 is shared by many unrelated ArduPilot targets.
   if (!key || key.startsWith('1209:')) return [];
@@ -27,15 +38,17 @@ export function detectTarget(identity?: Fields | null, device?: Fields | null) {
       ? [hardware.vendorId, hardware.productId].map(usbHex).join(':')
       : null;
   const attached = [device?.vendorId, device?.productId].map((v) => v?.toLowerCase().replace(/^0x/, '')).join(':');
+  const restriction = firmwareRestriction(id, device, reported);
   const evidence = [usbMatches(reported), usbMatches(attached)].filter((set) => set.length);
   if (id) evidence.unshift(boards.filter((b) => b.id === id));
-  const candidates = evidence.length
+  const candidates = !restriction && evidence.length
     ? evidence.reduce((left, right) => left.filter((b) => right.includes(b)))
     : [];
   const conflict = evidence.length > 1 && !candidates.length;
   const standard = candidates.filter((b) => !/-bdshot$/i.test(b.name));
   const target = standard.length === 1 ? standard[0] : null;
   return {
+    restriction,
     target,
     candidates,
     conflict,

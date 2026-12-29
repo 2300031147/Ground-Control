@@ -1,5 +1,6 @@
 import type { UsbDiscovery } from './usb.js';
 import { classifyUsb } from './usbIdentity.js';
+import { assertUsbFirmwareTarget, usbFirmwareModel } from '../services/firmware-flash/compatibility.js';
 import { inspectDfu } from '../services/firmware-flash/dfu.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -62,6 +63,7 @@ export class Recovery {
     try {
       const devices = await g.connections.listSerialDevices();
       const device = devices.find((d) => d.path === port && d.serialNumber === serial);
+      assertUsbFirmwareTarget(device);
       if (devices.filter((d) => d.serialNumber === serial && classifyUsb(d).recoveryEligible).length > 1)
         throw new GcsError('CONFLICT', 'Multiple boards have this USB serial number. Disconnect the others.');
       if (!device || !classifyUsb(device).recoveryEligible)
@@ -116,6 +118,7 @@ export class Recovery {
     );
     if (!device?.vendorId || !classifyUsb(device).recoveryEligible || g.connections.serialInUse(device.path))
       throw new GcsError('PRECONDITION_FAILED', 'Reconnect the selected USB controller in bootloader mode.');
+    assertUsbFirmwareTarget(device);
     session.timer.refresh();
     const info = await g.firmwareFlash.identify(device.path);
     session.probe = { ...info, port: device.path, vendorId: device.vendorId, productId: device.productId };
@@ -151,7 +154,8 @@ export class Recovery {
       return {
         devices: (await g.connections.listSerialDevices()).map((d) => {
           const info = classifyUsb(d);
-          return { ...d, radioAdapter: info.adapter, recoveryEligible: info.recoveryEligible };
+          return { ...d, radioAdapter: info.adapter, recoveryEligible: info.recoveryEligible,
+            firmwareModel: usbFirmwareModel(d) };
         }),
       };
     if (
@@ -204,6 +208,7 @@ export class Recovery {
       }
       const path = b?.port ?? previous!.port;
       const device = (await g.connections.listSerialDevices()).find((d) => d.path === path);
+      assertUsbFirmwareTarget(device, b?.boardId ?? previous?.boardId);
       const classification = device && classifyUsb(device);
       if (classification?.adapter)
         throw new GcsError(
@@ -243,6 +248,7 @@ export class Recovery {
       this.state = inspect ? 'inspecting' : 'flashing';
       const result = await g.firmwareFlash.flashFirmware({
         portPath: path,
+        usbDevice: device,
         firmwareBytes: bytes,
         expectedBoardId: b?.boardId ?? previous!.boardId,
         inspectOnly: inspect,

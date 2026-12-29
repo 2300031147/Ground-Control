@@ -28,9 +28,7 @@ class MockBootloaderSerial extends EventEmitter {
   public boots = 0;
   private programmed = new Uint8Array(0);
   private readonly boardId: number;
-  private readonly flashSize = 4096;
-
-  constructor(boardId: number) {
+  constructor(boardId: number, private readonly flashSize = 4096) {
     super();
     this.boardId = boardId;
   }
@@ -157,6 +155,25 @@ describe('Additional Backend Features (Flash, XML Catalog, SRTM, Video FFmpeg, L
     const apply={ticket:inspection.ticket,confirmErase:true,confirmBackup:true,auth:{actor:'tester',authorized:true}};
     expect(await rec.handle(gcs,'POST execute',apply)).toMatchObject({crcVerified:true});
     await expect(rec.handle(gcs,'POST execute',apply)).rejects.toThrow(/again/);
+  });
+
+  it('prevents a Mini Pix image from erasing a CrossFlight even if USB was mislabeled', async () => {
+    const serial = new MockBootloaderSerial(3, 1908736);
+    const gcs = createGcsEngine({ dbPath: ':memory:', logLevel: 'silent' }, { serialPortFactory: () => serial as never });
+    await gcs.engine.start();
+    cleanups.push(() => gcs.engine.stop());
+    const firmwareBytes = Buffer.from(JSON.stringify({
+      board_id: 3, magic: 'APJFWv1', summary: 'mini-pix', description: 'Firmware for a STM32F405xx board',
+      image_maxsize: 1032192, image: zlib.deflateSync('test').toString('base64'),
+    }));
+    const request = { portPath: 'COM8', expectedBoardId: 3, firmwareBytes, confirmErase: true };
+    await expect(gcs.firmwareFlash.flashFirmware(request)).rejects.toThrow(/shared/);
+    await expect(gcs.firmwareFlash.flashFirmware({
+      ...request, usbDevice: { path: 'COM8', friendlyName: 'mini-pix' },
+    })).rejects.toThrow(/capacity/);
+    expect(serial.erases).toBe(0);
+    expect(serial.boots).toBe(0);
+    expect(serial.isOpen).toBe(false);
   });
 
   it('closes the serial handle after interruption or CRC failure without reboot or automatic erase retries',async()=>{

@@ -66,6 +66,7 @@ function FirmwareSession({ controller, identity }: { controller: Vehicle | null 
   const target = candidates.find((b) => b.name === chosen) ?? detection.target;
   const boardId = detection.boardId || target?.id || Number(board);
   const targetConflict =
+    !!detection.restriction ||
     detection.conflict ||
     !!(!target && detection.candidates.length > 1) ||
     !!(report?.boardId && boardId && report.boardId !== boardId);
@@ -135,6 +136,7 @@ function FirmwareSession({ controller, identity }: { controller: Vehicle | null 
   }
   const chooseUsb = !linked && !file && ports.length > 1 && mode !== 'USB recovery';
   function nextStep() {
+    if (detection.restriction) return detection.restriction;
     if (status.data?.busy) return status.data.progress?.message || 'Checking device…';
     if (valid) return 'Check the board and firmware before installing.';
     if (targetConflict) return 'Resolve the board model or package mismatch before continuing.';
@@ -228,7 +230,7 @@ function FirmwareSession({ controller, identity }: { controller: Vehicle | null 
         locked={locked}
         discovery={discovery}
       />
-      <>
+      {!detection.restriction && <>
         {mode === 'USB recovery' && (
           <Section title="Recover a board that will not start">
             <p>
@@ -383,7 +385,7 @@ function FirmwareSession({ controller, identity }: { controller: Vehicle | null 
 
         {status.error && <p role="alert">{status.error}</p>}
         {feedback}
-      </>
+      </>}
     </div>
   );
 }

@@ -12,6 +12,7 @@ export interface Release {
 }
 export interface Device {
   path: string;
+  firmwareModel?: 'CrossFlight' | 'mini-pix';
   serialNumber: string;
   vendorId: string;
   productId?: string;
