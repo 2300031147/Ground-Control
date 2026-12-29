@@ -1,4 +1,5 @@
 import type { Fields, Point } from '../contracts.ts';
+import type { PatternOverlay } from '../planning/patternGrid.ts';
 import { station } from './Tools.tsx';
 import React, { useEffect, useRef, useState } from 'react';
 
@@ -30,6 +31,7 @@ interface MapCanvasProps {
   edit?: any;
   pack?: string;
   closed?: any;
+  patternOverlay?: PatternOverlay | null;
 }
 
 export default function MapCanvas({
@@ -50,6 +52,7 @@ export default function MapCanvas({
   edit,
   pack,
   closed = false,
+  patternOverlay = null,
 }: MapCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const tileCacheRef = useRef(new Map());
@@ -155,17 +158,180 @@ export default function MapCanvas({
         const p = lonLatToWorld(lon, lat, zoom);
         return [p.x - topLeftWorldX, p.y - topLeftWorldY];
       }
-      function line(vertices: any[][], color: any) {
+      function line(vertices: any[][], color: any, width = 2, dash: number[] = []) {
+        if (vertices.length < 2) return;
+        ctx.save();
         ctx.beginPath();
+        ctx.setLineDash(dash);
         ctx.strokeStyle = color;
-        ctx.lineWidth = 2;
+        ctx.lineWidth = width;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
         vertices.forEach(([lat, lon]: any[], i: number) => ctx[i ? 'lineTo' : 'moveTo'](...pixel(lat, lon)));
         ctx.stroke();
+        ctx.restore();
       }
+      function drawBadge(latLon: [number, number], label: string, bg: string, fg: string, border: string, offsetY = -22) {
+        const [bx, byRaw] = pixel(latLon[0], latLon[1]);
+        const by = byRaw + offsetY;
+        ctx.save();
+        ctx.font = 'bold 10px Inter, sans-serif';
+        const tw = ctx.measureText(label).width;
+        const pw = tw + 12;
+        const ph = 18;
+        const rx = bx - pw / 2;
+        const ry = by - ph / 2;
+        const r = ph / 2;
+        ctx.beginPath();
+        ctx.moveTo(rx + r, ry);
+        ctx.lineTo(rx + pw - r, ry);
+        ctx.arcTo(rx + pw, ry, rx + pw, ry + r, r);
+        ctx.arcTo(rx + pw, ry + ph, rx + pw - r, ry + ph, r);
+        ctx.lineTo(rx + r, ry + ph);
+        ctx.arcTo(rx, ry + ph, rx, ry + ph - r, r);
+        ctx.arcTo(rx, ry, rx + r, ry, r);
+        ctx.closePath();
+        ctx.fillStyle = bg;
+        ctx.fill();
+        ctx.strokeStyle = border;
+        ctx.lineWidth = 1.25;
+        ctx.stroke();
+        ctx.fillStyle = fg;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, bx, by + 0.5);
+        ctx.restore();
+      }
+      function drawPathArrow(a: [number, number], b: [number, number], color: string) {
+        const [ax, ay] = pixel(a[0], a[1]);
+        const [bx, by] = pixel(b[0], b[1]);
+        const dx = bx - ax;
+        const dy = by - ay;
+        const len = Math.hypot(dx, dy);
+        if (len < 44) return;
+        const mx = (ax + bx) / 2;
+        const my = (ay + by) / 2;
+        const ang = Math.atan2(dy, dx);
+        ctx.save();
+        ctx.translate(mx, my);
+        ctx.rotate(ang);
+        ctx.beginPath();
+        ctx.moveTo(5, 0);
+        ctx.lineTo(-4, -4);
+        ctx.lineTo(-2, 0);
+        ctx.lineTo(-4, 4);
+        ctx.closePath();
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Live QGC-style Pattern Grid Overlay (renders under waypoint handles)
+      const hasPatternFill = Boolean(patternOverlay && patternOverlay.fillPolygon.length >= 3);
+      const hasPatternPath = Boolean(patternOverlay && patternOverlay.flightPath.length >= 2);
+      if (patternOverlay) {
+        if (patternOverlay.fillPolygon.length >= 3) {
+          ctx.save();
+          ctx.beginPath();
+          patternOverlay.fillPolygon.forEach(([lat, lon], i) => {
+            const [px, py] = pixel(lat, lon);
+            if (i === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          });
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(34, 197, 94, 0.24)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(74, 222, 128, 0.92)';
+          ctx.lineWidth = 2;
+          ctx.lineJoin = 'round';
+          ctx.stroke();
+          ctx.restore();
+        }
+        if (patternOverlay.flightPath.length >= 2) {
+          const isLanding = patternOverlay.kind === 'landing';
+          line(patternOverlay.flightPath, 'rgba(0, 0, 0, 0.48)', 4.2, isLanding ? [7, 5] : []);
+          line(
+            patternOverlay.flightPath,
+            'rgba(255, 255, 255, 0.96)',
+            2.1,
+            isLanding ? [7, 5] : [],
+          );
+          // Directional chevron arrowheads along flight path segments
+          let lastArrowPx: [number, number] | null = null;
+          for (let i = 1; i < patternOverlay.flightPath.length; i++) {
+            const a = patternOverlay.flightPath[i - 1]!;
+            const b = patternOverlay.flightPath[i]!;
+            const [ax, ay] = pixel(a[0], a[1]);
+            const [bx, by] = pixel(b[0], b[1]);
+            const mx = (ax + bx) / 2;
+            const my = (ay + by) / 2;
+            if (!lastArrowPx || Math.hypot(mx - lastArrowPx[0], my - lastArrowPx[1]) > 56) {
+              if (Math.hypot(bx - ax, by - ay) >= 44) {
+                drawPathArrow(a, b, '#ffffff');
+                lastArrowPx = [mx, my];
+              }
+            }
+          }
+        }
+        // Camera trigger dots along transects
+        if (patternOverlay.triggerPoints.length > 0) {
+          ctx.save();
+          ctx.fillStyle = '#38bdf8';
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1;
+          for (const tp of patternOverlay.triggerPoints) {
+            const [tx, ty] = pixel(tp[0], tp[1]);
+            ctx.beginPath();
+            ctx.arc(tx, ty, 2.8, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+        // Entry & Exit badges
+        if (patternOverlay.entry) {
+          drawBadge(
+            patternOverlay.entry,
+            patternOverlay.kind === 'landing' ? 'Start' : 'Entry',
+            '#16a34a',
+            '#ffffff',
+            'rgba(255,255,255,0.85)',
+            -22,
+          );
+        }
+        if (
+          patternOverlay.exit &&
+          patternOverlay.kind !== 'structure' &&
+          (!patternOverlay.entry ||
+            Math.hypot(
+              patternOverlay.exit[0] - patternOverlay.entry[0],
+              patternOverlay.exit[1] - patternOverlay.entry[1],
+            ) > 1e-6)
+        ) {
+          drawBadge(
+            patternOverlay.exit,
+            patternOverlay.kind === 'landing' ? 'TD' : 'Exit',
+            'rgba(255,255,255,0.95)',
+            '#0f172a',
+            '#16a34a',
+            22,
+          );
+        }
+      }
+
       const coords = points.map((p) => [p.latDeg, p.lonDeg]);
       if (closed && coords.length > 2) coords.push(coords[0]!);
-      line(coords, '#68b5ff');
-      legs.forEach((l) => line(l, '#ffb95e'));
+      if (!hasPatternFill) {
+        line(coords, '#68b5ff');
+      } else if (patternOverlay?.kind === 'corridor' && coords.length >= 2) {
+        line(coords, 'rgba(96, 165, 250, 0.72)', 1.5, [5, 5]);
+      }
+      if (!hasPatternPath) {
+        legs.forEach((l) => line(l, '#ffb95e'));
+      }
       ctx.font = 'bold 11px sans-serif';
       ctx.textAlign = 'center';
       points.forEach((p, i) => {
@@ -268,6 +434,7 @@ export default function MapCanvas({
     closed,
     pack,
     traffic,
+    patternOverlay,
   ]);
 
   const local = (e: React.PointerEvent<HTMLElement>): [number, number] => {

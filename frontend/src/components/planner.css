@@ -618,3 +618,133 @@ html[data-theme='light'] .qgc-banner-warn {
     display: none;
   }
 }
+
+/* QGC-Style Pattern Panel Controls & Live Statistics */
+.qgc-pattern-section {
+  background: var(--qgc-card-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.qgc-pattern-section-title {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.qgc-pattern-type-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+  background: var(--bg-control);
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  padding: 2px;
+}
+
+.qgc-pattern-type-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 500;
+  padding: 5px 2px;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+
+.qgc-pattern-type-btn:hover {
+  color: var(--text-primary);
+  background: var(--nav-hover-bg);
+}
+
+.qgc-pattern-type-btn.active {
+  background: var(--accent-blue);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.qgc-pattern-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.qgc-pattern-field-row > span {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.qgc-pattern-field-row .qgc-input-suffix {
+  width: 112px;
+  flex-shrink: 0;
+}
+
+.qgc-angle-slider {
+  width: 100%;
+  accent-color: #22c55e;
+  cursor: pointer;
+  height: 4px;
+}
+
+.qgc-pattern-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.qgc-pattern-check input[type='checkbox'] {
+  accent-color: var(--accent-blue);
+  cursor: pointer;
+}
+
+.qgc-stats-card {
+  background: var(--qgc-surface-bg);
+  border: 1px solid rgba(34, 197, 94, 0.28);
+  border-radius: 9px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.qgc-stats-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.qgc-stats-row strong {
+  color: var(--text-primary);
+  font-weight: 600;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-size: 10.5px;
+}
+
+.qgc-pattern-details summary {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 2px 0;
+}
+
+.qgc-pattern-details[open] summary {
+  margin-bottom: 6px;
+  color: var(--text-primary);
+}

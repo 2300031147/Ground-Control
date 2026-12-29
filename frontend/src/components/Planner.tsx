@@ -15,6 +15,7 @@ import {
   performance as estimate,
   transitProfile,
 } from '../planning/advanced.ts';
+import { computePatternGrid } from '../planning/patternGrid.ts';
 import { PatternTools } from './PatternTools.tsx';
 import { Terrain } from './Terrain.tsx';
 import { terrainProfile } from '../planning/terrain.ts';
@@ -37,6 +38,7 @@ import {
   ChevronRight,
   Home,
   ArrowLeftRight,
+  RotateCw,
 } from 'lucide-react';
 import MapCanvas from './MapCanvas.tsx';
 import {
@@ -127,6 +129,8 @@ export default function Planner({
   });
   const [shape, choose] = useState('survey');
   const [preview, show] = useState<Fields | null>(null);
+  const [crossGrid, setCrossGrid] = useState(false);
+  const [rotateEntry, setRotateEntry] = useState(0);
   const [camera, setCamera] = useState({
     sensorWidthMm: NaN,
     sensorHeightMm: NaN,
@@ -216,6 +220,38 @@ export default function Planner({
 
   const blocked = type === 'mission' && (terrain.enabled || terrain.buildings) && !profile.pass;
   const [undo, saveUndo] = useState<Fields | null>(null);
+
+  const livePattern = React.useMemo(() => {
+    if (activeTool !== 'pattern') return null;
+    return computePatternGrid({
+      shape,
+      points: items.map((p): [number, number] => [p.latDeg, p.lonDeg]),
+      altitudeM: Number(options.altitudeM) || 50,
+      spacingM: Number(options.spacingM) || 20,
+      headingDeg: Number(options.headingDeg) || 0,
+      widthM: Number(options.widthM) || 60,
+      bottomM: Number(options.bottomM) || 0,
+      turnaroundM: Number(advanced.turnaroundM) || 0,
+      triggerM: Number(advanced.triggerM) || 0,
+      structureOffsetM: Number(advanced.structureOffsetM) || 10,
+      crossGrid,
+      rotateEntry,
+    });
+  }, [
+    activeTool,
+    shape,
+    items,
+    options.altitudeM,
+    options.spacingM,
+    options.headingDeg,
+    options.widthM,
+    options.bottomM,
+    advanced.turnaroundM,
+    advanced.triggerM,
+    advanced.structureOffsetM,
+    crossGrid,
+    rotateEntry,
+  ]);
 
   const replaceRoute = (next: MissionItem[], source?: Fields) => {
     if (source) editSource(null);
@@ -626,6 +662,7 @@ export default function Planner({
         selected={index}
         edit={edit}
         legs={preview?.legs.map((leg: any, i: number) => [...(preview.connectors?.[i] ?? []), ...leg])}
+        patternOverlay={livePattern}
         closed={type === 'fence' && !!point && point.command < 5003}
       />
 
@@ -937,33 +974,249 @@ export default function Planner({
       {activeTool === 'pattern' && (
         <div className={`glass-panel qgc-popover ${toolInFront ? 'is-front' : 'is-behind'}`}>
           <div className="qgc-popover-header">
-            <h3>Pattern &amp; Geometry</h3>
+            <h3>
+              {shape === 'survey'
+                ? 'Survey Grid'
+                : shape === 'corridor'
+                  ? 'Corridor Scan'
+                  : shape === 'structure'
+                    ? 'Structure Scan'
+                    : 'Landing Pattern'}
+            </h3>
             <button type="button" className="nav-icon-pill" onClick={() => setActiveTool(null)}>
               <X size={14} />
             </button>
           </div>
 
-          <Section title="Pattern Options">
-            <select
-              value={shape}
-              onChange={(e) => {
-                choose(e.target.value);
-                show(null);
-              }}
-            >
-              {['survey', 'corridor', 'structure', 'landing'].map((x) => (
-                <option key={x}>{x}</option>
-              ))}
-            </select>
+          <div className="qgc-pattern-type-row" role="tablist" aria-label="Pattern type">
+            {(
+              [
+                ['survey', 'Survey'],
+                ['corridor', 'Corridor'],
+                ['structure', 'Structure'],
+                ['landing', 'Landing'],
+              ] as const
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                role="tab"
+                aria-selected={shape === val}
+                className={`qgc-pattern-type-btn ${shape === val ? 'active' : ''}`}
+                onClick={() => {
+                  choose(val);
+                  show(null);
+                  setRotateEntry(0);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
 
-            <FieldEditor
-              values={options}
-              change={(x: Fields) => {
-                configure(x);
-                setTerrain((old: Fields) => ({ ...old, speed: x.speedMps }));
-                show(null);
-              }}
-            />
+          {livePattern?.error && <div className="qgc-banner-info">{livePattern.error}</div>}
+
+          <div className="qgc-pattern-section">
+            <span className="qgc-pattern-section-title">Camera &amp; Altitude</span>
+
+            <label className="qgc-pattern-field-row">
+              <span>{shape === 'structure' ? 'Top Altitude' : 'Altitude'}</span>
+              <div className="qgc-input-suffix">
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={options.altitudeM}
+                  onChange={(e) => {
+                    configure({ ...options, altitudeM: Number(e.target.value) });
+                    show(null);
+                  }}
+                />
+                <span>m</span>
+              </div>
+            </label>
+
+            {shape !== 'landing' && (
+              <>
+                <label className="qgc-pattern-field-row">
+                  <span>{shape === 'structure' ? 'Layer Height' : 'Spacing'}</span>
+                  <div className="qgc-input-suffix">
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={options.spacingM}
+                      onChange={(e) => {
+                        configure({ ...options, spacingM: Number(e.target.value) });
+                        show(null);
+                      }}
+                    />
+                    <span>m</span>
+                  </div>
+                </label>
+
+                <label className="qgc-pattern-field-row">
+                  <span>Trigger Distance</span>
+                  <div className="qgc-input-suffix">
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={advanced.triggerM}
+                      onChange={(e) => {
+                        adjust({ ...advanced, triggerM: Math.max(0, Number(e.target.value) || 0) });
+                        show(null);
+                      }}
+                    />
+                    <span>m</span>
+                  </div>
+                </label>
+              </>
+            )}
+          </div>
+
+          <div className="qgc-pattern-section">
+            <span className="qgc-pattern-section-title">
+              {shape === 'survey'
+                ? 'Transects'
+                : shape === 'corridor'
+                  ? 'Corridor'
+                  : shape === 'structure'
+                    ? 'Scan Geometry'
+                    : 'Approach'}
+            </span>
+
+            {(shape === 'survey' || shape === 'landing') && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <label className="qgc-pattern-field-row">
+                  <span>{shape === 'landing' ? 'Heading' : 'Angle'}</span>
+                  <div className="qgc-input-suffix">
+                    <input
+                      type="number"
+                      min="0"
+                      max="359"
+                      step="1"
+                      value={options.headingDeg}
+                      onChange={(e) => {
+                        configure({ ...options, headingDeg: Number(e.target.value) });
+                        show(null);
+                      }}
+                    />
+                    <span>deg</span>
+                  </div>
+                </label>
+                <input
+                  type="range"
+                  className="qgc-angle-slider"
+                  min={0}
+                  max={359}
+                  step={1}
+                  value={((Number(options.headingDeg) % 360) + 360) % 360}
+                  onChange={(e) => {
+                    configure({ ...options, headingDeg: Number(e.target.value) });
+                    show(null);
+                  }}
+                />
+              </div>
+            )}
+
+            {(shape === 'corridor' || shape === 'landing') && (
+              <label className="qgc-pattern-field-row">
+                <span>{shape === 'landing' ? 'Approach Length' : 'Corridor Width'}</span>
+                <div className="qgc-input-suffix">
+                  <input
+                    type="number"
+                    min="2"
+                    step="5"
+                    value={options.widthM}
+                    onChange={(e) => {
+                      configure({ ...options, widthM: Number(e.target.value) });
+                      show(null);
+                    }}
+                  />
+                  <span>m</span>
+                </div>
+              </label>
+            )}
+
+            {shape === 'structure' && (
+              <>
+                <label className="qgc-pattern-field-row">
+                  <span>Scan Distance</span>
+                  <div className="qgc-input-suffix">
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={advanced.structureOffsetM}
+                      onChange={(e) => {
+                        adjust({ ...advanced, structureOffsetM: Math.max(1, Number(e.target.value) || 1) });
+                        show(null);
+                      }}
+                    />
+                    <span>m</span>
+                  </div>
+                </label>
+                <label className="qgc-pattern-field-row">
+                  <span>Bottom Alt</span>
+                  <div className="qgc-input-suffix">
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={options.bottomM}
+                      onChange={(e) => {
+                        configure({ ...options, bottomM: Number(e.target.value) });
+                        show(null);
+                      }}
+                    />
+                    <span>m</span>
+                  </div>
+                </label>
+              </>
+            )}
+
+            {(shape === 'survey' || shape === 'corridor') && (
+              <label className="qgc-pattern-field-row">
+                <span>Turnaround dist</span>
+                <div className="qgc-input-suffix">
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={advanced.turnaroundM}
+                    onChange={(e) => {
+                      adjust({ ...advanced, turnaroundM: Math.max(0, Number(e.target.value) || 0) });
+                      show(null);
+                    }}
+                  />
+                  <span>m</span>
+                </div>
+              </label>
+            )}
+
+            {shape !== 'landing' && (
+              <button
+                type="button"
+                className="qgc-mini-btn"
+                style={{ width: '100%', padding: '6px 8px' }}
+                disabled={!livePattern || livePattern.legs.length === 0}
+                onClick={() => setRotateEntry((n) => n + 1)}
+              >
+                <RotateCw size={12} /> Rotate Entry Point
+              </button>
+            )}
+
+            {shape === 'survey' && (
+              <label className="qgc-pattern-check">
+                <input
+                  type="checkbox"
+                  checked={crossGrid}
+                  onChange={(e) => setCrossGrid(e.target.checked)}
+                />
+                Refly at 90° offset (cross-grid)
+              </label>
+            )}
 
             {shape === 'landing' && (
               <label style={{ fontSize: 11 }}>
@@ -974,7 +1227,7 @@ export default function Planner({
                   <option value="ardupilot">ArduPlane</option>
                 </select>
                 <p style={{ marginTop: 4, color: 'var(--text-muted)' }}>
-                  Width sets final approach length.{' '}
+                  Approach Length sets final approach distance.{' '}
                   {vtol
                     ? 'The approach stays level until vertical descent at the pad.'
                     : 'Landing terrain clearance tapers to zero on final.'}
@@ -1055,81 +1308,187 @@ export default function Planner({
                 Include LAND_START if RTL_AUTOLAND permits it
               </label>
             )}
+          </div>
 
-            <PatternTools
-              camera={camera}
-              adjust={setCamera}
-              shape={shape}
-              options={options}
-              load={(kind: any, values: Fields) => {
-                configure(values);
-                choose(kind);
-                show(null);
-                setTerrain((old: Fields) => ({ ...old, speed: values.speedMps }));
-              }}
-            />
+          {livePattern && !livePattern.error && (
+            <div className="qgc-stats-card">
+              <span className="qgc-pattern-section-title">Statistics</span>
+              {shape !== 'landing' && (
+                <div className="qgc-stats-row">
+                  <span>{shape === 'structure' ? 'Footprint Area' : 'Survey Area'}</span>
+                  <strong>
+                    {Math.round(livePattern.areaSqM).toLocaleString()} m² (
+                    {(livePattern.areaSqM / 10000).toFixed(2)} ha)
+                  </strong>
+                </div>
+              )}
+              {shape === 'structure' && livePattern.layers != null && (
+                <div className="qgc-stats-row">
+                  <span>Layers</span>
+                  <strong>{livePattern.layers}</strong>
+                </div>
+              )}
+              <div className="qgc-stats-row">
+                <span>Path Length</span>
+                <strong>{Math.round(livePattern.totalDistanceM).toLocaleString()} m</strong>
+              </div>
+              <div className="qgc-stats-row">
+                <span>Est. Time</span>
+                <strong>
+                  {(() => {
+                    const spd = Math.max(0.5, Number(options.speedMps) || 5);
+                    const secs = Math.round(livePattern.totalDistanceM / spd);
+                    const mm = Math.floor(secs / 60);
+                    const ss = secs % 60;
+                    return `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+                  })()}
+                </strong>
+              </div>
+              {shape !== 'landing' && (
+                <>
+                  <div className="qgc-stats-row">
+                    <span>Photo Count</span>
+                    <strong>{advanced.triggerM > 0 ? livePattern.photoCount : '—'}</strong>
+                  </div>
+                  <div className="qgc-stats-row">
+                    <span>Photo Interval</span>
+                    <strong>
+                      {advanced.triggerM > 0
+                        ? `${(advanced.triggerM / Math.max(0.5, Number(options.speedMps) || 5)).toFixed(1)} s`
+                        : '—'}
+                    </strong>
+                  </div>
+                  <div className="qgc-stats-row">
+                    <span>Trigger Distance</span>
+                    <strong>{advanced.triggerM > 0 ? `${advanced.triggerM} m` : 'Off'}</strong>
+                  </div>
+                </>
+              )}
+              {shape === 'landing' && (
+                <div className="qgc-stats-row">
+                  <span>Glide Angle</span>
+                  <strong>
+                    {((Math.atan2(Number(options.altitudeM) || 50, Math.max(1, Number(options.widthM) || 60)) * 180) / Math.PI).toFixed(1)}°
+                  </strong>
+                </div>
+              )}
+            </div>
+          )}
 
-            <div className="tool-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+          <div className="tool-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+            {type === 'mission' && (preview || (livePattern && !livePattern.error && livePattern.legs.length > 0)) && (
               <button
                 type="button"
                 className="btn-primary"
-                style={{ padding: '5px 11px', fontSize: 11 }}
-                disabled={busy || !items.length}
-                onClick={pattern}
-              >
-                Preview pattern
-              </button>
-              {preview && type === 'mission' && (
-                <button
-                  type="button"
-                  className="qgc-mini-btn"
-                  onClick={() => {
-                    if (
-                      confirm(
-                        preview.kind === 'landing'
-                          ? 'Replace the last point with the landing approach and touchdown? Earlier mission items will be preserved.'
-                          : 'Replace the draft with straight waypoint legs and connectors? Inspect all turns, boundaries and terrain.',
-                      )
+                style={{ padding: '6px 12px', fontSize: 11, flex: 1 }}
+                disabled={busy}
+                onClick={() => {
+                  const target = preview ?? livePattern;
+                  if (!target) return;
+                  if (
+                    confirm(
+                      target.kind === 'landing'
+                        ? 'Replace the last point with the landing approach and touchdown? Earlier mission items will be preserved.'
+                        : 'Replace the draft with the generated pattern flight path? Inspect all turns, boundaries and terrain.',
                     )
-                      run(() => {
-                        const next = patternCommands(preview, {
-                          ...advanced,
-                          family,
-                          vtol,
-                          landMarker,
-                          loiterM: flags & 16 ? loiterM : 0,
-                        });
-                        replaceRoute(preview.kind === 'landing' ? [...items.slice(0, -1), ...next] : next, {
-                          shape: preview.kind,
-                          options,
-                          advanced,
-                          camera,
-                          points: items,
-                          family,
-                          vtol,
-                          landMarker,
-                        });
-                        setTerrain((old: Fields) => ({ ...old, speed: options.speedMps }));
+                  )
+                    run(() => {
+                      const next = patternCommands(target, {
+                        ...advanced,
+                        family,
+                        vtol,
+                        landMarker,
+                        loiterM: flags & 16 ? loiterM : 0,
                       });
-                  }}
-                >
-                  {editing ? 'Regenerate route' : 'Apply to mission'}
-                </button>
-              )}
-              {preview && (
-                <button type="button" className="qgc-mini-btn" onClick={() => show(null)}>
-                  Close preview
-                </button>
-              )}
-            </div>
-
-            {preview && (
-              <p style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
-                {preview.vertices} vertices · {fmt(preview.horizontalLegDistanceM)} m · Preview excludes transit
-                legs and clearance validation.
-              </p>
+                      replaceRoute(target.kind === 'landing' ? [...items.slice(0, -1), ...next] : next, {
+                        shape: target.kind,
+                        options,
+                        advanced,
+                        camera,
+                        points: items,
+                        family,
+                        vtol,
+                        landMarker,
+                      });
+                      setTerrain((old: Fields) => ({ ...old, speed: options.speedMps }));
+                    });
+                }}
+              >
+                {editing ? 'Regenerate route' : 'Apply to mission'}
+              </button>
             )}
-          </Section>
+            <button
+              type="button"
+              className="qgc-mini-btn"
+              disabled={busy || !items.length}
+              onClick={pattern}
+            >
+              Verify preview
+            </button>
+            {preview && (
+              <button type="button" className="qgc-mini-btn" onClick={() => show(null)}>
+                Clear preview
+              </button>
+            )}
+          </div>
+
+          <details className="qgc-pattern-details">
+            <summary>Flight &amp; camera specs</summary>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <label className="qgc-pattern-field-row">
+                <span>Cruise Speed</span>
+                <div className="qgc-input-suffix">
+                  <input
+                    type="number"
+                    min="0.5"
+                    step="0.5"
+                    value={options.speedMps}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      configure({ ...options, speedMps: val });
+                      setTerrain((old: Fields) => ({ ...old, speed: val }));
+                      show(null);
+                    }}
+                  />
+                  <span>m/s</span>
+                </div>
+              </label>
+              <label className="qgc-pattern-field-row">
+                <span>Avg. Current</span>
+                <div className="qgc-input-suffix">
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={options.averageCurrentA}
+                    onChange={(e) => {
+                      configure({ ...options, averageCurrentA: Number(e.target.value) });
+                      show(null);
+                    }}
+                  />
+                  <span>A</span>
+                </div>
+              </label>
+              <PatternTools
+                camera={camera}
+                adjust={setCamera}
+                shape={shape}
+                options={options}
+                load={(kind: any, values: Fields) => {
+                  configure(values);
+                  choose(kind);
+                  show(null);
+                  setTerrain((old: Fields) => ({ ...old, speed: values.speedMps }));
+                }}
+              />
+            </div>
+          </details>
+
+          {preview && (
+            <p style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
+              Verified preview: {preview.vertices} vertices · {fmt(preview.horizontalLegDistanceM)} m
+            </p>
+          )}
 
           {feedback}
         </div>
