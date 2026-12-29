@@ -20,8 +20,8 @@ function PlugIcon({ connected }: { connected: boolean }) {
   const color = connected ? '#22C55E' : '#EF4444';
   return (
     <svg
-      width="17"
-      height="17"
+      width="20"
+      height="20"
       viewBox="0 0 24 24"
       fill={color}
       aria-hidden="true"
@@ -47,9 +47,9 @@ const NAV_ITEMS = [
   { id: 'mission', label: 'Mission Control', icon: Home },
   { id: 'home', label: 'Fleet Overview', icon: Briefcase },
   { id: 'routes', label: 'Flight Routes & Waypoints', icon: GitFork },
+  { id: 'calibration', label: 'Calibration & Setup', icon: SlidersHorizontal },
   { id: 'recordings', label: 'Recordings & Logs', icon: Save },
   { id: 'help', label: 'Diagnostics & Guide', icon: HelpCircle },
-  { id: 'calibration', label: 'Calibration & Setup', icon: SlidersHorizontal },
   { id: 'replay', label: 'Replay flight data', icon: PlayCircle },
   { id: 'station', label: 'Application Settings', icon: Settings },
 ];
@@ -97,7 +97,7 @@ export default function TopNavbar({
             color: theme === 'light' ? '#0E2239' : '#F3F4F6',
           }}
         >
-          <svg width="44" height="24" viewBox="0 0 120 60" fill="currentColor" aria-hidden="true">
+          <svg width="52" height="28" viewBox="0 0 120 60" fill="currentColor" aria-hidden="true">
             {/* Center A Chevron */}
             <path d="M58.4 4.2C59.1 2.7 60.9 2.7 61.6 4.2L81.4 55.2C81.8 56.2 80.7 57.1 79.8 56.4L60 40.2L40.2 56.4C39.3 57.1 38.2 56.2 38.6 55.2L58.4 4.2Z" />
             {/* Left Wing Bars */}
@@ -111,7 +111,7 @@ export default function TopNavbar({
           </svg>
           <span
             style={{
-              fontSize: 8.5,
+              fontSize: 9.5,
               fontWeight: 800,
               letterSpacing: '0.16em',
               lineHeight: 1,
@@ -135,7 +135,7 @@ export default function TopNavbar({
                 aria-label={item.label}
                 aria-pressed={isActive}
               >
-                <Icon size={16} strokeWidth={2} />
+                <Icon size={20} strokeWidth={2} />
               </button>
             );
           })}
@@ -150,7 +150,7 @@ export default function TopNavbar({
           title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
           aria-label="Toggle Light/Dark Mode"
         >
-          {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+          {theme === 'dark' ? <Sun size={19} /> : <Moon size={19} />}
         </button>
 
         <button
@@ -174,7 +174,7 @@ export default function TopNavbar({
           onClick={onOpenAlertsDrawer}
           title="System Alerts & Diagnostics"
         >
-          <Bell size={16} />
+          <Bell size={19} />
           {alertCount > 0 && <span className="status-dot" style={{ background: '#EF4444' }} />}
         </button>
 
@@ -202,7 +202,7 @@ export default function TopNavbar({
             onClick={onOpenLoginModal}
             title="Log in to Aerovhyn Ground Control"
           >
-            <LogIn size={14} />
+            <LogIn size={16} />
             <span>Log in</span>
           </button>
         )}
