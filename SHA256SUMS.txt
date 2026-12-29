@@ -1,0 +1,2 @@
+ef2b20fb1f4c4baa9fb487f3eb97af47005f090aff737a7bc522488aa9a8cd24  Aerovhyn-GCS-0.1.11-linux-x64.AppImage
+bd3de54d4d70cd5bfbf66b80cfaf2e3066cd4edf9168528d7803c2d39c50afe1  Aerovhyn-GCS-0.1.11-windows-x64.exe

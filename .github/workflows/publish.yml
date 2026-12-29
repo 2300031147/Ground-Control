@@ -1,0 +1,41 @@
+name: Publish verified GCS 0.1.11 binaries
+on:
+  push:
+    branches: [builds/v0.1.11]
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.event.created && github.repository == '2300031147/Ground-Control'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: true
+          persist-credentials: false
+      - name: Verify files, upload draft and check downloads before publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum --check --strict SHA256SUMS.txt
+          tag=v0.1.11
+          commit=594eb189b6d2ddab7d45c89da9cb1a806070d008
+          gh release create "$tag" --draft --target "$commit" \
+            --title 'Aerovhyn GCS 0.1.11' --notes-file README.md \
+            Aerovhyn-GCS-0.1.11-windows-x64.exe Aerovhyn-GCS-0.1.11-linux-x64.AppImage SHA256SUMS.txt
+          api="repos/$GITHUB_REPOSITORY/releases"
+          id=$(gh api "$api" --jq '.[] | select(.tag_name == "v0.1.11" and .draft) | .id')
+          [[ "$id" =~ ^[0-9]+$ ]]
+          mkdir verify
+          for file in Aerovhyn-GCS-0.1.11-windows-x64.exe Aerovhyn-GCS-0.1.11-linux-x64.AppImage SHA256SUMS.txt; do
+            asset=$(gh api "$api/$id" --jq ".assets[] | select(.name == \"$file\" and .state == \"uploaded\") | .id")
+            [[ "$asset" =~ ^[0-9]+$ ]]
+            gh api -H 'Accept: application/octet-stream' "$api/assets/$asset" > "verify/$file"
+            cmp "$file" "verify/$file"
+          done
+          (cd verify && sha256sum --check --strict SHA256SUMS.txt)
+          gh api --method PATCH "$api/$id" -F draft=false --jq .html_url
