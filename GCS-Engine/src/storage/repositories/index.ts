@@ -55,6 +55,8 @@ export interface FirmwareInstallSessionRecord {
   manufacturer: string | null;
   hardwareRevision: string | null;
   applicationSerial: string | null;
+  /** Offline firmware-library package this install was staged from, when known. */
+  libraryPackageId?: string | null;
   flashVerifiedAtMs: number | null;
   interruptedFromPhase: string | null;
   phase: string;
@@ -473,9 +475,9 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       INSERT INTO firmware_install_sessions (
         session_id, kind, stack, target, board_id, controller_serial,
         firmware_sha256, firmware_version, vehicle_type, manufacturer, hardware_revision,
-        application_serial, flash_verified_at_ms, interrupted_from_phase, phase, verification_status,
+        application_serial, library_package_id, flash_verified_at_ms, interrupted_from_phase, phase, verification_status,
         last_error, created_at_ms, updated_at_ms
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(session_id) DO UPDATE SET
         kind=excluded.kind,
         stack=excluded.stack,
@@ -488,6 +490,7 @@ export class StorageRepositories implements FirmwareLibraryRepository {
         manufacturer=excluded.manufacturer,
         hardware_revision=excluded.hardware_revision,
         application_serial=excluded.application_serial,
+        library_package_id=excluded.library_package_id,
         flash_verified_at_ms=excluded.flash_verified_at_ms,
         interrupted_from_phase=excluded.interrupted_from_phase,
         phase=excluded.phase,
@@ -507,6 +510,7 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       rec.manufacturer,
       rec.hardwareRevision,
       rec.applicationSerial,
+      rec.libraryPackageId ?? null,
       rec.flashVerifiedAtMs,
       rec.interruptedFromPhase,
       rec.phase,
@@ -568,7 +572,7 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       .prepare(`
         SELECT session_id, kind, stack, target, board_id, controller_serial,
           firmware_sha256, firmware_version, vehicle_type, manufacturer, hardware_revision,
-          application_serial, flash_verified_at_ms, interrupted_from_phase, phase, verification_status,
+          application_serial, library_package_id, flash_verified_at_ms, interrupted_from_phase, phase, verification_status,
           last_error, created_at_ms, updated_at_ms
         FROM firmware_install_sessions WHERE session_id = ?
       `)
@@ -586,6 +590,7 @@ export class StorageRepositories implements FirmwareLibraryRepository {
           manufacturer: string | null;
           hardware_revision: string | null;
           application_serial: string | null;
+          library_package_id: string | null;
           flash_verified_at_ms: number | null;
           interrupted_from_phase: string | null;
           phase: string;
@@ -607,7 +612,7 @@ export class StorageRepositories implements FirmwareLibraryRepository {
             .prepare(`
               SELECT session_id, kind, stack, target, board_id, controller_serial,
                 firmware_sha256, firmware_version, vehicle_type, manufacturer, hardware_revision,
-                application_serial, flash_verified_at_ms, interrupted_from_phase, phase, verification_status,
+                application_serial, library_package_id, flash_verified_at_ms, interrupted_from_phase, phase, verification_status,
                 last_error, created_at_ms, updated_at_ms
               FROM firmware_install_sessions
               WHERE phase NOT IN ('completed-verified', 'failed-before-erase', 'cleared')
@@ -618,7 +623,7 @@ export class StorageRepositories implements FirmwareLibraryRepository {
             .prepare(`
               SELECT session_id, kind, stack, target, board_id, controller_serial,
                 firmware_sha256, firmware_version, vehicle_type, manufacturer, hardware_revision,
-                application_serial, flash_verified_at_ms, interrupted_from_phase, phase, verification_status,
+                application_serial, library_package_id, flash_verified_at_ms, interrupted_from_phase, phase, verification_status,
                 last_error, created_at_ms, updated_at_ms
               FROM firmware_install_sessions
               ORDER BY created_at_ms DESC
@@ -637,6 +642,7 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       manufacturer: string | null;
       hardware_revision: string | null;
       application_serial: string | null;
+      library_package_id: string | null;
       flash_verified_at_ms: number | null;
       interrupted_from_phase: string | null;
       phase: string;
@@ -750,6 +756,7 @@ function firmwareInstallSessionFromRow(row: {
   manufacturer: string | null;
   hardware_revision: string | null;
   application_serial: string | null;
+  library_package_id: string | null;
   flash_verified_at_ms: number | null;
   interrupted_from_phase: string | null;
   phase: string;
@@ -771,6 +778,7 @@ function firmwareInstallSessionFromRow(row: {
     manufacturer: row.manufacturer ?? null,
     hardwareRevision: row.hardware_revision ?? null,
     applicationSerial: row.application_serial ?? null,
+    libraryPackageId: row.library_package_id ?? null,
     flashVerifiedAtMs: row.flash_verified_at_ms ?? null,
     interruptedFromPhase: row.interrupted_from_phase ?? null,
     phase: row.phase,

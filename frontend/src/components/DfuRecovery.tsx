@@ -35,7 +35,7 @@ async function libraryVersionForSha(
   stack: string,
   boardId: number | undefined,
   sha256: string,
-): Promise<string | undefined> {
+): Promise<{ version?: string; libraryPackageId?: string } | undefined> {
   try {
     const query = compatibleLibraryQuery({
       stack,
@@ -43,9 +43,10 @@ async function libraryVersionForSha(
       ...(boardId !== undefined ? { boardId } : {}),
     });
     const res = await station(`firmware/library/compatible?${query}`) as any;
-    return (res?.packages ?? []).find(
+    const pkg = (res?.packages ?? []).find(
       (p: any) => p.sha256?.toLowerCase() === sha256.toLowerCase(),
-    )?.version;
+    );
+    return pkg ? { version: pkg.version, libraryPackageId: pkg.packageId } : undefined;
   } catch {
     return undefined;
   }
@@ -165,6 +166,7 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
   const [verifyState, setVerifyState] = useState<{
     serial: string; started: number; installSessionId?: string; stack: Stack;
     version?: string; family?: string; channel?: string; model?: string; boardId?: number;
+    recoveryKind?: 'dfu-single-region' | 'dfu-multi-region';
   }>();
   const [multiFile, setMultiFile] = useState<File | null>(null);
   const [multiHash, setMultiHash] = useState('');
@@ -293,13 +295,15 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
         }
         const singleProfileBoardId = singleFamily === 'px4' ? singleBoard?.px4BoardId : singleBoard?.ardupilotBoardId;
         const singleSha = await digest(bytes);
-        const singleLibraryVersion = await libraryVersionForSha(singleFamily, singleProfileBoardId, singleSha);
+        const singleLibraryPkg = await libraryVersionForSha(singleFamily, singleProfileBoardId, singleSha);
+        const singleLibraryVersion = singleLibraryPkg?.version;
         const begun = await post<{ sessionId: string }>('firmware/install-sessions', {
           kind: 'dfu',
           stack: singleFamily,
           target: file.name,
           ...(singleProfileBoardId !== undefined ? { boardId: String(singleProfileBoardId) } : {}),
           ...(singleLibraryVersion ? { firmwareVersion: singleLibraryVersion } : {}),
+          ...(singleLibraryPkg?.libraryPackageId ? { libraryPackageId: singleLibraryPkg.libraryPackageId } : {}),
           controllerSerial: s.serial,
           firmwareSha256: singleSha,
         });
@@ -350,6 +354,7 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
           boardId: singleProfileBoardId ?? 0,
           model: singleBoard?.model ?? '',
           channel: 'DFU single-region',
+          recoveryKind: 'dfu-single-region',
         });
         update('Application readback verified. ' + restartNotice(restart) + ' Confirm startup below before flying. Not marked complete until startup is verified.');
       } catch (e) {
@@ -445,18 +450,25 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
       const profileBoardId = multiFamily === 'px4'
         ? multiState.mandatory?.board.px4BoardId
         : multiState.mandatory?.board.ardupilotBoardId;
-      const libraryVersion = await libraryVersionForSha(multiFamily, profileBoardId, multiHash.toLowerCase());
+      const libraryPkg = await libraryVersionForSha(multiFamily, profileBoardId, multiHash.toLowerCase());
+      const libraryVersion = libraryPkg?.version;
       const begun = await post<{ sessionId: string }>('firmware/install-sessions', {
         kind: 'dfu-multi-region',
         stack: multiFamily,
         target: multiFile?.name,
         ...(profileBoardId !== undefined ? { boardId: String(profileBoardId) } : {}),
         ...(libraryVersion ? { firmwareVersion: libraryVersion } : {}),
+        ...(libraryPkg?.libraryPackageId ? { libraryPackageId: libraryPkg.libraryPackageId } : {}),
         controllerSerial: multiState.serial,
         firmwareSha256: multiHash.toLowerCase(),
       });
       const sessionId = begun.sessionId;
       await post('firmware/install-sessions/phase', { sessionId, phase: 'programming' });
+      // Actual erase state, preserved through every exception path: the
+      // executor fires onFlashModified the moment the first erase is
+      // issued; identity/layout validation failures before that never
+      // modified flash and must record as before-erase failures.
+      let flashModified = false;
       try {
         const result = await connectMultiRegion(multiState.device, async (detection) => {
           if (multiState.device.serialNumber !== multiState.serial) {
@@ -489,6 +501,7 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
               return ok;
             },
             reserved: effectiveReserved(detection, extraReserveKiB, multiState.boardSelection).reserved,
+            onFlashModified: () => { flashModified = true; },
           });
         });
         setMultiResult(result);
@@ -504,6 +517,7 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
             boardId: profileBoardId ?? 0,
             model: multiState.mandatory?.board.model ?? '',
             channel: 'DFU multi-region',
+            recoveryKind: 'dfu-multi-region',
           });
         } else {
           await post('firmware/install-sessions/fail', {
@@ -520,7 +534,10 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
         );
       } catch (e) {
         await post('firmware/install-sessions/fail', {
-          sessionId, error: e instanceof Error ? e.message : String(e), beforeErase: false,
+          sessionId, error: e instanceof Error ? e.message : String(e),
+          // Actual erase state (see onFlashModified above): validation
+          // failures before the first erase are before-erase failures.
+          beforeErase: !flashModified,
         }).catch(() => undefined);
         throw e;
       }
@@ -850,6 +867,7 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
             channel: verifyState.channel ?? '',
             model: verifyState.model ?? '',
             boardId: verifyState.boardId ?? 0,
+            ...(verifyState.recoveryKind ? { recoveryKind: verifyState.recoveryKind } : {}),
           }}
         />
       )}

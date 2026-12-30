@@ -261,11 +261,21 @@ function FirmwareSession({ controller, identity, installed, onInstalledChange, a
         verifyInstalled: compare,
         // Reviewed-package identity, recorded on the persistent install
         // session so post-restart verification compares the exact package.
+        // The stack is the SELECTED package's family (switching between
+        // ArduPilot and PX4 must record the package being installed, not
+        // the previously installed firmware); the live identity is only a
+        // fallback for packages that declare no stack.
         ...(typeof pkgMeta.version === 'string' ? { version: pkgMeta.version } : {}),
         ...(typeof pkgMeta.family === 'string' ? { family: pkgMeta.family } : {}),
-        ...(identity?.firmwareFamily === 'ardupilot' || identity?.firmwareFamily === 'px4'
-          ? { stack: identity.firmwareFamily }
-          : {}),
+        ...(typeof pkgMeta.manufacturer === 'string' ? { manufacturer: pkgMeta.manufacturer } : {}),
+        ...(typeof pkgMeta.hardwareRevision === 'string' ? { hardwareRevision: pkgMeta.hardwareRevision } : {}),
+        ...(typeof pkgMeta.libraryPackageId === 'string' ? { libraryPackageId: pkgMeta.libraryPackageId } : {}),
+        ...(typeof pkgMeta.target === 'string' ? { target: pkgMeta.target } : {}),
+        ...(pkgMeta.stack === 'ardupilot' || pkgMeta.stack === 'px4' || pkgMeta.stack === 'radiolink'
+          ? { stack: pkgMeta.stack }
+          : identity?.firmwareFamily === 'ardupilot' || identity?.firmwareFamily === 'px4'
+            ? { stack: identity.firmwareFamily }
+            : {}),
         ...(applicationSerial ? { applicationSerial } : {}),
       });
       if (compare)

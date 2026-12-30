@@ -62,6 +62,13 @@ function InterruptedSessionRecovery({ session: s }: { session: any }) {
     : [];
   const firstMatch = matchingDevices[0];
   const isMsp = s.stack === 'betaflight' || s.stack === 'inav';
+  // Bootloader-recovery sessions verify by probing the restored serial
+  // bootloader (backend), not by application telemetry/MSP startup.
+  const isBootloaderRecovery = s.kind === 'dfu-bootloader';
+  // RadioLink controllers report ArduPilot MAVLink telemetry; the frontend
+  // reboot check must compare against the ArduPilot stack (the backend
+  // applies the same radiolink→ardupilot family rule).
+  const isRadioLink = s.stack === 'radiolink';
   const identityOk = assessment?.identityStatus === 'matched' || assessment?.identityStatus === 'not-recorded' ||
     assessment?.identityStatus === 'confirmed-changed';
 
@@ -85,10 +92,10 @@ function InterruptedSessionRecovery({ session: s }: { session: any }) {
       sha256: String(s.firmwareSha256 ?? ''),
       integrity: '',
       imageSize: 0,
-      stack: s.stack,
+      stack: isRadioLink ? 'ardupilot' : s.stack,
       version: String(s.firmwareVersion ?? ''),
       family: '',
-      channel: '',
+      channel: isRadioLink ? 'RadioLink' : '',
       model: String(s.target ?? ''),
       boardId: Number.isFinite(boardNum) ? boardNum : 0,
     },
@@ -104,7 +111,12 @@ function InterruptedSessionRecovery({ session: s }: { session: any }) {
   const telemetryConfirmed = isStartupConfirmedStatus(telemetryMessage);
   const needsSerialConfirm = !!presented.trim() && recordedSerials.length > 0 &&
     !recordedSerials.some((r) => r.toLowerCase() === presented.trim().toLowerCase());
-  const canComplete = !!assessment?.canCompleteOnStartupVerification && (isMsp ? probeConfirmed : telemetryConfirmed) &&
+  // RadioLink and bootloader-recovery verification are backend-probed
+  // (telemetry family rule / serial-bootloader probe): the frontend check
+  // is advisory there, so it does not gate the complete action — the
+  // backend's verified=true remains the only completion evidence.
+  const canComplete = !!assessment?.canCompleteOnStartupVerification &&
+    (isBootloaderRecovery || isRadioLink ? true : isMsp ? probeConfirmed : telemetryConfirmed) &&
     (!needsSerialConfirm || serialConfirmed);
 
   const assess = () =>
@@ -274,7 +286,17 @@ function InterruptedSessionRecovery({ session: s }: { session: any }) {
           {probeNote && <p role={probeConfirmed ? 'status' : 'alert'}>{probeNote}</p>}
         </div>
       )}
-      {assessment?.action === 'verify-startup' && !isMsp && identityOk && (
+      {assessment?.action === 'verify-startup' && isBootloaderRecovery && identityOk && (
+        <div>
+          <p>
+            <strong>Step 3 · Verify the restored bootloader.</strong>{' '}
+            Keep only the recovered controller connected in serial-bootloader mode. Marking complete below makes
+            the backend probe the bootloader on the recorded serial and check its board ID — USB reappearance
+            alone never completes this record.
+          </p>
+        </div>
+      )}
+      {assessment?.action === 'verify-startup' && !isMsp && !isBootloaderRecovery && identityOk && (
         <div>
           <p>
             <strong>Step 3 · Verify startup over telemetry.</strong>{' '}

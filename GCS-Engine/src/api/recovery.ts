@@ -86,6 +86,10 @@ const review = z.strictObject({
   stack: z.enum(['ardupilot', 'px4', 'radiolink']).optional(),
   manufacturer: z.string().trim().min(1).max(64).optional(),
   hardwareRevision: z.string().trim().min(1).max(64).optional(),
+  // Offline-library selection identity, validated against the stored
+  // package record for these bytes before any erase.
+  libraryPackageId: z.string().trim().min(1).max(128).optional(),
+  target: z.string().trim().min(1).max(128).optional(),
   // USB serial of the controller in application mode, captured BEFORE it
   // enters bootloader mode (its bootloader-mode serial often differs).
   applicationSerial: z.string().trim().min(1).max(128).optional(),
@@ -401,6 +405,10 @@ export class Recovery {
     /** Reviewed package provenance from the offline library, when declared. */
     manufacturer?: string;
     hardwareRevision?: string;
+    /** Offline library package ID selected for this install, when staged from the library. */
+    libraryPackageId?: string;
+    /** Declared hardware target of the selected package, when known. */
+    target?: string;
     /** Application-mode USB serial captured before bootloader entry. */
     applicationSerial?: string;
     /** Reviewed firmware family hint (ardupilot/px4/radiolink), when declared. */
@@ -641,11 +649,36 @@ export class Recovery {
       // trusted to bind a different model or revision than reviewed.
       const libraryRecord = (await g.firmwareLibrary.list()).packages
         .find((p) => p.sha256.toLowerCase() === digest);
+      const declaredPackageId = inspect ? b?.libraryPackageId : previous?.libraryPackageId;
+      const declaredTarget = inspect ? b?.target : previous?.target;
+      // A declared library selection must resolve to a library record for
+      // these exact bytes — a stale or fabricated package ID never passes.
+      if (declaredPackageId && !libraryRecord) {
+        throw new GcsError('CONFLICT', `Selected offline library package '${declaredPackageId}' does not match any stored package for this firmware digest. Refusing to use it.`);
+      }
       if (libraryRecord) {
         const norm = (v?: string) => v?.trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
         const declaredManufacturer = inspect ? b?.manufacturer : previous?.manufacturer;
         const declaredRevision = inspect ? b?.hardwareRevision : previous?.hardwareRevision;
         const declaredVehicle = inspect ? b?.family : previous?.vehicleType;
+        if (declaredPackageId && declaredPackageId !== libraryRecord.packageId) {
+          throw new GcsError('CONFLICT', `Selected offline library package '${declaredPackageId}' does not match the stored package '${libraryRecord.packageId}' for this firmware digest. Refusing to use it.`);
+        }
+        // Exact hardware target: the record's target must identify the
+        // parsed image model (normalized equality, or a full model-name
+        // containment such as record 'Holybro Pixhawk4' vs image
+        // 'Pixhawk4'), and any declared target must match the record.
+        const targetMatches = (a?: string, b2?: string) => {
+          const na = norm(a), nb = norm(b2);
+          return !na || !nb || na === nb ||
+            (na.length >= 4 && nb.length >= 4 && (na.includes(nb) || nb.includes(na)));
+        };
+        if (!targetMatches(libraryRecord.target, image.model)) {
+          throw new GcsError('CONFLICT', `Offline library package target '${libraryRecord.target}' does not match the image hardware target '${image.model ?? 'unknown'}'. Refusing to use it.`);
+        }
+        if (declaredTarget && !targetMatches(declaredTarget, libraryRecord.target)) {
+          throw new GcsError('CONFLICT', `Selected package target '${declaredTarget}' does not match the offline library record target '${libraryRecord.target}'. Refusing to use it.`);
+        }
         if (libraryRecord.boardId !== undefined && libraryRecord.boardId !== image.boardId) {
           throw new GcsError('CONFLICT', `Offline library package ${libraryRecord.target} ${libraryRecord.version} records board ID ${libraryRecord.boardId}, but the image header reports board ID ${image.boardId}. Refusing to use it.`);
         }
@@ -682,6 +715,9 @@ export class Recovery {
             vehicleType: previous?.vehicleType,
             manufacturer: previous?.manufacturer,
             hardwareRevision: previous?.hardwareRevision,
+            // Bind the exact reviewed library package (validated above
+            // against these bytes) to the persistent install session.
+            libraryPackageId: libraryRecord?.packageId ?? previous?.libraryPackageId,
           });
       const result = await g.firmwareFlash.flashFirmware({
         portPath: path,
@@ -757,6 +793,8 @@ export class Recovery {
         vehicleType: b?.family,
         manufacturer: b?.manufacturer,
         hardwareRevision: b?.hardwareRevision,
+        libraryPackageId: b?.libraryPackageId,
+        target: b?.target,
         applicationSerial: b?.applicationSerial,
         stackHint: b?.stack,
       };

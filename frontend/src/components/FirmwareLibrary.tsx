@@ -55,6 +55,9 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
                 base64: data.base64, boardId, sha256: data.package.sha256,
                 version: data.package.version, family: data.package.vehicleType,
                 manufacturer: data.package.manufacturer, hardwareRevision: data.package.hardwareRevision,
+                // Exact selected-package identity, forwarded to inspect so
+                // the backend binds and validates it before any erase.
+                libraryPackageId: pkg.packageId, target: pkg.target, stack: pkg.stack,
               },
               data.package.fileName,
             );
@@ -124,7 +127,7 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
                 if (image.boardId !== boardId) throw Error('Wrong board ID');
                 if (!live.current) return;
                 onPackage(
-                  { ...image, version: version || image.version, family: model.family },
+                  { ...image, version: version || image.version, family: model.family, stack: 'ardupilot', target: model.board },
                   model.board + '-' + model.family + '.apj',
                 );
                 download(
@@ -193,7 +196,7 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
                     )
                       throw Error('Release changed. Reload the catalog.');
                     if (!live.current) return;
-                    onPackage({ ...image, version: catalog.release }, file);
+                    onPackage({ ...image, version: catalog.release, stack: 'px4', target: file.replace('_default.px4', '') }, file);
                     download(catalog.release + '-' + file, image.base64, true);
                     return { source: image.url, boardId, sha256: image.sha256 };
                   })
@@ -229,7 +232,7 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
                   if (image.boardId !== boardId || image.sha256 !== sha256)
                     throw Error('Board or checksum mismatch.');
                   if (!live.current) return;
-                  onPackage({ ...image, version: release }, legacy.file);
+                  onPackage({ ...image, version: release, stack: 'px4', target: legacy.file.replace('_default.px4', '') }, legacy.file);
                   download(release + '-' + legacy.file, image.base64, true);
                   return { source: image.url, boardId, sha256 };
                 })

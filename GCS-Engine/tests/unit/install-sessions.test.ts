@@ -173,6 +173,18 @@ describe('phase transitions', () => {
     expect(repo.getFirmwareInstallSession(rec.sessionId)?.flashVerifiedAtMs).toBe(5_000_000);
   });
 
+  it('re-posting restart-requested preserves the original programming-completion timestamp', () => {
+    const { repo, service } = makeService(new FakeRepo(), 5_000_000);
+    const rec = service.begin(baseInput);
+    service.setPhase(rec.sessionId, 'restart-requested', { verificationStatus: 'flash-readback-verified' });
+    expect(repo.getFirmwareInstallSession(rec.sessionId)?.flashVerifiedAtMs).toBe(5_000_000);
+    // A later restart acknowledgement re-posting the same phase must not
+    // overwrite the original readback completion time.
+    repo.updateFirmwareInstallSession(rec.sessionId, { flashVerifiedAtMs: 4_000_000 });
+    service.setPhase(rec.sessionId, 'restart-requested', { verificationStatus: 'flash-readback-verified' });
+    expect(repo.getFirmwareInstallSession(rec.sessionId)?.flashVerifiedAtMs).toBe(4_000_000);
+  });
+
   it('setPhase cannot forge completion', () => {
     const { repo, service } = makeService();
     const rec = service.begin(baseInput);
@@ -350,6 +362,28 @@ describe('listIncomplete', () => {
     expect(ids).not.toContain('cleared-1');
     const activeRow = incomplete.find((r) => r.sessionId === active.sessionId);
     expect(activeRow?.recoveryGuidance).toMatch(/before erase/i);
+  });
+
+  it('listInterrupted excludes recently-touched active sessions but includes stale and interrupted ones', () => {
+    const { repo, service } = makeService(new FakeRepo(), 10_000_000);
+    const running = service.begin(baseInput);
+    service.setPhase(running.sessionId, 'programming');
+    const awaitingVerify = service.begin(baseInput);
+    service.setPhase(awaitingVerify.sessionId, 'restart-requested');
+    // Recently touched active sessions are running installs, not recovery.
+    let ids = service.listInterrupted().map((r) => r.sessionId);
+    expect(ids).not.toContain(running.sessionId);
+    expect(ids).not.toContain(awaitingVerify.sessionId);
+    // Aged past the stale threshold they become interrupted candidates.
+    repo.updateFirmwareInstallSession(running.sessionId, { updatedAtMs: 10_000_000 - 31 * 60 * 1000 });
+    ids = service.listInterrupted().map((r) => r.sessionId);
+    expect(ids).toContain(running.sessionId);
+    // Phase 'interrupted' (startup-scan marked) always qualifies.
+    repo.updateFirmwareInstallSession(awaitingVerify.sessionId, {
+      phase: 'interrupted', interruptedFromPhase: 'restart-requested',
+    });
+    ids = service.listInterrupted().map((r) => r.sessionId);
+    expect(ids).toContain(awaitingVerify.sessionId);
   });
 
   it('after-erase failures remain listed as incomplete with reinstall guidance', () => {

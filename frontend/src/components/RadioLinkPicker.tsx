@@ -70,6 +70,7 @@ export function RadioLinkPicker({ probe, initialFamily, busy, stage, back }: {
         version: libraryPkg.version, imageSize: libraryPkg.byteCount, legacy,
         sha256: libraryPkg.sha256, base64: data.base64,
         integrity: 'Offline library package (SHA-256 verified by engine)',
+        libraryPackageId: libraryPkg.packageId,
         ...(libraryPkg.manufacturer ? { manufacturer: libraryPkg.manufacturer } : {}),
         ...(libraryPkg.hardwareRevision ? { hardwareRevision: libraryPkg.hardwareRevision } : {}),
       };

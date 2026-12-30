@@ -227,6 +227,7 @@ export function ReleasePicker({
                 channel: 'Offline library',
                 model: pkg.target,
                 boardId: pkg.boardId ?? boardId,
+                libraryPackageId: pkg.packageId,
                 ...(pkg.manufacturer ? { manufacturer: pkg.manufacturer } : {}),
                 ...(pkg.hardwareRevision ? { hardwareRevision: pkg.hardwareRevision } : {}),
               };

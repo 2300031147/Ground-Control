@@ -500,6 +500,8 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
         stack: image.stack,
         ...(image.manufacturer ? { manufacturer: image.manufacturer } : {}),
         ...(image.hardwareRevision ? { hardwareRevision: image.hardwareRevision } : {}),
+        ...(image.libraryPackageId ? { libraryPackageId: image.libraryPackageId } : {}),
+        ...(image.model ? { target: image.model } : {}),
         ...(appSerialRef.current ? { applicationSerial: appSerialRef.current } : {}),
         ...(probe.radioLink && { radioLink: {
           model: image.model, releaseId: image.sha256, confirmModelAndBootloader: true,
@@ -1142,7 +1144,9 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
                         backupId: restorePlan.backupId,
                         selectedNames: restoreSelected,
                         revision: restorePlan.revision,
-                        deviceSerial: session.device.serialNumber,
+                        // The backup's own recorded serial (echoed by the
+                        // preview), not the current bootloader-mode serial.
+                        deviceSerial: restorePlan.backupDeviceSerial ?? session.device.serialNumber,
                         ...(installed.installSessionId ? { installSessionId: installed.installSessionId } : {}),
                         auth,
                       });
@@ -1183,18 +1187,41 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
                   backups.run(async () => {
                     const vk = controller?.identity.vehicleKey;
                     if (!vk) throw Error('Reconnect the controller so its parameters sync before restoring.');
-                    let backupId = session.preUpdateBackupId;
-                    if (!backupId) {
-                      const list: any = await vehicle(vk, `parameters/backups?deviceSerial=${encodeURIComponent(session.device.serialNumber)}`);
-                      backupId = list.backups?.[0]?.backupId as string | undefined;
+                    // Resolve the backup across ALL backend-verified
+                    // identities of this controller (application serial
+                    // captured before bootloader entry, bootloader serial,
+                    // and the aliases recorded at startup verification):
+                    // after a USB serial change, session.device carries
+                    // the new bootloader-mode serial while the backup is
+                    // stamped with the original application serial.
+                    const aliasSerials = [...new Set([
+                      appSerialRef.current,
+                      session.device.serialNumber,
+                      installed.serial,
+                      ...(installed.serialAliases ?? []),
+                    ].filter(Boolean))] as string[];
+                    let backup: any;
+                    for (const serial of aliasSerials) {
+                      const list: any = await vehicle(vk, `parameters/backups?deviceSerial=${encodeURIComponent(serial)}`);
+                      backup = (list.backups as any[] | undefined)?.find((b: any) =>
+                        session.preUpdateBackupId ? b.backupId === session.preUpdateBackupId : true);
+                      if (backup) break;
                     }
-                    if (!backupId) {
+                    if (!backup && session.preUpdateBackupId) {
+                      const list: any = await vehicle(vk, 'parameters/backups');
+                      backup = (list.backups as any[] | undefined)?.find((b: any) => b.backupId === session.preUpdateBackupId);
+                    }
+                    if (!backup?.backupId) {
                       setRestoreBlank(true);
                       return 'No previous configuration backup exists for this controller.';
                     }
+                    const backupId = backup.backupId as string;
+                    // Present the backup's OWN recorded serial: the backend
+                    // identity gate compares it against the backup record
+                    // and the verified install session's aliases.
                     const plan: any = await vehicle(vk, 'parameters/restore-preview', {
                       backupId,
-                      deviceSerial: session.device.serialNumber,
+                      deviceSerial: backup.deviceSerial ?? aliasSerials[0],
                     });
                     setRestorePlan(plan);
                     setRestoreConfirmed(false);

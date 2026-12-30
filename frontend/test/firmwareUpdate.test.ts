@@ -49,6 +49,17 @@ test('matching requires a fresh controller on the same USB serial and firmware s
   assert.match(status({...vehicle, identity:{...vehicle.identity, hardware:{apjBoardId:56}}})!, /differs/);
   installed.image.version = '4.7.3-beta1';
   assert.match(status(vehicle)!, /mismatch/);
+  // Numbered prereleases use the backend's shared normalization: exact
+  // build (with or without dash / with separators) confirms; a different
+  // build number is series-only.
+  const betaVehicle = (formatted: string) => ({
+    ...vehicle,
+    identity: { ...vehicle.identity, firmwareVersion: { major: 4, minor: 7, patch: 3, formatted, releaseType: 'beta' } },
+  });
+  assert.match(status(betaVehicle('4.7.3-beta1'))!, /Running version confirmed/);
+  assert.match(status(betaVehicle('4.7.3beta1'))!, /Running version confirmed/);
+  assert.match(status(betaVehicle('4.7.3-beta.1'))!, /Running version confirmed/);
+  assert.match(status(betaVehicle('4.7.3-beta2'))!, /Release series matches/);
   installed.image.version = '4.7.2';
   assert.match(status(vehicle)!, /mismatch/);
   const radioLink = { ...installed, image: { ...installed.image, boardId: 3, version: '4.7.3',
@@ -58,6 +69,22 @@ test('matching requires a fresh controller on the same USB serial and firmware s
   assert.match(rebootStatus(radioLink, [ce], ports, [vehicle])!, /model differs/);
   radioLink.image.model = 'CrossFlight-CE';
   assert.match(rebootStatus(radioLink, [ce], ports, [vehicle])!, /confirmed/);
+
+  // DFU recoveries require board-ID evidence (structured recoveryKind and
+  // generated 'DFU …' channels alike): a version match without a reported
+  // board ID stays unconfirmed; with the recorded board ID it confirms.
+  const dfuInstalled: Installed = {
+    ...installed,
+    image: { ...installed.image, version: '4.7.3', boardId: 1009, channel: 'DFU multi-region', recoveryKind: 'dfu-multi-region' },
+  };
+  assert.match(rebootStatus(dfuInstalled, [{ path: 'COM8', serialNumber: 'N', vendorId: 'fff0' }], ports, [vehicle])!,
+    /Board ID unavailable, so recovery remains unconfirmed/);
+  const withBoard = {
+    ...vehicle,
+    identity: { ...vehicle.identity, hardware: { apjBoardId: 1009 } },
+  };
+  assert.match(rebootStatus(dfuInstalled, [{ path: 'COM8', serialNumber: 'N', vendorId: 'fff0' }], ports, [withBoard])!,
+    /Running version confirmed/);
 });
 test('a shared board ID does not preselect a variant or an unrelated family', () => {
   const entry = { model: 'NewBoard', channel: 'Stable' as const, family: 'Plane', version: '4.8.0', id: 'a' };

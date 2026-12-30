@@ -1054,6 +1054,12 @@ export interface MultiRegionExecutionOptions {
   ) => Promise<boolean>;
   /** Reserved ranges re-validated against planned sectors before any backup/erase. */
   reserved?: ReservedRange[];
+  /**
+   * Fired the moment the first sector erase is issued. Lets callers record
+   * the true erase state even when execution later throws out of the
+   * executor (exceptions before this point never modified flash).
+   */
+  onFlashModified?: () => void;
 }
 
 export async function executeMultiRegionDfu(
@@ -1134,6 +1140,7 @@ export async function executeMultiRegionDfu(
         const final = finalBytes.get(i)!;
         await io.idle();
         outcome.flashModified = true;
+        options.onFlashModified?.();
         outcome.status = 'erased';
         for (const sector of item.affectedSectors) {
           onProgress(`Erasing ${item.region.name} @ 0x${sector.address.toString(16)}`, 20);

@@ -588,7 +588,9 @@ export class LocalApiServer {
         // the previous process interrupted; later scans only age stale ones.
         this.gcs.installSessions.detectInterruptedOnFirstScan();
         this.gcs.installSessions.detectInterrupted();
-        this.sendJson(res, 200, { sessions: this.gcs.installSessions.listIncomplete() });
+        // Recovery list only: currently-running installations (active
+        // phase, recently touched) are not interrupted sessions.
+        this.sendJson(res, 200, { sessions: this.gcs.installSessions.listInterrupted() });
         return;
       }
       if (method === 'POST' && p === '/api/firmware/install-sessions/phase') {

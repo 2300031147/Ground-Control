@@ -232,6 +232,13 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE parameter_backups ADD COLUMN board_id INTEGER;
     `,
   },
+  {
+    version: 10,
+    name: 'firmware_install_session_library_package',
+    sql: `
+      ALTER TABLE firmware_install_sessions ADD COLUMN library_package_id TEXT;
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): number {

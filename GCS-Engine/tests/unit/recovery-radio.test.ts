@@ -32,6 +32,7 @@ it('enforces offline library package identity in the backend at inspect', async 
     board_id: 50,
     mav_autopilot: 3,
     format: 'apj',
+    summary: 'Pixhawk4',
     image: imageBytes.toString('base64'),
     image_size: Buffer.from('firmware-bytes-for-test').length,
   }));
@@ -67,6 +68,18 @@ it('enforces offline library package identity in the backend at inspect', async 
   const ok = await recovery.handle(makeGcs(record({})), 'POST inspect',
     body({ manufacturer: 'Holybro', hardwareRevision: 'rev2', family: 'Copter' }));
   expect(ok).toMatchObject({ format: 'apj', sha256 });
+  // Exact target: record target disagrees with the image model: blocked.
+  await expect(recovery.handle(makeGcs(record({ target: 'CubeOrange' })), 'POST inspect', body({})))
+    .rejects.toThrow(/target 'CubeOrange' does not match the image hardware target 'Pixhawk4'/);
+  // Declared package ID must be the record for these bytes: blocked.
+  await expect(recovery.handle(makeGcs(record({})), 'POST inspect', body({ libraryPackageId: 'pkg-other' })))
+    .rejects.toThrow(/does not match the stored package 'pkg-1'/);
+  // Declared package ID with no stored record for the digest: blocked.
+  await expect(recovery.handle(makeGcs(null), 'POST inspect', body({ libraryPackageId: 'pkg-1' })))
+    .rejects.toThrow(/does not match any stored package/);
+  // Declared target must match the record target: blocked.
+  await expect(recovery.handle(makeGcs(record({})), 'POST inspect', body({ target: 'CubeOrange' })))
+    .rejects.toThrow(/Selected package target 'CubeOrange' does not match/);
 });
 
 it('requires independent USB, processor and flash geometry evidence for shared board ID 3', () => {

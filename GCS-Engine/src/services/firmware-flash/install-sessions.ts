@@ -94,6 +94,8 @@ export const beginFirmwareInstallSessionSchema = z.strictObject({
   ),
   controllerSerial: optionalTrimmed,
   applicationSerial: optionalTrimmed,
+  /** Offline library package the firmware was staged from, when known. */
+  libraryPackageId: optionalTrimmed,
   firmwareSha256: z
     .string()
     .trim()
@@ -287,6 +289,7 @@ export class FirmwareInstallSessionService {
       boardId: data.boardId ?? null,
       controllerSerial: data.controllerSerial ?? null,
       applicationSerial: data.applicationSerial ?? null,
+      libraryPackageId: data.libraryPackageId ?? null,
       flashVerifiedAtMs: null,
       firmwareSha256: data.firmwareSha256.toLowerCase(),
       firmwareVersion: data.firmwareVersion ?? null,
@@ -325,7 +328,7 @@ export class FirmwareInstallSessionService {
         `Verification status "${STARTUP_VERIFIED_STATUS_PREFIX}..." is reserved for backend-confirmed completion; record progress via phase only.`,
       );
     }
-    this.requireSession(sessionId);
+    const before = this.requireSession(sessionId);
     const nowMs = this.now();
     this.repo.updateFirmwareInstallSession(sessionId, {
       phase: parsedPhase,
@@ -333,8 +336,13 @@ export class FirmwareInstallSessionService {
       ...(details?.lastError !== undefined ? { lastError: errorMessage(details.lastError) } : {}),
       // Entering restart-requested means flash readback just finished:
       // stamp the programming-completion time startup verification uses
-      // to require genuinely post-reboot telemetry.
-      ...(parsedPhase === 'restart-requested' ? { flashVerifiedAtMs: nowMs } : {}),
+      // to require genuinely post-reboot telemetry. Preserve the FIRST
+      // such timestamp: a later restart acknowledgement re-posting this
+      // phase must not overwrite the original readback completion time
+      // (which would wrongly reject the already-running controller).
+      ...(parsedPhase === 'restart-requested' && before.flashVerifiedAtMs === null
+        ? { flashVerifiedAtMs: nowMs }
+        : {}),
       updatedAtMs: nowMs,
     });
     return this.requireSession(sessionId);
@@ -536,6 +544,21 @@ export class FirmwareInstallSessionService {
     return this.repo
       .listFirmwareInstallSessions({ incompleteOnly: true })
       .map((rec) => ({ ...rec, recoveryGuidance: firmwareInstallRecoveryGuidance(rec) }));
+  }
+
+  /**
+   * Sessions that are genuinely interrupted (for the recovery list):
+   * incomplete sessions EXCLUDING ones still in an active phase and
+   * touched within the stale threshold — those belong to a running
+   * installation (possibly in another flow/tab), not to recovery. The
+   * startup scan converts previous-process leftovers to phase
+   * 'interrupted', which always qualifies.
+   */
+  listInterrupted(nowMs: number = this.now(), staleMs: number = DEFAULT_INTERRUPTED_STALE_MS): FirmwareInstallSessionWithGuidance[] {
+    return this.listIncomplete().filter((rec) => {
+      if (!(ACTIVE_PHASES as readonly string[]).includes(rec.phase)) return true;
+      return nowMs - rec.updatedAtMs >= staleMs;
+    });
   }
 
   /**

@@ -63,6 +63,9 @@ export interface Probe {
   flashSize: number;
   boardRev: number;
 }
+/** Structured DFU recovery kind (display channel strings stay human text). */
+export type RecoveryKind = 'dfu-single-region' | 'dfu-multi-region';
+
 export interface Package {
   legacy?: boolean;
   base64: string;
@@ -77,6 +80,10 @@ export interface Package {
   boardId: number;
   manufacturer?: string;
   hardwareRevision?: string;
+  /** Structured recovery provenance for DFU installs; board-ID evidence is mandatory for these. */
+  recoveryKind?: RecoveryKind;
+  /** Offline firmware-library package this image was staged from, when known. */
+  libraryPackageId?: string;
 }
 export interface Review {
   externalSize?: number;
@@ -98,6 +105,28 @@ export interface Installed {
   /** Persistent install session to complete only after confirmed startup. */
   installSessionId?: string;
 }
+/**
+ * Shared firmware-version identity rules, mirroring the backend's
+ * canonicalFirmwareVersion + exact matching in install-sessions.ts /
+ * local-server.ts: accepts '4.7.3-beta1', '4.7.3beta1' and '4.7.3-beta.1';
+ * `kind` strips build numbers ('beta1'/'beta.1' -> 'beta'), `exact` keeps
+ * the full separator-normalized tag ('beta1').
+ */
+export function firmwareVersionIdentity(raw?: string | null): { series: string; kind: string; exact: string } | undefined {
+  const m = raw?.match(/(\d+\.\d+\.\d+)(?:-?([A-Za-z][0-9A-Za-z.-]*))?/);
+  if (!m) return undefined;
+  const tagRaw = (m[2] ?? '').toLowerCase();
+  const exactTag = tagRaw.replace(/[.-]+/g, '');
+  const kind = !exactTag || exactTag === 'official'
+    ? 'official'
+    : tagRaw.replace(/[.-]+\d/g, '').replace(/[\d.-]+$/, '') || 'official';
+  return {
+    series: m[1]!,
+    kind,
+    exact: exactTag && exactTag !== 'official' ? `${m[1]}-${exactTag}` : m[1]!,
+  };
+}
+
 /** True only for rebootStatus's fully-confirmed outcome (exact version+board on the same serial). */
 export function isStartupConfirmedStatus(message: string | null | undefined): boolean {
   return !!message && message.startsWith('Running version confirmed');
@@ -156,7 +185,11 @@ export function rebootStatus(
   if (firmwareFamily !== image.stack ||
       (image.boardId && hardware?.apjBoardId && hardware.apjBoardId !== image.boardId))
     return 'Controller identity differs after restart. Check the USB device.';
-  if (image.channel === 'DFU' && !hardware?.apjBoardId)
+  // DFU recoveries (structured recoveryKind, or legacy/generated 'DFU…'
+  // channel labels) require board-ID evidence: without a reported APJ
+  // board ID the recovery stays unconfirmed even if the version matches.
+  // This mirrors the backend, which requires the recorded board ID.
+  if ((image.recoveryKind !== undefined || image.channel.startsWith('DFU')) && !hardware?.apjBoardId)
     return 'Telemetry received. Board ID unavailable, so recovery remains unconfirmed.';
   if (image.stack === 'ardupilot' && image.family && image.family !== 'Custom') {
     const reported = vehicleFamily(vehicle.identity.mavType);
@@ -165,13 +198,13 @@ export function rebootStatus(
       return 'Vehicle mismatch. Expected ' + image.family + ', but the controller reports ' + reported + '.';
   }
   if (!version) return null;
-  const target = /^v?(\d+\.\d+\.\d+)(?:\.\d+)?(?:-(beta|rc|dev|alpha))?/i.exec(image.version);
-  if (!target) return 'Reconnected · ' + version.formatted + '. This package has no release number to compare.';
+  const expected = firmwareVersionIdentity(image.version);
+  if (!expected) return 'Reconnected · ' + version.formatted + '. This package has no release number to compare.';
   const semver = [version.major, version.minor, version.patch].join('.');
-  const kind = target[2]?.toLowerCase() || 'official';
-  if (semver !== target[1] || version.releaseType !== kind)
+  if (semver !== expected.series || version.releaseType !== expected.kind)
     return 'Version mismatch. Controller reports ' + version.formatted + ' instead of ' + image.version + '.';
-  if (target[0] !== image.version || image.legacy)
+  const reported = firmwareVersionIdentity(version.formatted);
+  if (reported?.exact !== expected.exact || image.legacy)
     return 'Release series matches · ' + version.formatted + '. Exact build unconfirmed.';
   return 'Running version confirmed · ' + version.formatted +
     (hardware?.apjBoardId ? '' : '. Board ID unavailable after restart.');
