@@ -32,6 +32,10 @@ export interface Device {
   productId?: string;
   friendlyName?: string;
   manufacturer?: string;
+  /** Windows PnP instance path (USB topology identity). */
+  pnpId?: string;
+  /** Linux USB hub/port topology (e.g. '1-1.2'); stable across mode changes on the same port. */
+  locationId?: string;
 }
 export interface AutoRebootInfo {
   supported: boolean;
@@ -112,7 +116,11 @@ export function rebootStatus(
   vehicles: Vehicle[],
 ) {
   const matches = devices.filter((d) => d.serialNumber === installed.serial);
-  if (matches.length !== 1) return null;
+  if (matches.length === 0) return null;
+  if (matches.length > 1) {
+    // Identical controllers sharing a serial: never silently pick one after restart.
+    return 'Multiple controllers report the same USB serial number (' + installed.serial + '). Disconnect the extra controllers and confirm this controller by its exact USB port.';
+  }
   const link = ports.find((p) => !p.radio && p.path === matches[0]?.path);
   if (!link) return null;
   const candidates = vehicles.filter(

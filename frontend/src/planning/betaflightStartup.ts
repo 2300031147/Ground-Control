@@ -1,3 +1,4 @@
+import { matchController } from './controllerIdentity.ts';
 import type { Device } from './firmwareUpdate.ts';
 
 // Pure, browser-safe post-DFU Betaflight/INAV serial discovery & MSP startup evaluation.
@@ -8,9 +9,13 @@ export interface PostDfuMspContext {
   version: string;
   target: string;
   manufacturer?: string;
+  /** Expected 4-character MSP_BOARD_INFO board identifier, when the reviewed package records one. */
+  boardId?: string;
   dfuSerial: string;
   baselinePaths: string[];
   previousPort?: string;
+  /** USB topology of the pre-DFU device (Linux locationId or Windows pnpId); disambiguates duplicate serials. */
+  topologyKey?: string;
 }
 
 export interface MspStartupProbeResponse {
@@ -56,52 +61,37 @@ function isEligibleSerialDevice(d: SerialDeviceCandidate): boolean {
  */
 export function locatePostDfuSerialCandidates(
   devices: SerialDeviceCandidate[],
-  ctx: Pick<PostDfuMspContext, 'dfuSerial' | 'baselinePaths' | 'previousPort'>,
+  ctx: Pick<PostDfuMspContext, 'dfuSerial' | 'baselinePaths' | 'previousPort' | 'topologyKey'>,
 ): SerialCandidateResult {
   const eligible = devices.filter(isEligibleSerialDevice);
-  const dfuSerialLower = ctx.dfuSerial.toLowerCase();
   const baseline = new Set(ctx.baselinePaths);
-
-  // Priority 1: exact USB serial match (works even when COM/tty port number changed!)
-  const serialMatches = eligible.filter(
-    (d) => d.serialNumber && d.serialNumber.toLowerCase() === dfuSerialLower,
+  // Serials of devices still sitting at baseline paths count as pre-existing boards;
+  // anything else newly appeared after DFU exit is a re-enumeration candidate.
+  const baselineSerials = new Set(
+    eligible.filter((d) => baseline.has(d.path) && d.serialNumber).map((d) => d.serialNumber!.trim().toLowerCase()),
   );
-  if (serialMatches.length > 1) {
-    return {
-      state: 'ambiguous',
-      message: 'Multiple serial interfaces match this controller’s USB serial number. Disconnect extra devices and retry verification.',
-      devices: serialMatches,
-    };
-  }
-  if (serialMatches.length === 1) {
-    const device = serialMatches[0]!;
+
+  const match = matchController(
+    eligible,
+    { serialNumber: ctx.dfuSerial, locationId: ctx.topologyKey },
+    { mode: 're-enumeration', allowNewDevice: true, baselineSerials },
+  );
+
+  if (match.state === 'matched') {
     return {
       state: 'found',
-      device,
-      matchMethod: 'serial-match',
-      portChanged: !!(ctx.previousPort && ctx.previousPort !== device.path),
+      device: match.device as SerialDeviceCandidate,
+      matchMethod: match.method === 'new-device' ? 'new-vcp-port' : 'serial-match',
+      portChanged: !!(ctx.previousPort && ctx.previousPort !== match.device.path),
     };
   }
-
-  // Priority 2: single newly appeared USB serial device (handles controllers whose DFU and VCP serials differ)
-  const newlyAppeared = eligible.filter((d) => !baseline.has(d.path));
-  if (newlyAppeared.length > 1) {
+  if (match.state === 'ambiguous') {
     return {
       state: 'ambiguous',
-      message: 'Multiple new USB serial ports appeared after DFU exit. Disconnect other boards or pick the exact port below to verify.',
-      devices: newlyAppeared,
+      message: `${match.reason} Disconnect other boards or pick the exact port below to verify.`,
+      devices: match.candidates as SerialDeviceCandidate[],
     };
   }
-  if (newlyAppeared.length === 1) {
-    const device = newlyAppeared[0]!;
-    return {
-      state: 'found',
-      device,
-      matchMethod: 'new-vcp-port',
-      portChanged: !!(ctx.previousPort && ctx.previousPort !== device.path),
-    };
-  }
-
   return {
     state: 'waiting',
     message: 'Waiting for controller to leave DFU mode and enumerate its USB serial port…',

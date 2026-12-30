@@ -113,6 +113,49 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    // Merged v2 (never shipped as separate v2 entries): persistent install sessions,
+    // parameter-backup firmware identity, and the offline firmware library catalog.
+    version: 2,
+    name: 'install_sessions_backup_identity_firmware_library',
+    sql: `
+      CREATE TABLE IF NOT EXISTS firmware_install_sessions (
+        session_id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        stack TEXT NOT NULL,
+        target TEXT,
+        board_id TEXT,
+        controller_serial TEXT,
+        firmware_sha256 TEXT NOT NULL,
+        firmware_version TEXT,
+        phase TEXT NOT NULL,
+        verification_status TEXT,
+        last_error TEXT,
+        created_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      );
+
+      ALTER TABLE parameter_backups ADD COLUMN firmware_version TEXT;
+      ALTER TABLE parameter_backups ADD COLUMN firmware_family TEXT;
+
+      CREATE TABLE IF NOT EXISTS firmware_library_packages (
+        package_id TEXT PRIMARY KEY,
+        stack TEXT NOT NULL,
+        manufacturer TEXT,
+        target TEXT NOT NULL,
+        version TEXT NOT NULL,
+        file_name TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        byte_count INTEGER NOT NULL,
+        source_url TEXT,
+        stored_path TEXT NOT NULL,
+        added_at_ms INTEGER NOT NULL,
+        last_used_at_ms INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_fw_library_stack_target_sha
+        ON firmware_library_packages (stack, target, sha256);
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): number {

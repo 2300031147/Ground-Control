@@ -33,6 +33,7 @@ export async function discoverSerialDevices(): Promise<SerialDeviceInfo[]> {
       vendorId: p.vendorId,
       productId: p.productId,
       pnpId: p.pnpId,
+      locationId: 'locationId' in p && typeof p.locationId === 'string' ? p.locationId : undefined,
       friendlyName: 'friendlyName' in p && typeof p.friendlyName === 'string' ? p.friendlyName : undefined,
     }));
     if (linux) {
@@ -46,6 +47,7 @@ export async function discoverSerialDevices(): Promise<SerialDeviceInfo[]> {
           match.friendlyName ??= usb.friendlyName;
           match.serialNumber ??= usb.serialNumber;
           match.pnpId ??= usb.pnpId;
+          match.locationId ??= usb.locationId;
         }
       }
     }

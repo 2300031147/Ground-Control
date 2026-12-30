@@ -1,4 +1,8 @@
+import path from 'node:path';
+import os from 'node:os';
 import { LiveInputs } from '../services/flight-control/inputs.js';
+import { FirmwareInstallSessionService } from '../services/firmware-flash/install-sessions.js';
+import { FirmwareLibraryService } from '../services/firmware-library.js';
 import { MessageInspector } from '../services/telemetry/inspector.js';
 import {
   EngineLifecycle,
@@ -158,6 +162,8 @@ export interface ParameterServiceApi {
   listBackups(vehicleKey?: VehicleKey): Array<Omit<ParameterBackupRecord, 'params'>>;
   compareParameters(a: { vehicleKey?: VehicleKey; backupId?: string }, b: { vehicleKey?: VehicleKey; backupId?: string }): ParameterDiffEntry[];
   restoreBackup(vehicleKey: VehicleKey, backupId: string, auth: AuthorizationContext): Promise<{ restored: string[]; skippedReadOnly: string[]; failed: Array<{ name: string; error: string }> }>;
+  previewRestore: ParameterService['previewRestore'];
+  applyRestore: ParameterService['applyRestore'];
   getHistory(vehicleKey: VehicleKey, paramName?: string): ParameterHistoryRecord[];
   syncExtendedParameters(vehicleKey: VehicleKey): Promise<{ totalExpected: number; complete: boolean; params: WireExtParamValue[] }>;
   setExtendedParameter(vehicleKey: VehicleKey, name: string, value: string, auth: AuthorizationContext, wireType?: number): Promise<ExtParamAckResult>;
@@ -239,6 +245,8 @@ export interface GcsBackendApi {
   readonly camera: CameraGimbalService;
   readonly videoStreams: VideoStreamService;
   readonly firmwareFlash: FirmwareFlashService;
+  readonly installSessions: FirmwareInstallSessionService;
+  readonly firmwareLibrary: FirmwareLibraryService;
   readonly rtkTerrain: {
     injectRtcm(rtcmBytes: Uint8Array, options?: { linkId?: string; vehicleKey?: VehicleKey }): Promise<number>;
     setElevationProvider(provider: TerrainElevationProvider | null): void;
@@ -261,6 +269,21 @@ export function createGcsEngine(
 
   const storage = registry.register(new StorageDatabase(config.dbPath, config.storageBatchFlushMs));
   const repos = new StorageRepositories(storage);
+
+  // Persistent firmware-install recovery sessions (survive app restarts; never auto-resumed).
+  const installSessions = new FirmwareInstallSessionService(repos);
+  try {
+    installSessions.detectInterrupted();
+  } catch {
+    // Storage may not be started yet; detection reruns harmlessly on demand via the API.
+  }
+  // Offline firmware library files live beside the database (or GCS_FIRMWARE_LIBRARY_DIR).
+  const firmwareLibraryDir = process.env.GCS_FIRMWARE_LIBRARY_DIR
+    ?? (config.dbPath === ':memory:'
+      ? path.join(os.tmpdir(), 'aerovhyn-firmware-library-memory')
+      : path.join(path.dirname(path.resolve(config.dbPath)), 'firmware-library'));
+  const firmwareLibrary = new FirmwareLibraryService(repos, firmwareLibraryDir);
+  void firmwareLibrary.scan().catch(() => undefined);
 
   const transport = registry.register(new TransportManager(eventBus, { serialPortFactory: deps?.serialPortFactory }));
   const router = registry.register(
@@ -497,6 +520,8 @@ export function createGcsEngine(
     camera,
     videoStreams,
     firmwareFlash,
+    installSessions,
+    firmwareLibrary,
     rtkTerrain,
     analytics,
     dialects,

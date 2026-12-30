@@ -43,6 +43,11 @@ const target = z.strictObject({
   confirmBench: z.literal(true),
   autoReboot: z.boolean().optional(),
   radioLinkModelHint: z.enum(radioLinkModels).optional(),
+  // Operator explicitly confirmed THIS physical port (path + topology) after reviewing
+  // duplicate-serial candidates. Without it, duplicate serials are rejected outright.
+  confirmIdentity: z.boolean().optional(),
+  pnpId: z.string().max(512).optional(),
+  locationId: z.string().max(128).optional(),
   auth: z.strictObject({ actor: z.string().trim().min(1), authorized: z.literal(true) }).optional(),
 });
 export interface AutoRebootInfo {
@@ -90,6 +95,9 @@ export class Recovery {
     serial: string;
     initialPort: string;
     initialVidPid: string;
+    /** USB topology of the operator-confirmed initial device, when reported. */
+    initialTopology?: { pnpId?: string; locationId?: string };
+    identityConfirmed?: boolean;
     reportedBoardId?: number;
     autoRebooted: boolean;
     baselineSerials: Set<string>;
@@ -104,6 +112,8 @@ export class Recovery {
       flashSize: number;
       vendorId: string;
       productId?: string;
+      pnpId?: string;
+      locationId?: string;
     };
   };
   constructor(
@@ -128,14 +138,21 @@ export class Recovery {
     this.usb?.resume();
   }
   private async begin(g: GcsBackendApi, body: unknown) {
-    const { serial, port, autoReboot, radioLinkModelHint, auth } = target.parse(body);
+    const { serial, port, autoReboot, radioLinkModelHint, confirmIdentity, pnpId, locationId, auth } = target.parse(body);
     if (!this.usb || this.session) throw new GcsError('CONFLICT', 'Finish the current USB session first.');
     await this.usb.suspend();
     try {
       const devices = await g.connections.listSerialDevices();
       const device = devices.find((d) => d.path === port && d.serialNumber === serial);
-      if (devices.filter((d) => d.serialNumber === serial && classifyUsb(d).recoveryEligible).length > 1)
-        throw new GcsError('CONFLICT', 'Multiple boards have this USB serial number. Disconnect the others.');
+      // Identical controllers may share a USB serial (clones/blank serials). Never guess:
+      // duplicates require the operator to have confirmed this exact physical port.
+      if (devices.filter((d) => d.serialNumber === serial && classifyUsb(d).recoveryEligible).length > 1 && confirmIdentity !== true)
+        throw new GcsError('CONFLICT', 'Multiple boards have this USB serial number. Select the exact port and confirm its identity, or disconnect the other controllers.');
+      if (device && confirmIdentity === true) {
+        if ((locationId && device.locationId && locationId !== device.locationId) ||
+            (pnpId && device.pnpId && pnpId !== device.pnpId))
+          throw new GcsError('CONFLICT', 'The selected USB port identity changed since it was confirmed. Select and confirm the controller again.');
+      }
       if (!device || !classifyUsb(device).recoveryEligible)
         throw new GcsError('PRECONDITION_FAILED', 'Select the direct USB controller again.');
       const link = this.usb.status().ports.find((d) => d.path === port && !d.radio);
@@ -249,6 +266,11 @@ export class Recovery {
         serial,
         initialPort: port,
         initialVidPid,
+        initialTopology: {
+          ...(device.pnpId ? { pnpId: device.pnpId } : {}),
+          ...(device.locationId ? { locationId: device.locationId } : {}),
+        },
+        identityConfirmed: confirmIdentity === true,
         reportedBoardId: hardware?.apjBoardId,
         autoRebooted: autoRebootStatus.sent && !autoRebootStatus.fallbackRequired,
         baselineSerials,
@@ -266,6 +288,7 @@ export class Recovery {
       session: z.uuid(),
       allowReidentify: z.boolean().optional(),
     }).parse(body);
+    const confirmIdentity = params.confirmIdentity === true;
     const session = this.session;
     if (!session || session.id !== params.session)
       throw new GcsError('UNAUTHORIZED', 'Start a new session for this USB device.');
@@ -294,8 +317,16 @@ export class Recovery {
 
     if (!device?.vendorId || !classifyUsb(device).recoveryEligible || g.connections.serialInUse(device.path))
       throw new GcsError('PRECONDITION_FAILED', 'Reconnect the selected USB controller in bootloader mode.');
-    if (!reidentifiedBy && eligible.filter(d => d.serialNumber === session.serial).length !== 1)
-      throw new GcsError('CONFLICT', 'Multiple boards share the selected serial number.');
+    // Duplicate serials: only the operator-confirmed exact port may proceed, and its
+    // USB topology (locationId) must still match the confirmed initial device when known.
+    // Begin-time confirmation covered the pre-reboot device selection; a post-reboot
+    // duplicate must be confirmed again for the exact probed port.
+    const identityConfirmed = confirmIdentity;
+    if (!reidentifiedBy && eligible.filter(d => d.serialNumber === session.serial).length !== 1 && !identityConfirmed)
+      throw new GcsError('CONFLICT', 'Multiple boards share the selected serial number. Confirm the exact controller port, or disconnect the others.');
+    if (identityConfirmed && !reidentifiedBy && session.initialTopology?.locationId && device.locationId &&
+        session.initialTopology.locationId !== device.locationId)
+      throw new GcsError('CONFLICT', 'The confirmed controller is no longer on its USB port (topology changed). Confirm the controller again.');
     const vendor = radioLinkIdentity(device, session.initialModel);
     session.timer.refresh();
     const info = vendor ? await g.firmwareFlash.identify(device.path, vendor) : await g.firmwareFlash.identify(device.path);
@@ -311,7 +342,12 @@ export class Recovery {
       // Lock the session onto the verified re-enumerated USB serial so review/flash still require exact match.
       session.serial = device.serialNumber!;
     }
-    session.probe = { ...info, port: device.path, vendorId: device.vendorId, productId: device.productId };
+    session.probe = {
+      ...info, port: device.path, vendorId: device.vendorId, productId: device.productId,
+      ...(device.pnpId ? { pnpId: device.pnpId } : {}),
+      ...(device.locationId ? { locationId: device.locationId } : {}),
+    };
+    if (confirmIdentity) session.identityConfirmed = true;
     this.state = 'identified';
     return {
       ...info,
@@ -502,8 +538,19 @@ export class Recovery {
       const device = devices.find((d) => d.path === path);
       const probe = this.session?.probe;
       const serial = this.session?.serial;
-      if (probe && devices.filter(d => d.serialNumber === serial && classifyUsb(d).recoveryEligible).length !== 1)
+      if (probe && this.session?.identityConfirmed) {
+        // Operator-confirmed exact port: lock to the probed device (path + serial +
+        // VID/PID + topology) instead of requiring a globally unique serial, so an
+        // identical twin on another port cannot be flashed by mistake.
+        const confirmed = devices.find((d) => d.path === probe.port && d.serialNumber === serial &&
+          d.vendorId?.toLowerCase().replace(/^0x/, '') === probe.vendorId?.toLowerCase().replace(/^0x/, '') &&
+          (probe.productId === undefined || d.productId?.toLowerCase().replace(/^0x/, '') === probe.productId.toLowerCase().replace(/^0x/, '')) &&
+          (probe.locationId === undefined || d.locationId === undefined || d.locationId === probe.locationId));
+        if (!confirmed)
+          throw new GcsError('CONFLICT', 'The confirmed controller port changed since identification. Identify the controller again.');
+      } else if (probe && devices.filter(d => d.serialNumber === serial && classifyUsb(d).recoveryEligible).length !== 1) {
         throw new GcsError('CONFLICT', 'The selected USB serial number is missing or duplicated. Identify the controller again.');
+      }
       const selection = b ? b.radioLink : previous?.radioLink;
       const vendor = probe?.radioLink;
       assertUsbFirmwareTarget(device, b?.boardId ?? previous?.boardId, vendor?.usbModel);
@@ -550,6 +597,19 @@ export class Recovery {
       if (b && digest !== b.sha256) throw new GcsError('VALIDATION_ERROR', 'Firmware digest mismatch');
       const image = parseFirmwareImage(bytes);
       this.state = inspect ? 'inspecting' : 'flashing';
+      // Persistent install session, recorded before erase so an interrupted serial
+      // install is detected after an app restart (never auto-resumed).
+      const installSession = inspect
+        ? undefined
+        : g.installSessions.begin({
+            kind: 'serial',
+            stack: vendor ? 'radiolink' : String(image.format),
+            target: image.description ?? undefined,
+            boardId: String(b?.boardId ?? previous!.boardId),
+            controllerSerial: device.serialNumber,
+            firmwareSha256: digest,
+            firmwareVersion: undefined,
+          });
       const result = await g.firmwareFlash.flashFirmware({
         portPath: path,
         usbDevice: device,
@@ -561,6 +621,9 @@ export class Recovery {
         guidedAction: inspect ? undefined : previous!.guidedAction,
         verifyInstalled: b?.verifyInstalled === true || b?.skipMatching === true,
         confirmErase: !inspect,
+        ...(installSession
+          ? { installSessionId: installSession.sessionId, installSessions: g.installSessions }
+          : {}),
         onProgress: (p) => (this.progress = p),
       });
       const matched = b?.skipMatching === true && result.crcVerified;

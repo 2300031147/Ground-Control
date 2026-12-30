@@ -69,3 +69,20 @@ test('a shared board ID does not preselect a variant or an unrelated family', ()
   assert.equal(optionsFor(rows, 'Stable', 'Plane', 'NewBoard-bdshot').versions[0]?.id, 'b');
   assert.deepEqual(optionsFor(rows, 'Beta', 'Plane', 'NewBoard').versions, []);
 });
+test('rebootStatus never silently picks one of two controllers sharing a serial number', () => {
+  const installedAny: Installed = {
+    started: 200,
+    serial: 'N',
+    image: {
+      boardId: 1009, version: '4.7.3', stack: 'ardupilot', model: 'Nora',
+      imageSize: 44, channel: 'Stable', family: 'Plane', integrity: 'checked', sha256: 'a'.repeat(64),
+    },
+  };
+  const dupDevices = [
+    { path: 'COM8', serialNumber: 'N', vendorId: 'fff0' },
+    { path: 'COM9', serialNumber: 'N', vendorId: 'fff0' },
+  ];
+  const msg = rebootStatus(installedAny, dupDevices as any, [{ radio: false, linkId: 'new', path: 'COM8' }], [] as any);
+  assert.match(msg!, /Multiple controllers report the same USB serial number/);
+  assert.match(msg!, /exact USB port/);
+});

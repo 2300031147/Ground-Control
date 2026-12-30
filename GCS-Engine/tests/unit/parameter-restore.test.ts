@@ -1,0 +1,317 @@
+import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  buildRestorePlan,
+  classifyRestoreParameter,
+  countRestorePlanStatuses,
+  hashRestorePlan,
+} from '../../src/services/parameters/restore.js';
+import { StorageDatabase, StorageRepositories } from '../../src/storage/index.js';
+import { createGcsEngine } from '../../src/index.js';
+import { createArduPilotSimulator } from '../../simulations/ardupilot/index.js';
+
+describe('classifyRestoreParameter', () => {
+  it.each([
+    'SYSID_THISMAV', 'SYSID_MYGCS', 'MAV_SYS_ID', 'MAV_COMP_ID', 'SERIAL1_BAUD',
+    'SERIAL2_PROTOCOL', 'CAN_P1_NODEID', 'EK3_SRC1_OPTIONS', 'EK2_SRC1_POSXY',
+    'FRAME_CLASS', 'FRAME_TYPE', 'SYS_AUTOSTART', 'BRD_SERIAL_NUM',
+  ])('classifies %s as hard-excluded identity', (name) => {
+    const c = classifyRestoreParameter(name);
+    expect(c.category).toBe('identity');
+    expect(c.excluded).toBe(true);
+    expect(c.hardExcluded).toBe(true);
+    expect(c.reason).toMatch(/Identity/);
+  });
+
+  it.each([
+    'CAL_ACC0_ID', 'CAL_GYRO1_X', 'CAL_MAG0_DISABLED', 'CAL_BARO0_ID',
+    'INS_ACCOFFS_X', 'INS_ACCSCALE_Y', 'AP_ACCEL_CAL_TILT', 'MAG_CAL_1',
+    'COMPASS_OFS_X', 'COMPASS_DIA_X', 'COMPASS_DEV_ID', 'COMPASS_PRIO2_ID',
+    'INS_ACC_ID', 'SENS_ACC0_ID', 'ESC_CALIBRATION',
+  ])('classifies %s as hard-excluded calibration', (name) => {
+    const c = classifyRestoreParameter(name);
+    expect(c.category).toBe('calibration');
+    expect(c.excluded).toBe(true);
+    expect(c.hardExcluded).toBe(true);
+  });
+
+  it.each([
+    'MOT_THR_MIN', 'MOT_BAT_VOLT_MIN', 'SERVO1_FUNCTION', 'SERVO5_MIN',
+    'ESC_TELE_RATE', 'PWM_MAIN_FUNC1', 'CA_ROTOR_COUNT', 'CA_PWM_COUNT',
+    'RCMAP_YAW',
+  ])('classifies %s as preset-excluded actuator', (name) => {
+    const c = classifyRestoreParameter(name);
+    expect(c.category).toBe('actuator');
+    expect(c.excluded).toBe(true);
+    expect(c.hardExcluded).not.toBe(true);
+  });
+
+  it.each([
+    'FS_THR_ENABLE', 'FS_GCS_ENABLE', 'FAILSAFE_ACTION', 'NAV_FAILSAFE_TIMEOUT',
+    'BATT_FS_LOW_ACT', 'BATT_FS_CRITICAL_ACT', 'ARMING_CHECK', 'ARMING_REQUIRE',
+    'COM_ARM_CHK', 'COM_ARM_WO_PREARM', 'GF_ACTION', 'COM_BAT_ACT',
+  ])('classifies %s as preset-excluded safety', (name) => {
+    const c = classifyRestoreParameter(name);
+    expect(c.category).toBe('safety');
+    expect(c.excluded).toBe(true);
+    expect(c.hardExcluded).not.toBe(true);
+  });
+
+  it.each([
+    'BATT_CAPACITY', 'BAT1_CAPACITY', 'COMPASS_USE', 'COMPASS_ENABLE',
+    'WPNAV_SPEED', 'EK3_ENABLE', 'EKF2_MAG_TYPE', 'MPC_XY_VEL_MAX',
+    'INS_GYRO_FILTER', 'LOCAL_POS_DECAY',
+  ])('classifies %s as restorable general', (name) => {
+    const c = classifyRestoreParameter(name);
+    expect(c.category).toBe('general');
+    expect(c.excluded).toBe(false);
+  });
+});
+
+describe('buildRestorePlan', () => {
+  const current = new Map<string, number>([
+    ['BATT_CAPACITY', 6000],
+    ['COMPASS_USE', 0],
+    ['SYSID_THISMAV', 7],
+    ['FS_THR_ENABLE', 0],
+    ['SERVO1_MIN', 900],
+    ['WPNAV_SPEED', 500],
+  ]);
+  const backup = new Map<string, number>([
+    ['BATT_CAPACITY', 5200],
+    ['COMPASS_USE', 1],
+    ['SYSID_THISMAV', 1],
+    ['FS_THR_ENABLE', 1],
+    ['SERVO1_MIN', 1100],
+    ['WPNAV_SPEED', 500],
+    ['OLD_FIRMWARE_ONLY', 42],
+  ]);
+
+  it('assigns restorable/unchanged/excluded/missing statuses', () => {
+    const plan = buildRestorePlan(current, backup);
+    const byName = new Map(plan.map((e) => [e.name, e]));
+    expect(byName.get('BATT_CAPACITY')?.status).toBe('restorable');
+    expect(byName.get('WPNAV_SPEED')?.status).toBe('unchanged');
+    expect(byName.get('SYSID_THISMAV')).toMatchObject({ status: 'excluded', category: 'identity' });
+    expect(byName.get('FS_THR_ENABLE')).toMatchObject({ status: 'excluded', category: 'safety' });
+    // Actuator OUTPUTS are preset-excluded by default.
+    expect(byName.get('SERVO1_MIN')).toMatchObject({ status: 'excluded', category: 'actuator' });
+    expect(byName.get('OLD_FIRMWARE_ONLY')?.status).toBe('missing-in-current');
+    expect(countRestorePlanStatuses(plan)).toMatchObject({
+      total: 7, restorable: 2, unchanged: 1, excluded: 3, 'missing-in-current': 1, 'not-selected': 0,
+    });
+  });
+
+  it('opts actuator/safety in via includeCategories but never identity', () => {
+    const plan = buildRestorePlan(current, backup, { includeCategories: ['general', 'actuator', 'safety', 'identity'] });
+    const byName = new Map(plan.map((e) => [e.name, e]));
+    expect(byName.get('SERVO1_MIN')?.status).toBe('restorable');
+    expect(byName.get('FS_THR_ENABLE')?.status).toBe('restorable');
+    expect(byName.get('SYSID_THISMAV')?.status).toBe('excluded');
+  });
+
+  it('honors selectedNames with not-selected status', () => {
+    const plan = buildRestorePlan(current, backup, { selectedNames: ['BATT_CAPACITY'] });
+    const byName = new Map(plan.map((e) => [e.name, e]));
+    expect(byName.get('BATT_CAPACITY')?.status).toBe('restorable');
+    expect(byName.get('COMPASS_USE')?.status).toBe('not-selected');
+  });
+
+  it('hashes plans canonically: order-independent, value-sensitive', () => {
+    const a = buildRestorePlan(current, backup);
+    const shuffledBackup = new Map([...backup].reverse());
+    const shuffledCurrent = new Map([...current].reverse());
+    expect(hashRestorePlan(buildRestorePlan(shuffledCurrent, shuffledBackup))).toBe(hashRestorePlan(a));
+    const changed = new Map(current);
+    changed.set('BATT_CAPACITY', 6100);
+    expect(hashRestorePlan(buildRestorePlan(changed, backup))).not.toBe(hashRestorePlan(a));
+    expect(hashRestorePlan(a)).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe('parameter backup firmware metadata (migration v2)', () => {
+  it('persists firmware version/family and reads pre-v2 rows as null', () => {
+    const storage = new StorageDatabase(':memory:');
+    storage.start();
+    try {
+      const repos = new StorageRepositories(storage);
+      repos.saveParameterBackup({
+        backupId: 'with-meta',
+        vehicleKey: 'bench:1:1',
+        label: 'baseline',
+        createdAtMs: 1,
+        paramCount: 1,
+        params: { BATT_CAPACITY: { value: 5200, wireType: 9 } },
+        firmwareVersion: '4.5.1-stable',
+        firmwareFamily: 'ardupilot',
+      });
+      expect(repos.getParameterBackup('with-meta')).toMatchObject({
+        firmwareVersion: '4.5.1-stable',
+        firmwareFamily: 'ardupilot',
+      });
+      expect(repos.listParameterBackups('bench:1:1')[0]).toMatchObject({
+        backupId: 'with-meta',
+        firmwareVersion: '4.5.1-stable',
+        firmwareFamily: 'ardupilot',
+      });
+
+      // A row written before migration v2 (new columns NULL).
+      const db = storage.getConnection();
+      db.prepare(
+        'INSERT INTO parameter_backups (backup_id, vehicle_key, label, created_at_ms, param_count, payload_json) VALUES (?, ?, ?, ?, ?, ?)',
+      ).run('legacy', 'bench:1:1', 'old', 2, 0, '{}');
+      expect(repos.getParameterBackup('legacy')).toMatchObject({
+        firmwareVersion: null,
+        firmwareFamily: null,
+      });
+
+      const versions = (db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>)
+        .map((r) => r.version);
+      expect(versions).toEqual([1, 2]);
+    } finally {
+      storage.stop();
+    }
+  });
+});
+
+const auth = { actor: 'test', authorized: true };
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function runHarness(test: (h: {
+  gcs: ReturnType<typeof createGcsEngine>;
+  sim: ReturnType<typeof createArduPilotSimulator>;
+  key: string;
+}) => Promise<void>, syncFirst = true) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gcs-restore-'));
+  const sim = createArduPilotSimulator({
+    sysId: 1,
+    params: [
+      { name: 'SYSID_THISMAV', value: 1, type: 9 },
+      { name: 'BATT_CAPACITY', value: 5200, type: 9 },
+      { name: 'COMPASS_USE', value: 1, type: 9 },
+      { name: 'FS_THR_ENABLE', value: 1, type: 9 },
+      { name: 'ARMING_CHECK', value: 1, type: 9 },
+      { name: 'INS_ACC_ID', value: 1310988, type: 9, readOnly: true },
+    ],
+  });
+  const port = await sim.startTcpServer(0);
+  const gcs = createGcsEngine({
+    dbPath: path.join(tmpDir, 'gcs.sqlite'),
+    recordingsDir: path.join(tmpDir, 'rec'),
+    logLevel: 'silent',
+  });
+  try {
+    await gcs.engine.start();
+    await gcs.connections.addLink({ id: 'bench', mode: 'client', type: 'tcp', host: '127.0.0.1', port });
+    await gcs.connections.connect('bench');
+    sim.emitHeartbeat();
+    await pause(60);
+    const key = gcs.vehicles.listVehicles()[0]!.identity.vehicleKey;
+    if (syncFirst) {
+      expect((await gcs.parameters.syncParameters(key)).complete).toBe(true);
+    }
+    await test({ gcs, sim, key });
+  } finally {
+    await gcs.engine.stop();
+    await sim.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+function simSet(sim: ReturnType<typeof createArduPilotSimulator>, name: string, value: number) {
+  sim.params.find((p) => p.name === name)!.value = value;
+}
+function simGet(sim: ReturnType<typeof createArduPilotSimulator>, name: string): number {
+  return sim.params.find((p) => p.name === name)!.value;
+}
+
+describe('ParametersService guided restore (simulator harness)', () => {
+  it('previews, rejects stale revisions, and applies only selected restorable entries', async () => {
+    await runHarness(async ({ gcs, sim, key }) => {
+      const backup = gcs.parameters.createBackup(key, 'baseline');
+      expect(backup.firmwareFamily).toBe('ardupilot');
+
+      // Simulate a reflash/fresh setup changing values on the vehicle.
+      simSet(sim, 'BATT_CAPACITY', 6000);
+      simSet(sim, 'COMPASS_USE', 0);
+      simSet(sim, 'FS_THR_ENABLE', 0);
+      simSet(sim, 'SYSID_THISMAV', 7);
+      simSet(sim, 'ARMING_CHECK', 0);
+      expect((await gcs.parameters.syncParameters(key)).complete).toBe(true);
+
+      const preview = gcs.parameters.previewRestore(key, backup.backupId);
+      const byName = new Map(preview.entries.map((e) => [e.name, e]));
+      expect(byName.get('BATT_CAPACITY')).toMatchObject({ status: 'restorable', category: 'general' });
+      expect(byName.get('COMPASS_USE')?.status).toBe('restorable');
+      expect(byName.get('SYSID_THISMAV')).toMatchObject({ status: 'excluded', category: 'identity' });
+      expect(byName.get('FS_THR_ENABLE')).toMatchObject({ status: 'excluded', category: 'safety' });
+      expect(byName.get('ARMING_CHECK')).toMatchObject({ status: 'excluded', category: 'safety' });
+      expect(byName.get('INS_ACC_ID')?.status).toBe('excluded');
+      expect(preview.counts).toMatchObject({ restorable: 2, excluded: 4, total: 6 });
+      expect(preview.excluded.map((e) => e.name)).toContain('SYSID_THISMAV');
+      expect(preview.compatible).toBe(true);
+      expect(preview.backupFamily).toBe('ardupilot');
+      expect(preview.currentFamily).toBe('ardupilot');
+      // Revision is bound to the underlying plan, not the UI selection.
+      expect(gcs.parameters.previewRestore(key, backup.backupId, { selectedNames: ['BATT_CAPACITY'] }).revision)
+        .toBe(preview.revision);
+
+      // Bogus revision: rejected before any write and before a safety backup.
+      const backupsBefore = gcs.parameters.listBackups(key).length;
+      await expect(
+        gcs.parameters.applyRestore(key, backup.backupId, ['BATT_CAPACITY'], 'bogus-revision', auth),
+      ).rejects.toThrow(/Review the current parameter changes/);
+      expect(simGet(sim, 'BATT_CAPACITY')).toBe(6000);
+      expect(gcs.parameters.listBackups(key)).toHaveLength(backupsBefore);
+
+      // Stale revision after an external change: rejected, vehicle untouched.
+      simSet(sim, 'BATT_CAPACITY', 6100);
+      await gcs.parameters.refreshParameter(key, 'BATT_CAPACITY');
+      const freshPreview = gcs.parameters.previewRestore(key, backup.backupId);
+      expect(freshPreview.revision).not.toBe(preview.revision);
+      await expect(
+        gcs.parameters.applyRestore(key, backup.backupId, ['BATT_CAPACITY'], preview.revision, auth),
+      ).rejects.toThrow(/Review the current parameter changes/);
+      expect(simGet(sim, 'BATT_CAPACITY')).toBe(6100);
+
+      // Correct revision: excluded identity/safety are never written even when selected.
+      const report = await gcs.parameters.applyRestore(
+        key, backup.backupId,
+        ['BATT_CAPACITY', 'SYSID_THISMAV', 'FS_THR_ENABLE'],
+        freshPreview.revision, auth,
+      );
+      expect(report.complete).toBe(true);
+      expect(report.safetyBackupId).toBeTruthy();
+      expect(gcs.parameters.listBackups(key).some((b) => b.backupId === report.safetyBackupId)).toBe(true);
+      const reportByName = new Map(report.entries.map((e) => [e.name, e]));
+      expect(reportByName.get('BATT_CAPACITY')).toMatchObject({
+        status: 'restored', verified: true, verifiedValue: 5200, requestedValue: 5200, previousValue: 6100,
+      });
+      expect(reportByName.get('SYSID_THISMAV')?.status).toBe('skipped-excluded');
+      expect(reportByName.get('FS_THR_ENABLE')?.status).toBe('skipped-excluded');
+      expect(reportByName.get('COMPASS_USE')?.status).toBe('skipped-not-selected');
+      expect(report.counts).toMatchObject({ restored: 1, failed: 0, skippedExcluded: 4, skippedNotSelected: 1 });
+      expect(simGet(sim, 'BATT_CAPACITY')).toBe(5200);
+      expect(simGet(sim, 'SYSID_THISMAV')).toBe(7);
+      expect(simGet(sim, 'FS_THR_ENABLE')).toBe(0);
+      expect(simGet(sim, 'COMPASS_USE')).toBe(0);
+    });
+  }, 20000);
+
+  it('refuses backups of a different vehicle and requires a complete sync', async () => {
+    await runHarness(async ({ gcs, key }) => {
+      const backup = gcs.parameters.createBackup(key, 'baseline');
+      expect(() => gcs.parameters.previewRestore('bench:99:1', backup.backupId))
+        .toThrow(/Backup belongs to another vehicle/);
+      expect(() => gcs.parameters.previewRestore(key, 'no-such-backup'))
+        .toThrow(/not found/);
+    });
+    await runHarness(async ({ gcs, key }) => {
+      const backup = gcs.parameters.createBackup(key, 'unsynced');
+      expect(() => gcs.parameters.previewRestore(key, backup.backupId))
+        .toThrow(/Complete a parameter sync/);
+    }, false);
+  }, 20000);
+});

@@ -1,5 +1,5 @@
 import { readFile, readdir, realpath } from 'node:fs/promises';
-import { join, dirname } from 'node:path';
+import { join, dirname, basename } from 'node:path';
 import type { SerialDeviceInfo } from '../interfaces/index.js';
 
 // Linux containers and minimal distributions may lack udevadm. Use only
@@ -29,6 +29,9 @@ export async function linuxUsbPorts(dev = '/dev', sys = '/sys/class/tty'): Promi
           friendlyName: product,
           serialNumber,
           pnpId: [product, iface && 'if' + iface].filter(Boolean).join('-'),
+          // USB device dir basename is the hub/port topology (e.g. '1-1.2'), stable
+          // for the same physical port across firmware/bootloader mode changes.
+          locationId: basename(dir),
         });
         break;
       }

@@ -40,7 +40,9 @@ export function ControllerBackup({ controller, identity, backups, locked, discov
               const exported = await vehicle(id, 'parameters/export');
               if (!exported.text?.trim()) throw Error('No parameters available');
               download(id.replaceAll(':', '-') + '-before-update.param', exported.text);
-              return 'Parameter export requested. Check the saved file before disconnecting.';
+              // Also store a firmware-version-stamped engine backup for guided restoration.
+              await vehicle(id, 'parameters/backup', { label: 'before-update' });
+              return 'Parameter backup saved (file download + engine backup for guided restore). Check the saved file before disconnecting.';
             })
           }
         >

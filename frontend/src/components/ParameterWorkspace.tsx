@@ -92,6 +92,10 @@ function Workspace({ openParameters, category, id, trusted, disarmed, onRefresh 
   const [history, setHistory] = useState<Fields[]>([]);
   const [backups, setBackups] = useState<Fields[]>([]);
   const [comparison, setComparison] = useState<Fields | null>(null);
+  const [restorePlan, setRestorePlan] = useState<Fields | null>(null);
+  const [restoreSelected, setRestoreSelected] = useState<string[]>([]);
+  const [restoreConfirmed, setRestoreConfirmed] = useState(false);
+  const [restoreReport, setRestoreReport] = useState<Fields | null>(null);
   const [pending, stage] = useState<Fields>({});
   const [different, setDifferent] = useState(false);
   const [reboot, setReboot] = useState(false);
@@ -239,6 +243,8 @@ function Workspace({ openParameters, category, id, trusted, disarmed, onRefresh 
   const open = (i: number) =>
     run('Loading…', async () => {
       setComparison(null);
+      setRestorePlan(null);
+      setRestoreReport(null);
       setView(i);
       if (i === 1) setHistory((await request('parameters/history')).history);
       if (i === 2) setBackups((await request('parameters/backups')).backups);
@@ -1000,9 +1006,136 @@ function Workspace({ openParameters, category, id, trusted, disarmed, onRefresh 
               >
                 Compare
               </button>
+              <button
+                className="btn-primary"
+                disabled={!!busy || !data?.indexed}
+                onClick={() =>
+                  run('Previewing guided restore…', async () => {
+                    const plan = await request('parameters/restore-preview', { backupId: b.backupId });
+                    setRestorePlan(plan);
+                    setRestoreReport(null);
+                    setRestoreConfirmed(false);
+                    setRestoreSelected(
+                      (plan.entries as Fields[]).filter((e) => e.status === 'restorable').map((e) => String(e.name)),
+                    );
+                  })
+                }
+              >
+                Guided restore
+              </button>
             </footer>
           ))}
           {!backups.length && !busy && <p>No backups yet.</p>}
+          {restorePlan && (
+            <>
+              <p>
+                Guided restore preview · Backup firmware: {exact(restorePlan.backupFirmwareVersion)} (
+                {exact(restorePlan.backupFamily)}) · Current firmware: {exact(restorePlan.currentFirmwareVersion)} (
+                {exact(restorePlan.currentFamily)})
+              </p>
+              <p role={restorePlan.compatible ? 'status' : 'alert'}>
+                {restorePlan.compatible ? 'Backup is compatible with current firmware.' : 'Backup is not fully compatible.'}{' '}
+                {exact(restorePlan.note)}
+              </p>
+              <p>
+                Restorable: {exact((restorePlan.counts as Fields)?.restorable)} · Unchanged:{' '}
+                {exact((restorePlan.counts as Fields)?.unchanged)} · Excluded:{' '}
+                {exact((restorePlan.counts as Fields)?.excluded)} · Missing in current firmware:{' '}
+                {exact((restorePlan.counts as Fields)?.['missing-in-current'])}
+              </p>
+              {((restorePlan.excluded as Fields[]) ?? []).length > 0 && (
+                <p>
+                  Excluded (never written):{' '}
+                  {((restorePlan.excluded as Fields[]) ?? [])
+                    .map((e) => `${e.name} (${e.category}${e.reason ? ': ' + e.reason : ''})`)
+                    .join('; ')}
+                </p>
+              )}
+              <table>
+                <thead>
+                  <tr>
+                    <th>Restore</th>
+                    <th>Parameter</th>
+                    <th>Category</th>
+                    <th>Backup value</th>
+                    <th>Current value</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {((restorePlan.entries as Fields[]) ?? [])
+                    .filter((e) => e.status === 'restorable')
+                    .map((e) => (
+                      <tr key={String(e.name)}>
+                        <td>
+                          <input
+                            type="checkbox"
+                            checked={restoreSelected.includes(String(e.name))}
+                            onChange={(ev) =>
+                              setRestoreSelected((sel) =>
+                                ev.target.checked
+                                  ? [...sel, String(e.name)]
+                                  : sel.filter((n) => n !== String(e.name)),
+                              )
+                            }
+                          />
+                        </td>
+                        <td>{exact(e.name)}</td>
+                        <td>{exact(e.category)}</td>
+                        <td>{exact(e.backupValue)}</td>
+                        <td>{exact(e.currentValue)}</td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+              <label className="fw-check">
+                <input
+                  type="checkbox"
+                  checked={restoreConfirmed}
+                  onChange={(ev) => setRestoreConfirmed(ev.target.checked)}
+                />
+                I reviewed the selected parameters. A safety backup is created first and every written value is
+                read-back verified. Calibration, actuator, safety, identity and incompatible parameters are excluded.
+              </label>
+              <button
+                className="btn-primary"
+                disabled={!canApply || !!busy || !restoreConfirmed || !restoreSelected.length}
+                onClick={() =>
+                  run('Restoring parameters…', async () => {
+                    const report = await request('parameters/restore-apply', {
+                      backupId: restorePlan.backupId,
+                      selectedNames: restoreSelected,
+                      revision: restorePlan.revision,
+                      auth,
+                    });
+                    setRestoreReport(report);
+                    setData(await request('setup'));
+                    setNotice(
+                      report.complete
+                        ? `Restored ${report.counts.restored} parameters, each read-back verified.`
+                        : `Restore finished with ${report.counts.failed} failure(s). See the report below.`,
+                    );
+                  })
+                }
+              >
+                Apply guided restore ({restoreSelected.length} selected)
+              </button>
+            </>
+          )}
+          {restoreReport && (
+            <>
+              <p role={restoreReport.complete ? 'status' : 'alert'}>
+                Restoration report: {restoreReport.complete ? 'complete' : 'incomplete'} · Restored{' '}
+                {exact((restoreReport.counts as Fields)?.restored)} · Failed {exact((restoreReport.counts as Fields)?.failed)}{' '}
+                · Excluded {exact((restoreReport.counts as Fields)?.skippedExcluded)} · Missing{' '}
+                {exact((restoreReport.counts as Fields)?.skippedMissing)} · Safety backup {exact(restoreReport.safetyBackupId)}
+              </p>
+              {(((restoreReport.entries as Fields[]) ?? []).filter((e) => e.status === 'failed')).map((e) => (
+                <p key={String(e.name)} role="alert">
+                  Failed: {exact(e.name)} — {exact(e.error)}
+                </p>
+              ))}
+            </>
+          )}
           {comparison && (
             <>
               <p>

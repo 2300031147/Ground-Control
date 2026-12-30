@@ -10,6 +10,18 @@ import {
   downloadBetaflightBuildHex,
 } from './betaflightCloud.js';
 import { probeMspStartup } from '../services/firmware-flash/msp-probe.js';
+import { probeInavStartup } from '../services/firmware-flash/inav-probe.js';
+import {
+  beginFirmwareInstallSessionSchema,
+  completeFirmwareInstallSessionSchema,
+  updateFirmwareInstallSessionSchema,
+} from '../services/firmware-flash/install-sessions.js';
+import {
+  firmwareStackSchema,
+  libraryFindCompatibleSchema,
+  libraryImportSchema,
+  libraryPackageIdSchema,
+} from '../services/firmware-library.js';
 import { buildParameterMigrationReport } from '../services/parameters/migration.js';
 import { dispatchVehicleAction } from './vehicle-actions.js';
 import { encodeWsTextFrame } from './websocket-frame.js';
@@ -291,6 +303,158 @@ export class LocalApiServer {
           throw new GcsError('CONFLICT', 'Finish active firmware operation before probing MSP.');
         this.sendJson(res, 200, await probeMspStartup(await this.readJsonBody(req)));
         return;
+      }
+      if (method === 'POST' && p === '/api/firmware/fpv/inav-probe') {
+        if (this.recovery.exclusive || this.peripherals.busy)
+          throw new GcsError('CONFLICT', 'Finish active firmware operation before probing MSP.');
+        this.sendJson(res, 200, await probeInavStartup(await this.readJsonBody(req)));
+        return;
+      }
+      // Persistent firmware-install recovery sessions (Prompt 12). Beginning a session
+      // is required before erase so an interrupted install survives an app restart;
+      // nothing here ever resumes or replays a flash automatically.
+      if (method === 'POST' && p === '/api/firmware/install-sessions') {
+        const input = beginFirmwareInstallSessionSchema.parse(await this.readJsonBody(req));
+        this.sendJson(res, 201, this.gcs.installSessions.begin(input));
+        return;
+      }
+      if (method === 'GET' && p === '/api/firmware/install-sessions') {
+        this.gcs.installSessions.detectInterrupted();
+        this.sendJson(res, 200, { sessions: this.gcs.installSessions.listIncomplete() });
+        return;
+      }
+      if (method === 'POST' && p === '/api/firmware/install-sessions/phase') {
+        const body = z.strictObject({
+          sessionId: z.uuid(),
+          phase: updateFirmwareInstallSessionSchema.shape.phase,
+          verificationStatus: updateFirmwareInstallSessionSchema.shape.verificationStatus,
+          lastError: updateFirmwareInstallSessionSchema.shape.lastError,
+        }).parse(await this.readJsonBody(req));
+        this.sendJson(res, 200, this.gcs.installSessions.setPhase(body.sessionId, body.phase ?? 'prepared', {
+          ...(body.verificationStatus ? { verificationStatus: body.verificationStatus } : {}),
+          ...(body.lastError ? { lastError: body.lastError } : {}),
+        }));
+        return;
+      }
+      if (method === 'POST' && p === '/api/firmware/install-sessions/complete') {
+        const body = z.strictObject({
+          sessionId: z.uuid(),
+          verificationStatus: completeFirmwareInstallSessionSchema.shape.verificationStatus,
+        }).parse(await this.readJsonBody(req));
+        this.sendJson(res, 200, this.gcs.installSessions.complete(body.sessionId, body.verificationStatus));
+        return;
+      }
+      if (method === 'POST' && p === '/api/firmware/install-sessions/fail') {
+        const body = z.strictObject({
+          sessionId: z.uuid(), error: z.string().max(2048), beforeErase: z.boolean(),
+        }).parse(await this.readJsonBody(req));
+        this.sendJson(res, 200, this.gcs.installSessions.fail(body.sessionId, body.error, body.beforeErase));
+        return;
+      }
+      if (method === 'POST' && p === '/api/firmware/install-sessions/resume-guidance') {
+        const body = z.strictObject({
+          sessionId: z.uuid(),
+          controllerSerial: z.string().max(128).optional(),
+          boardId: z.union([z.string().max(64), z.number().int().positive()]).optional(),
+        }).parse(await this.readJsonBody(req));
+        this.sendJson(res, 200, this.gcs.installSessions.resumeGuidance(body.sessionId, {
+          ...(body.controllerSerial ? { controllerSerial: body.controllerSerial } : {}),
+          ...(body.boardId !== undefined ? { boardId: body.boardId } : {}),
+        }));
+        return;
+      }
+      // Offline firmware library (Prompt 14): import/list/verify/remove plus
+      // download-to-library reusing the existing verified fetchers, and a
+      // verify-before-use package endpoint for installs.
+      if (p === '/api/firmware/library' || p.startsWith('/api/firmware/library/')) {
+        const library = this.gcs.firmwareLibrary;
+        const sub = p.slice('/api/firmware/library'.length);
+        if (method === 'GET' && sub === '') {
+          const filter = {
+            ...(url.searchParams.get('stack') ? { stack: firmwareStackSchema.parse(url.searchParams.get('stack')) } : {}),
+            ...(url.searchParams.get('target') ? { target: url.searchParams.get('target')! } : {}),
+          };
+          this.sendJson(res, 200, await library.list(filter));
+          return;
+        }
+        if (method === 'GET' && sub === '/grouped') {
+          this.sendJson(res, 200, { groups: await library.groupedByTarget() });
+          return;
+        }
+        if (method === 'GET' && sub === '/usage') {
+          this.sendJson(res, 200, await library.usage());
+          return;
+        }
+        if (method === 'GET' && sub === '/compatible') {
+          const input = libraryFindCompatibleSchema.parse(Object.fromEntries(
+            ['stack', 'target', 'manufacturer'].map((k) => [k, url.searchParams.get(k) ?? undefined]),
+          ));
+          this.sendJson(res, 200, { packages: await library.findCompatible(input) });
+          return;
+        }
+        if (method === 'POST' && sub === '/import') {
+          const input = libraryImportSchema.parse(await this.readJsonBody(req, 48 * 1024 * 1024));
+          this.sendJson(res, 201, await library.importBase64(input));
+          return;
+        }
+        if (method === 'POST' && sub === '/download') {
+          const body = await this.readJsonBody(req);
+          const stack = (body as { stack?: unknown }).stack;
+          if (stack === 'betaflight' || stack === 'inav') {
+            const pkg = await fpvFirmware(body, true) as { version: string; target: string; file: string; sha256: string; base64: string };
+            const repo = stack === 'betaflight' ? 'betaflight/betaflight' : 'iNavFlight/inav';
+            this.sendJson(res, 201, await library.importBase64({
+              stack, target: pkg.target, version: pkg.version, fileName: pkg.file,
+              base64: pkg.base64, sha256: pkg.sha256,
+              sourceUrl: `https://github.com/${repo}/releases/download/${pkg.version}/${pkg.file}`,
+            }));
+            return;
+          }
+          if (stack === 'ardupilot') {
+            const { board, version } = body as { board: string; version?: string };
+            if (!version) throw new GcsError('VALIDATION_ERROR', 'ArduPilot library download requires an explicit version');
+            const img = await stableImage(body) as { url: string; sha256: string; base64: string };
+            this.sendJson(res, 201, await library.importBase64({
+              stack: 'ardupilot', target: board, version,
+              fileName: `${board}.apj`, base64: img.base64, sha256: img.sha256, sourceUrl: img.url,
+            }));
+            return;
+          }
+          if (stack === 'px4') {
+            const img = await px4Stable(body) as { url: string; sha256: string; base64: string };
+            const { file, release } = body as { file?: string; release?: string };
+            if (!file || !release) throw new GcsError('VALIDATION_ERROR', 'PX4 library download requires file and release');
+            this.sendJson(res, 201, await library.importBase64({
+              stack: 'px4', target: file.replace(/_default\.px4$/i, '').replace(/\.px4$/i, ''),
+              version: release.replace(/^v/, ''), fileName: file,
+              base64: img.base64, sha256: img.sha256, sourceUrl: img.url,
+            }));
+            return;
+          }
+          throw new GcsError('UNSUPPORTED', 'Download-to-library is available for betaflight, inav, ardupilot and px4 packages; use the import endpoint for radiolink or local files.');
+        }
+        if (method === 'POST' && sub === '/verify') {
+          const { packageId } = libraryPackageIdSchema.parse(await this.readJsonBody(req));
+          this.sendJson(res, 200, await library.verify(packageId));
+          return;
+        }
+        if (method === 'POST' && sub === '/remove') {
+          const { packageId } = libraryPackageIdSchema.parse(await this.readJsonBody(req));
+          this.sendJson(res, 200, await library.remove(packageId));
+          return;
+        }
+        if (method === 'POST' && sub === '/package') {
+          const { packageId } = libraryPackageIdSchema.parse(await this.readJsonBody(req));
+          const bytes = await library.getVerifiedBytes(packageId);
+          const record = await library.list().then((l) => l.packages.find((pk) => pk.packageId === packageId) ?? null);
+          this.sendJson(res, 200, { package: record, base64: bytes.toString('base64') });
+          return;
+        }
+        if (method === 'POST' && sub === '/scan') {
+          this.sendJson(res, 200, await library.scan());
+          return;
+        }
+        throw new GcsError('VALIDATION_ERROR', 'Unknown firmware library route');
       }
       if (method === 'POST' && p.startsWith('/api/firmware/betaflight-cloud/')) {
         const body = await this.readJsonBody(req);
@@ -584,6 +748,30 @@ export class LocalApiServer {
         if (method === 'POST' && subPath === 'parameters/restore') {
           const body = z.object({ backupId: z.string().min(1), auth: AuthSchema }).parse(await this.readJsonBody(req));
           this.sendJson(res, 200, await this.gcs.parameters.restoreBackup(vKey, body.backupId, body.auth));
+          return;
+        }
+        if (method === 'POST' && subPath === 'parameters/restore-preview') {
+          const body = z.strictObject({
+            backupId: z.string().min(1),
+            includeCategories: z.array(z.enum(['identity', 'calibration', 'actuator', 'safety', 'general'])).optional(),
+          }).parse(await this.readJsonBody(req));
+          this.sendJson(res, 200, this.gcs.parameters.previewRestore(vKey, body.backupId, {
+            ...(body.includeCategories ? { includeCategories: body.includeCategories } : {}),
+          }));
+          return;
+        }
+        if (method === 'POST' && subPath === 'parameters/restore-apply') {
+          const body = z.strictObject({
+            backupId: z.string().min(1),
+            selectedNames: z.array(z.string().regex(/^[A-Za-z0-9_]{1,64}$/)).max(5000).optional(),
+            revision: z.string().regex(/^[a-f0-9]{64}$/i),
+            includeCategories: z.array(z.enum(['identity', 'calibration', 'actuator', 'safety', 'general'])).optional(),
+            auth: AuthSchema,
+          }).parse(await this.readJsonBody(req));
+          this.sendJson(res, 200, await this.gcs.parameters.applyRestore(
+            vKey, body.backupId, body.selectedNames, body.revision, body.auth,
+            body.includeCategories ? { includeCategories: body.includeCategories } : undefined,
+          ));
           return;
         }
         if (method === 'GET' && subPath === 'parameters/history') {

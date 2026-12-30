@@ -1,4 +1,5 @@
 import type { StorageDatabase } from '../database/index.js';
+import type { FirmwareLibraryPackageRecord, FirmwareLibraryRepository } from '../../services/firmware-library.js';
 
 export interface ParameterBackupRecord {
   backupId: string;
@@ -7,6 +8,10 @@ export interface ParameterBackupRecord {
   createdAtMs: number;
   paramCount: number;
   params: Record<string, { value: number; wireType: number }>;
+  /** Formatted firmware version captured at backup time; null for pre-v2 backups. */
+  firmwareVersion?: string | null;
+  /** Firmware family (e.g. 'ardupilot' | 'px4') captured at backup time; null for pre-v2 backups. */
+  firmwareFamily?: string | null;
 }
 
 export interface ParameterHistoryRecord {
@@ -31,6 +36,22 @@ export interface AuditLogRecord {
   createdAtMs: number;
 }
 
+export interface FirmwareInstallSessionRecord {
+  sessionId: string;
+  kind: string;
+  stack: string;
+  target: string | null;
+  boardId: string | null;
+  controllerSerial: string | null;
+  firmwareSha256: string;
+  firmwareVersion: string | null;
+  phase: string;
+  verificationStatus: string | null;
+  lastError: string | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
 export interface RecordingRecord {
   recordingId: string;
   vehicleKey: string | null;
@@ -43,7 +64,7 @@ export interface RecordingRecord {
   metadata: Record<string, unknown>;
 }
 
-export class StorageRepositories {
+export class StorageRepositories implements FirmwareLibraryRepository {
   constructor(private readonly storage: StorageDatabase) {}
 
   upsertVehicle(v: {
@@ -85,8 +106,8 @@ export class StorageRepositories {
   saveParameterBackup(rec: ParameterBackupRecord): void {
     const db = this.storage.getConnection();
     db.prepare(`
-      INSERT INTO parameter_backups (backup_id, vehicle_key, label, created_at_ms, param_count, payload_json)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO parameter_backups (backup_id, vehicle_key, label, created_at_ms, param_count, payload_json, firmware_version, firmware_family)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       rec.backupId,
       rec.vehicleKey,
@@ -94,13 +115,15 @@ export class StorageRepositories {
       rec.createdAtMs,
       rec.paramCount,
       JSON.stringify(rec.params),
+      rec.firmwareVersion ?? null,
+      rec.firmwareFamily ?? null,
     );
   }
 
   getParameterBackup(backupId: string): ParameterBackupRecord | null {
     const db = this.storage.getConnection();
     const row = db
-      .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, payload_json FROM parameter_backups WHERE backup_id = ?')
+      .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, payload_json, firmware_version, firmware_family FROM parameter_backups WHERE backup_id = ?')
       .get(backupId) as
       | {
           backup_id: string;
@@ -109,6 +132,8 @@ export class StorageRepositories {
           created_at_ms: number;
           param_count: number;
           payload_json: string;
+          firmware_version?: string | null;
+          firmware_family?: string | null;
         }
       | undefined;
     if (!row) return null;
@@ -119,6 +144,8 @@ export class StorageRepositories {
       createdAtMs: row.created_at_ms,
       paramCount: row.param_count,
       params: JSON.parse(row.payload_json) as Record<string, { value: number; wireType: number }>,
+      firmwareVersion: row.firmware_version ?? null,
+      firmwareFamily: row.firmware_family ?? null,
     };
   }
 
@@ -127,10 +154,10 @@ export class StorageRepositories {
     const rows = (
       vehicleKey
         ? db
-            .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count FROM parameter_backups WHERE vehicle_key = ? ORDER BY created_at_ms DESC')
+            .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, firmware_version, firmware_family FROM parameter_backups WHERE vehicle_key = ? ORDER BY created_at_ms DESC')
             .all(vehicleKey)
         : db
-            .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count FROM parameter_backups ORDER BY created_at_ms DESC')
+            .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, firmware_version, firmware_family FROM parameter_backups ORDER BY created_at_ms DESC')
             .all()
     ) as Array<{
       backup_id: string;
@@ -138,6 +165,8 @@ export class StorageRepositories {
       label: string;
       created_at_ms: number;
       param_count: number;
+      firmware_version?: string | null;
+      firmware_family?: string | null;
     }>;
     return rows.map((r) => ({
       backupId: r.backup_id,
@@ -145,6 +174,8 @@ export class StorageRepositories {
       label: r.label,
       createdAtMs: r.created_at_ms,
       paramCount: r.param_count,
+      firmwareVersion: r.firmware_version ?? null,
+      firmwareFamily: r.firmware_family ?? null,
     }));
   }
 
@@ -370,4 +401,253 @@ export class StorageRepositories {
       metadata: JSON.parse(r.metadata_json) as Record<string, unknown>,
     }));
   }
+
+  saveFirmwareInstallSession(rec: FirmwareInstallSessionRecord): void {
+    const db = this.storage.getConnection();
+    db.prepare(`
+      INSERT INTO firmware_install_sessions (
+        session_id, kind, stack, target, board_id, controller_serial,
+        firmware_sha256, firmware_version, phase, verification_status,
+        last_error, created_at_ms, updated_at_ms
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(session_id) DO UPDATE SET
+        kind=excluded.kind,
+        stack=excluded.stack,
+        target=excluded.target,
+        board_id=excluded.board_id,
+        controller_serial=excluded.controller_serial,
+        firmware_sha256=excluded.firmware_sha256,
+        firmware_version=excluded.firmware_version,
+        phase=excluded.phase,
+        verification_status=excluded.verification_status,
+        last_error=excluded.last_error,
+        updated_at_ms=excluded.updated_at_ms
+    `).run(
+      rec.sessionId,
+      rec.kind,
+      rec.stack,
+      rec.target,
+      rec.boardId,
+      rec.controllerSerial,
+      rec.firmwareSha256,
+      rec.firmwareVersion,
+      rec.phase,
+      rec.verificationStatus,
+      rec.lastError,
+      rec.createdAtMs,
+      rec.updatedAtMs,
+    );
+  }
+
+  updateFirmwareInstallSession(
+    sessionId: string,
+    patch: {
+      phase?: string;
+      verificationStatus?: string | null;
+      lastError?: string | null;
+      updatedAtMs?: number;
+    },
+  ): void {
+    const sets: string[] = [];
+    const values: Array<string | number | null> = [];
+    if (patch.phase !== undefined) {
+      sets.push('phase = ?');
+      values.push(patch.phase);
+    }
+    if (patch.verificationStatus !== undefined) {
+      sets.push('verification_status = ?');
+      values.push(patch.verificationStatus);
+    }
+    if (patch.lastError !== undefined) {
+      sets.push('last_error = ?');
+      values.push(patch.lastError);
+    }
+    sets.push('updated_at_ms = ?');
+    values.push(patch.updatedAtMs ?? Date.now());
+    values.push(sessionId);
+    const db = this.storage.getConnection();
+    db.prepare(`UPDATE firmware_install_sessions SET ${sets.join(', ')} WHERE session_id = ?`).run(...values);
+  }
+
+  getFirmwareInstallSession(sessionId: string): FirmwareInstallSessionRecord | null {
+    const db = this.storage.getConnection();
+    const row = db
+      .prepare(`
+        SELECT session_id, kind, stack, target, board_id, controller_serial,
+          firmware_sha256, firmware_version, phase, verification_status,
+          last_error, created_at_ms, updated_at_ms
+        FROM firmware_install_sessions WHERE session_id = ?
+      `)
+      .get(sessionId) as
+      | {
+          session_id: string;
+          kind: string;
+          stack: string;
+          target: string | null;
+          board_id: string | null;
+          controller_serial: string | null;
+          firmware_sha256: string;
+          firmware_version: string | null;
+          phase: string;
+          verification_status: string | null;
+          last_error: string | null;
+          created_at_ms: number;
+          updated_at_ms: number;
+        }
+      | undefined;
+    if (!row) return null;
+    return firmwareInstallSessionFromRow(row);
+  }
+
+  listFirmwareInstallSessions(opts?: { incompleteOnly?: boolean }): FirmwareInstallSessionRecord[] {
+    const db = this.storage.getConnection();
+    const rows = (
+      opts?.incompleteOnly
+        ? db
+            .prepare(`
+              SELECT session_id, kind, stack, target, board_id, controller_serial,
+                firmware_sha256, firmware_version, phase, verification_status,
+                last_error, created_at_ms, updated_at_ms
+              FROM firmware_install_sessions
+              WHERE phase NOT IN ('completed-verified', 'failed-before-erase', 'cleared')
+              ORDER BY created_at_ms DESC
+            `)
+            .all()
+        : db
+            .prepare(`
+              SELECT session_id, kind, stack, target, board_id, controller_serial,
+                firmware_sha256, firmware_version, phase, verification_status,
+                last_error, created_at_ms, updated_at_ms
+              FROM firmware_install_sessions
+              ORDER BY created_at_ms DESC
+            `)
+            .all()
+    ) as Array<{
+      session_id: string;
+      kind: string;
+      stack: string;
+      target: string | null;
+      board_id: string | null;
+      controller_serial: string | null;
+      firmware_sha256: string;
+      firmware_version: string | null;
+      phase: string;
+      verification_status: string | null;
+      last_error: string | null;
+      created_at_ms: number;
+      updated_at_ms: number;
+    }>;
+    return rows.map(firmwareInstallSessionFromRow);
+  }
+
+  deleteFirmwareInstallSession(sessionId: string): void {
+    const db = this.storage.getConnection();
+    db.prepare('DELETE FROM firmware_install_sessions WHERE session_id = ?').run(sessionId);
+  }
+
+  // Offline firmware library (Prompt 14): synchronous SQLite wrapped in the async
+  // FirmwareLibraryRepository port consumed by FirmwareLibraryService.
+  async savePackage(rec: FirmwareLibraryPackageRecord): Promise<void> {
+    const db = this.storage.getConnection();
+    db.prepare(`
+      INSERT INTO firmware_library_packages
+        (package_id, stack, manufacturer, target, version, file_name, sha256, byte_count, source_url, stored_path, added_at_ms, last_used_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(package_id) DO UPDATE SET
+        stack = excluded.stack,
+        manufacturer = excluded.manufacturer,
+        target = excluded.target,
+        version = excluded.version,
+        file_name = excluded.file_name,
+        sha256 = excluded.sha256,
+        byte_count = excluded.byte_count,
+        source_url = excluded.source_url,
+        stored_path = excluded.stored_path,
+        added_at_ms = excluded.added_at_ms,
+        last_used_at_ms = excluded.last_used_at_ms
+    `).run(
+      rec.packageId, rec.stack, rec.manufacturer ?? null, rec.target, rec.version,
+      rec.fileName, rec.sha256, rec.byteCount, rec.sourceUrl ?? null, rec.storedPath,
+      rec.addedAtMs, rec.lastUsedAtMs,
+    );
+  }
+
+  async getPackage(packageId: string): Promise<FirmwareLibraryPackageRecord | null> {
+    const db = this.storage.getConnection();
+    const row = db
+      .prepare('SELECT * FROM firmware_library_packages WHERE package_id = ?')
+      .get(packageId) as Record<string, unknown> | undefined;
+    return row ? firmwareLibraryPackageFromRow(row) : null;
+  }
+
+  async listPackages(filter?: { stack?: string; target?: string }): Promise<FirmwareLibraryPackageRecord[]> {
+    const db = this.storage.getConnection();
+    const where: string[] = [];
+    const args: string[] = [];
+    if (filter?.stack) { where.push('stack = ?'); args.push(filter.stack); }
+    if (filter?.target) { where.push('target = ?'); args.push(filter.target); }
+    const sql = `SELECT * FROM firmware_library_packages${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY added_at_ms DESC`;
+    const rows = db.prepare(sql).all(...args) as Array<Record<string, unknown>>;
+    return rows.map(firmwareLibraryPackageFromRow);
+  }
+
+  async deletePackage(packageId: string): Promise<boolean> {
+    const db = this.storage.getConnection();
+    const result = db.prepare('DELETE FROM firmware_library_packages WHERE package_id = ?').run(packageId);
+    return Number(result.changes) > 0;
+  }
+
+  async touchPackage(packageId: string, atMs: number): Promise<void> {
+    const db = this.storage.getConnection();
+    db.prepare('UPDATE firmware_library_packages SET last_used_at_ms = ? WHERE package_id = ?').run(atMs, packageId);
+  }
+}
+
+function firmwareLibraryPackageFromRow(row: Record<string, unknown>): FirmwareLibraryPackageRecord {
+  return {
+    packageId: String(row.package_id),
+    stack: String(row.stack) as FirmwareLibraryPackageRecord['stack'],
+    ...(typeof row.manufacturer === 'string' ? { manufacturer: row.manufacturer } : {}),
+    target: String(row.target),
+    version: String(row.version),
+    fileName: String(row.file_name),
+    sha256: String(row.sha256),
+    byteCount: Number(row.byte_count),
+    ...(typeof row.source_url === 'string' ? { sourceUrl: row.source_url } : {}),
+    storedPath: String(row.stored_path),
+    addedAtMs: Number(row.added_at_ms),
+    lastUsedAtMs: Number(row.last_used_at_ms),
+  };
+}
+
+function firmwareInstallSessionFromRow(row: {
+  session_id: string;
+  kind: string;
+  stack: string;
+  target: string | null;
+  board_id: string | null;
+  controller_serial: string | null;
+  firmware_sha256: string;
+  firmware_version: string | null;
+  phase: string;
+  verification_status: string | null;
+  last_error: string | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+}): FirmwareInstallSessionRecord {
+  return {
+    sessionId: row.session_id,
+    kind: row.kind,
+    stack: row.stack,
+    target: row.target,
+    boardId: row.board_id,
+    controllerSerial: row.controller_serial,
+    firmwareSha256: row.firmware_sha256,
+    firmwareVersion: row.firmware_version,
+    phase: row.phase,
+    verificationStatus: row.verification_status,
+    lastError: row.last_error,
+    createdAtMs: row.created_at_ms,
+    updatedAtMs: row.updated_at_ms,
+  };
 }

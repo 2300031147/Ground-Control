@@ -8,6 +8,8 @@ export interface SerialDeviceInfo {
   vendorId?: string;
   productId?: string;
   pnpId?: string;
+  /** USB topology location (Linux sysfs hub/port path, e.g. '1-1.2'); stable across mode changes on the same physical port. */
+  locationId?: string;
 }
 
 export interface TransportCallbacks {

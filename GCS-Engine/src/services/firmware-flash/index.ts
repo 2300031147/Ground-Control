@@ -9,6 +9,7 @@ import {
   assertRadioLinkBoard, assertRadioLinkSelection, checkRadioLinkBytes, checkRadioLinkImage,
   radioLinkProbe, type RadioLinkModel, type RadioLinkSelection, type RadioLinkProbe,
 } from './radiolink.js';
+import type { FirmwareInstallSessionService } from './install-sessions.js';
 import type { SerialDeviceInfo } from '../../transport/index.js';
 import zlib from 'node:zlib';
 import type { ManagedService } from '../../core/index.js';
@@ -142,6 +143,9 @@ type FlashOptions = {
   eraseTimeoutMs?: number;
   onProgress?: (p: FlashProgress) => void;
   signal?: AbortSignal;
+  /** Persistent install session (begun before erase via FirmwareInstallSessionService.begin). */
+  installSessionId?: string;
+  installSessions?: FirmwareInstallSessionService;
 };
 
 export class FirmwareFlashService implements ManagedService {
@@ -199,6 +203,21 @@ export class FirmwareFlashService implements ManagedService {
       path: opts.portPath,
       baudRate: opts.baudRate ?? 115200,
     });
+
+    // Best-effort persistent install-session tracking: absent opts mean no
+    // session work, and a session-service failure must never fail the flash.
+    let eraseHappened = false;
+    const markSession = (
+      phase: Parameters<FirmwareInstallSessionService['setPhase']>[1],
+      details?: Parameters<FirmwareInstallSessionService['setPhase']>[2],
+    ) => {
+      if (!opts.installSessions || !opts.installSessionId) return;
+      try {
+        opts.installSessions.setPhase(opts.installSessionId, phase, details);
+      } catch {
+        /* persistence is best-effort; the flash itself is authoritative */
+      }
+    };
 
     let disconnected: Error | undefined;
     port.on('error', (cause: Error) => {
@@ -408,9 +427,12 @@ export class FirmwareFlashService implements ManagedService {
         throw new GcsError('PRECONDITION_FAILED','Inspect both flash banks before erasing');
       opts.onProgress?.({ phase: 'erase', progressPct: 20, message: `Erasing flash (blRev=${blRev})` });
       if (opts.signal?.aborted) throw new GcsError('CANCELLED', 'Cancelled before erase');
+      markSession('erasing');
       await writeBytes(new Uint8Array([BL_CHIP_ERASE, BL_EOC]));
       await getSync(opts.eraseTimeoutMs ?? (vendor ? 30000 : 15000));
       setRegion('internal@flash', 'erased');
+      eraseHappened = true;
+      markSession('programming');
 
       if (ext) {
         opts.onProgress?.({ phase: 'program', progressPct: 20, message: 'Programming and verifying external flash' });
@@ -453,6 +475,7 @@ export class FirmwareFlashService implements ManagedService {
       }
 
       // Verify ALL programmed regions (internal AND external) before requesting restart!
+      markSession('verifying');
       const { deviceCrc, expectedCrc } = await compareFlash();
       if (deviceCrc !== expectedCrc) {
         throwWithGuidance(
@@ -484,6 +507,7 @@ export class FirmwareFlashService implements ManagedService {
       try {
         await writeBytes(new Uint8Array([BL_BOOT, BL_EOC]));
         bootRequested = true;
+        markSession('restart-requested');
         await getSync(1500);
         bootAcknowledged = true;
       } catch (error) {
@@ -498,6 +522,14 @@ export class FirmwareFlashService implements ManagedService {
           : 'Write verified. Restart unconfirmed. Keep USB connected and check telemetry.',
       });
 
+      markSession('completed-verified', { verificationStatus: 'crc32-verified' });
+      if (opts.installSessions && opts.installSessionId) {
+        try {
+          opts.installSessions.complete(opts.installSessionId, 'crc32-verified');
+        } catch {
+          /* best-effort clear; a leftover completed-verified record is filtered from incomplete lists */
+        }
+      }
       return {
         boardId,
         boardRev,
@@ -512,6 +544,15 @@ export class FirmwareFlashService implements ManagedService {
         bootError,
         crcVerified: true,
       };
+    } catch (err) {
+      if (opts.installSessions && opts.installSessionId) {
+        try {
+          opts.installSessions.fail(opts.installSessionId, err, !eraseHappened);
+        } catch {
+          /* best-effort; the original flash error is authoritative */
+        }
+      }
+      throw err;
     } finally {
       await closePort(port);
     }

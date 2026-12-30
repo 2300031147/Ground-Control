@@ -22,6 +22,20 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
   const [version, setVersion] = useState(''),
     [release, setRelease] = useState('');
   const { run, busy, feedback } = useTask();
+  // Offline library (Prompt 14): cached packages for this board/stack, verified by
+  // the engine (SHA-256) before use — works without network.
+  const [offlinePkgs, setOfflinePkgs] = useState<Fields[]>([]);
+  const [offlineId, setOfflineId] = useState('');
+  React.useEffect(() => {
+    const libraryStack = px4 ? 'px4' : 'ardupilot';
+    const libraryTarget = px4 ? target?.name : model.board;
+    if (!libraryTarget) { setOfflinePkgs([]); return; }
+    let stale = false;
+    station(`firmware/library/compatible?stack=${libraryStack}&target=${encodeURIComponent(libraryTarget)}`)
+      .then((res: any) => { if (!stale) setOfflinePkgs(res?.packages ?? []); })
+      .catch(() => { if (!stale) setOfflinePkgs([]); });
+    return () => { stale = true; };
+  }, [px4, target?.name, model.board]);
   const live = React.useRef(true);
   React.useEffect(() => {
     live.current = true;
@@ -31,6 +45,37 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
   }, []);
   return (
     <Section title="">
+      {offlinePkgs.length > 0 && (
+        <div className="tool-row">
+          <label>
+            Offline library package
+            <select value={offlineId} disabled={busy} onChange={(e) => setOfflineId(e.target.value)}>
+              <option value="">Select cached package</option>
+              {offlinePkgs.map((p: any) => (
+                <option key={p.packageId} value={p.packageId}>
+                  {p.version} · {p.fileName}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            disabled={busy || !offlineId || !(boardId > 0)}
+            onClick={() =>
+              run(async () => {
+                const data = await station('firmware/library/package', { packageId: offlineId });
+                if (!live.current) return;
+                onPackage(
+                  { base64: data.base64, boardId, sha256: data.package.sha256 },
+                  data.package.fileName,
+                );
+                return { source: 'offline library (SHA-256 verified)', boardId, sha256: data.package.sha256 };
+              })
+            }
+          >
+            Use offline package
+          </button>
+        </div>
+      )}
       <label>
         Firmware
         <select

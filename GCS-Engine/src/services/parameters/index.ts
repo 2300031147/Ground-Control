@@ -10,7 +10,35 @@ import type {
   WireParamValue,
 } from '../../microservices/index.js';
 import { ComponentParameterMetadataStore } from './component-metadata.js';
+import {
+  buildRestorePlan,
+  countRestorePlanStatuses,
+  hashRestorePlan,
+  RESTORE_VALUE_EPSILON,
+  type BuildRestorePlanOptions,
+  type RestoreParameterCategory,
+  type RestorePlanCounts,
+  type RestorePlanEntry,
+} from './restore.js';
 import { parseParameterXmlCatalog } from './xml-catalog.js';
+
+export {
+  classifyRestoreParameter,
+  buildRestorePlan,
+  hashRestorePlan,
+  computeRestoreRevision,
+  countRestorePlanStatuses,
+  DEFAULT_RESTORE_CATEGORIES,
+  RESTORE_VALUE_EPSILON,
+} from './restore.js';
+export type {
+  BuildRestorePlanOptions,
+  ParameterClassification,
+  RestoreParameterCategory,
+  RestorePlanCounts,
+  RestorePlanEntry,
+  RestorePlanStatus,
+} from './restore.js';
 import {
   GcsError,
   type AuthorizationContext,
@@ -48,6 +76,56 @@ export interface ParameterDiffEntry {
   valueA: number | null;
   valueB: number | null;
   status: 'changed' | 'added_in_b' | 'removed_in_b';
+}
+
+export interface RestorePreview {
+  backupId: string;
+  vehicleKey: VehicleKey;
+  entries: RestorePlanEntry[];
+  counts: RestorePlanCounts;
+  /** Subset of `entries` whose status is `excluded`. */
+  excluded: RestorePlanEntry[];
+  /**
+   * Revision over the selection-independent base plan (values, categories and
+   * statuses without `selectedNames`), so selecting a subset at apply time
+   * does not invalidate a revision obtained from a full preview.
+   */
+  revision: string;
+  backupFirmwareVersion: string | null;
+  currentFirmwareVersion: string | null;
+  backupFamily: string | null;
+  currentFamily: string | null;
+  /** False when a backup parameter is absent from current firmware or the firmware family differs. */
+  compatible: boolean;
+  note: string;
+}
+
+export interface RestorationReportEntry {
+  name: string;
+  previousValue?: number;
+  requestedValue?: number;
+  verifiedValue?: number;
+  verified: boolean;
+  status: 'restored' | 'failed' | 'skipped-excluded' | 'skipped-unchanged' | 'skipped-missing' | 'skipped-not-selected';
+  error?: string;
+}
+
+export interface RestorationReport {
+  backupId: string;
+  vehicleKey: VehicleKey;
+  safetyBackupId: string;
+  startedAtMs: number;
+  entries: RestorationReportEntry[];
+  counts: {
+    restored: number;
+    failed: number;
+    skippedExcluded: number;
+    skippedUnchanged: number;
+    skippedMissing: number;
+    skippedNotSelected: number;
+    total: number;
+  };
+  complete: boolean;
 }
 
 export class ParameterService implements ManagedService {
@@ -371,6 +449,8 @@ export class ParameterService implements ManagedService {
       createdAtMs: Date.now(),
       paramCount: Object.keys(params).length,
       params,
+      firmwareVersion: session.identity.firmwareVersion?.formatted ?? null,
+      firmwareFamily: session.adapter.family ?? session.identity.firmwareFamily ?? null,
     };
     this.repos.saveParameterBackup(rec);
     return rec;
@@ -439,6 +519,174 @@ export class ParameterService implements ManagedService {
     }
 
     return { restored, skippedReadOnly, failed };
+  }
+
+  /**
+   * Guided-restore preview: classify and diff a persisted backup against the
+   * vehicle's current (completely synced) parameters under the selective
+   * policy in ./restore.ts. Writes nothing.
+   */
+  previewRestore(vehicleKey: VehicleKey, backupId: string, opts?: BuildRestorePlanOptions): RestorePreview {
+    const backup = this.repos.getParameterBackup(backupId);
+    if (!backup) {
+      throw new GcsError('VALIDATION_ERROR', `Parameter backup '${backupId}' not found`);
+    }
+    if (backup.vehicleKey !== vehicleKey) {
+      throw new GcsError('VALIDATION_ERROR', 'Backup belongs to another vehicle');
+    }
+    const session = this.vehicles.getSession(vehicleKey);
+    const params = this.listParameters(vehicleKey);
+    if (!params.length || session.parameterCountExpected == null ||
+        params.length !== session.parameterCountExpected ||
+        params.some((p, i) => p.index !== i || p.count !== params.length)) {
+      throw new GcsError('PRECONDITION_FAILED', 'Complete a parameter sync before previewing a restore');
+    }
+
+    const currentMap = new Map<string, number>(params.map((p) => [p.name, p.value]));
+    const backupMap = new Map<string, number>(
+      Object.entries(backup.params).map(([name, entry]) => [name, entry.value]),
+    );
+    const build = (planOpts: BuildRestorePlanOptions): RestorePlanEntry[] =>
+      buildRestorePlan(currentMap, backupMap, planOpts).map((entry) =>
+        entry.status === 'restorable' && this.resolveMetadata(vehicleKey, entry.name)?.readOnly
+          ? { ...entry, status: 'excluded' as const, reason: 'Read-only parameter in current firmware metadata' }
+          : entry,
+      );
+
+    const baseEntries = build({ includeCategories: opts?.includeCategories });
+    const entries = opts?.selectedNames
+      ? build({ selectedNames: opts.selectedNames, includeCategories: opts?.includeCategories })
+      : baseEntries;
+    const revision = hashRestorePlan(baseEntries);
+
+    const backupFamily = backup.firmwareFamily ?? null;
+    const currentFamily = session.adapter.family ?? session.identity.firmwareFamily ?? null;
+    const missingCount = baseEntries.filter((e) => e.status === 'missing-in-current').length;
+    const familyMismatch = backupFamily !== null && currentFamily !== null && backupFamily !== currentFamily;
+    const compatible = missingCount === 0 && !familyMismatch;
+    const note = compatible
+      ? backupFamily === null
+        ? 'Backup predates firmware recording; compatibility checked by parameter presence only.'
+        : 'Backup firmware family matches the current vehicle and all backup parameters exist in current firmware.'
+      : [
+          missingCount ? `${missingCount} backup parameter(s) absent from current firmware` : null,
+          familyMismatch ? `Backup firmware family '${backupFamily}' differs from current '${currentFamily}'` : null,
+        ].filter(Boolean).join('; ');
+
+    return {
+      backupId,
+      vehicleKey,
+      entries,
+      counts: countRestorePlanStatuses(entries),
+      excluded: entries.filter((e) => e.status === 'excluded'),
+      revision,
+      backupFirmwareVersion: backup.firmwareVersion ?? null,
+      currentFirmwareVersion: session.identity.firmwareVersion?.formatted ?? null,
+      backupFamily,
+      currentFamily,
+      compatible,
+      note,
+    };
+  }
+
+  /**
+   * Guided selective restore, revision-bound like applyFile: the caller must
+   * present the revision from the current preview. Creates a safety backup
+   * before writing, writes only selected+restorable entries through
+   * setParameter (which read-back verifies), never writes excluded/missing
+   * entries, and collects per-entry failures instead of stopping.
+   */
+  async applyRestore(
+    vehicleKey: VehicleKey,
+    backupId: string,
+    selectedNames: readonly string[] | undefined,
+    revision: string,
+    auth: AuthorizationContext,
+    options?: { includeCategories?: readonly RestoreParameterCategory[] },
+  ): Promise<RestorationReport> {
+    const startedAtMs = Date.now();
+    this.security.assertAuthorized(auth, `param_restore:${backupId}`, vehicleKey);
+    const fresh = this.previewRestore(vehicleKey, backupId, { includeCategories: options?.includeCategories });
+    if (fresh.revision !== revision || this.importing.has(vehicleKey)) {
+      throw new GcsError('CONFLICT', 'Review the current parameter changes before applying');
+    }
+    this.checkWrite(vehicleKey);
+    const safetyBackupId = this.createBackup(vehicleKey, 'Before guided parameter restore').backupId;
+    const selected = selectedNames ? new Set(selectedNames) : null;
+
+    const entries: RestorationReportEntry[] = [];
+    const counts = {
+      restored: 0, failed: 0, skippedExcluded: 0, skippedUnchanged: 0,
+      skippedMissing: 0, skippedNotSelected: 0, total: fresh.entries.length,
+    };
+
+    this.importing.add(vehicleKey);
+    try {
+      for (const entry of fresh.entries) {
+        const base: RestorationReportEntry = {
+          name: entry.name,
+          verified: false,
+          status: 'failed',
+        };
+        if (entry.currentValue !== undefined) base.previousValue = entry.currentValue;
+        if (entry.backupValue !== undefined) base.requestedValue = entry.backupValue;
+        if (entry.reason) base.error = entry.reason;
+
+        if (entry.status === 'missing-in-current') {
+          entries.push({ ...base, status: 'skipped-missing' });
+          counts.skippedMissing++;
+          continue;
+        }
+        if (entry.status === 'excluded') {
+          entries.push({ ...base, status: 'skipped-excluded' });
+          counts.skippedExcluded++;
+          continue;
+        }
+        if (entry.status === 'unchanged') {
+          entries.push({ ...base, status: 'skipped-unchanged' });
+          counts.skippedUnchanged++;
+          continue;
+        }
+        if (selected && !selected.has(entry.name)) {
+          entries.push({ ...base, status: 'skipped-not-selected' });
+          counts.skippedNotSelected++;
+          continue;
+        }
+
+        try {
+          const verifiedParam = await this.setParameter(vehicleKey, entry.name, entry.backupValue!, auth);
+          const verified = Math.abs(verifiedParam.value - entry.backupValue!) <= RESTORE_VALUE_EPSILON;
+          entries.push({
+            ...base,
+            status: 'restored',
+            verified,
+            verifiedValue: verifiedParam.value,
+            error: undefined,
+          });
+          counts.restored++;
+        } catch (err) {
+          entries.push({
+            ...base,
+            status: 'failed',
+            verified: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          counts.failed++;
+        }
+      }
+    } finally {
+      this.importing.delete(vehicleKey);
+    }
+
+    return {
+      backupId,
+      vehicleKey,
+      safetyBackupId,
+      startedAtMs,
+      entries,
+      counts,
+      complete: counts.failed === 0,
+    };
   }
 
   getHistory(vehicleKey: VehicleKey, paramName?: string): ParameterHistoryRecord[] {

@@ -16,10 +16,15 @@ import {
   type Stack,
 } from '../planning/firmwareUpdate.ts';
 import { ControllerBackup } from './FirmwareSteps.tsx';
+import {
+  describeDeviceIdentity,
+  matchController,
+} from '../planning/controllerIdentity.ts';
 import type { Restart } from '../planning/dfuse.ts';
 import { Section, auth, useRead, useTask, station } from './Tools.tsx';
 import ManualFirmware from './ManualFirmware.tsx';
 import FpvFirmware from './FpvFirmware.tsx';
+import { FirmwareLibraryPanel, IncompleteInstallSessions } from './FirmwareLibraryPanel.tsx';
 import BootloaderRecovery, { type RestoredBootloaderHandoff } from './BootloaderRecovery.tsx';
 import { ReleasePicker, post } from './ReleasePicker.tsx';
 import { RadioLinkPicker } from './RadioLinkPicker.tsx';
@@ -96,6 +101,11 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
   const [fallbackMode, setFallbackMode] = useState(false);
   const [sawDetach, setSawDetach] = useState(false);
   const [session, setSession] = useState<Session>();
+  // Ambiguous post-reboot identity (identical controllers): auto-selection stops and
+  // the operator must confirm the exact physical port before probing.
+  const [ambiguousIdentity, setAmbiguousIdentity] = useState<{ candidates: Device[]; reason: string } | null>(null);
+  const [chosenPort, setChosenPort] = useState('');
+  const [identityConfirmed, setIdentityConfirmed] = useState(false);
   const [probe, identify] = useState<Probe>();
   const [stage, setStage] = useState<Stage>();
   const [installed, finish] = useState<Installed>();
@@ -122,6 +132,10 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
   }, [restored]);
   const device =
     ports.find((d) => keyOf(d) === selected) ?? (!selected && ports.length === 1 ? ports[0] : undefined);
+  // Identical controllers can share a USB serial; never auto-select between them.
+  const duplicatedSerials = new Set(
+    ports.filter((d) => ports.some((o) => o !== d && o.serialNumber === d.serialNumber)).map((d) => d.serialNumber),
+  );
   const linkedPath = discovery.data?.ports.find(
     (p: { linkId: string }) => p.linkId === controller?.identity.linkId,
   )?.path;
@@ -169,6 +183,9 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
   }, []);
   function reset() {
     active.current = '';
+    setAmbiguousIdentity(null);
+    setChosenPort('');
+    setIdentityConfirmed(false);
     setSession(undefined);
     identify(undefined);
     setStage(undefined);
@@ -205,6 +222,12 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
         port: device.path,
         serial: device.serialNumber,
         confirmBench: true,
+        // The bench confirmation above is for this exact selected port; pass its USB
+        // topology so the engine can lock the session to this physical controller
+        // even when an identical twin shares the serial number.
+        confirmIdentity: true,
+        ...(device.pnpId ? { pnpId: device.pnpId } : {}),
+        ...(device.locationId ? { locationId: device.locationId } : {}),
         ...(restoredRadioLinkModel ? { radioLinkModelHint: restoredRadioLinkModel } : {}),
         ...(canAutoReboot ? { autoReboot: true, auth } : {}),
       });
@@ -235,8 +258,31 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
       working('');
     }
   }
+  async function probeChosenDevice(s: Session, d: Device, opts: { allowReidentify: boolean; confirmIdentity: boolean }) {
+    const info = await post<Probe>('recovery/probe', {
+      session: s.id,
+      port: d.path,
+      serial: d.serialNumber,
+      confirmBench: true,
+      ...(opts.allowReidentify ? { allowReidentify: true } : {}),
+      ...(opts.confirmIdentity ? { confirmIdentity: true } : {}),
+    });
+    if (s.reported && info.boardId !== s.reported) {
+      warn('Bootloader and connected controller report different board IDs. Cancel and verify the device.');
+      return;
+    }
+    if (opts.allowReidentify && info.serial !== s.device.serialNumber) {
+      setSession((prev) => (prev && prev.id === s.id ? { ...prev, device: d } : prev));
+    }
+    setAmbiguousIdentity(null);
+    confirm(keyOf(d));
+    identify(info);
+    warn('');
+  }
+
   // Automatically detect USB re-enumeration (including COM/tty port changes) and probe the bootloader.
   // Preserves manual unplug/replug seamlessly if automatic reboot is unsupported, disabled, or times out.
+  // When identity is ambiguous (identical controllers), polling stops and the operator confirms the exact port.
   useEffect(() => {
     if (!session || probe || installed) return;
     let done = false,
@@ -254,25 +300,20 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
         const result = (await station('recovery/devices')) as { devices: Device[] };
         if (done) return;
         const eligible = result.devices.filter(directUsb);
-        let candidates = eligible.filter((d) => d.serialNumber === s.device.serialNumber);
-        let allowReidentify = false;
-        if (!candidates.length) {
-          detached = true;
-          setSawDetach(true);
-          if (isAuto && s.reported) {
-            const baseline = new Set(s.autoReboot?.baselineSerials ?? []);
-            const newlyArrived = eligible.filter((d) => d.serialNumber && !baseline.has(d.serialNumber));
-            if (newlyArrived.length === 1) {
-              candidates = newlyArrived;
-              allowReidentify = true;
-            }
-          }
-        } else if (isAuto && !detached && candidates[0]?.path === s.autoReboot?.initialPort && Date.now() - s.startedAt < 900) {
-          // Give USB CDC a brief window to detach after the reboot command before probing the port.
-          timer = setTimeout(() => void poll(s), 450);
+        const match = matchController(eligible, s.device, {
+          mode: 're-enumeration',
+          allowNewDevice: isAuto && !!s.reported,
+          baselineSerials: new Set(s.autoReboot?.baselineSerials ?? []),
+        });
+        if (match.state === 'ambiguous') {
+          // Identical controllers: stop auto-probing and ask the operator to confirm
+          // the exact physical port. Another identical board is never selected silently.
+          setAmbiguousIdentity({ candidates: match.candidates as Device[], reason: match.reason });
           return;
         }
-        if (candidates.length !== 1) {
+        if (match.state === 'not-found') {
+          detached = true;
+          setSawDetach(true);
           if (Date.now() >= end) {
             setFallbackMode(true);
             throw Error(
@@ -282,25 +323,16 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
           timer = setTimeout(() => void poll(s), 500);
           return;
         }
-        const d = candidates[0]!;
-        const info = await post<Probe>('recovery/probe', {
-          session: s.id,
-          port: d.path,
-          serial: d.serialNumber,
-          confirmBench: true,
-          ...(allowReidentify ? { allowReidentify: true } : {}),
-        });
-        if (done) return;
-        if (s.reported && info.boardId !== s.reported) {
-          warn('Bootloader and connected controller report different board IDs. Cancel and verify the device.');
+        const d = match.device as Device;
+        if (match.method === 'serial' && isAuto && !detached && d.path === s.autoReboot?.initialPort && Date.now() - s.startedAt < 900) {
+          // Give USB CDC a brief window to detach after the reboot command before probing the port.
+          timer = setTimeout(() => void poll(s), 450);
           return;
         }
-        if (allowReidentify && info.serial !== s.device.serialNumber) {
-          setSession((prev) => (prev && prev.id === s.id ? { ...prev, device: d } : prev));
-        }
-        confirm(keyOf(d));
-        identify(info);
-        warn('');
+        await probeChosenDevice(s, d, {
+          allowReidentify: match.method === 'new-device',
+          confirmIdentity: match.method === 'serial+topology',
+        });
         return;
       } catch (e) {
         if (done) return;
@@ -425,6 +457,8 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
   }
   return (
     <div className="tools firmware-flow fw-wizard">
+      <IncompleteInstallSessions />
+      <FirmwareLibraryPanel />
       <header className="firmware-heading">
         <h2>Firmware</h2>
         {!session && <button disabled={busy || !!controller} onClick={fpv}
@@ -511,11 +545,19 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
                   <option value="">Select a controller</option>
                   {ports.map((d) => (
                     <option key={keyOf(d)} value={keyOf(d)}>
-                      {d.path} · {d.friendlyName ?? d.manufacturer} · {d.serialNumber}
+                      {describeDeviceIdentity(d)}
+                      {duplicatedSerials.has(d.serialNumber) ? ' · ⚠ same serial as another controller' : ''}
                     </option>
                   ))}
                 </select>
               </label>
+            )}
+            {device && duplicatedSerials.has(device.serialNumber) && (
+              <p role="alert">
+                Multiple controllers report USB serial {device.serialNumber}. You are selecting this exact port:{' '}
+                {describeDeviceIdentity(device)}. Disconnect the others if unsure — the other identical controller
+                will not be touched.
+              </p>
             )}
             {restriction ? (
               <p role="alert">{restriction}</p>
@@ -603,8 +645,55 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
             </>
           )}
           <p>
-            {session.device.path} · {session.device.serialNumber}
+            {describeDeviceIdentity(session.device)}
           </p>
+          {ambiguousIdentity && (
+            <div role="alert">
+              <p><strong>Controller identity needs confirmation.</strong> {ambiguousIdentity.reason}</p>
+              {ambiguousIdentity.candidates.map((d) => (
+                <label key={keyOf(d)} className="fw-check">
+                  <input
+                    type="radio"
+                    name="ambiguous-controller"
+                    checked={chosenPort === d.path}
+                    onChange={() => { setChosenPort(d.path); setIdentityConfirmed(false); }}
+                  />{' '}
+                  {describeDeviceIdentity(d)}
+                </label>
+              ))}
+              <label className="fw-check">
+                <input
+                  type="checkbox"
+                  checked={identityConfirmed}
+                  onChange={(e) => setIdentityConfirmed(e.target.checked)}
+                />
+                This is the same physical controller I started with (same USB port/topology). Continue with this
+                exact port only.
+              </label>
+              <div className="tool-row">
+                <button
+                  className="primary"
+                  disabled={busy || !identityConfirmed || !chosenPort}
+                  onClick={() => {
+                    const chosen = ambiguousIdentity.candidates.find((d) => d.path === chosenPort);
+                    if (!chosen) return;
+                    void (async () => {
+                      try {
+                        await probeChosenDevice(session, chosen, {
+                          allowReidentify: chosen.serialNumber !== session.device.serialNumber,
+                          confirmIdentity: true,
+                        });
+                      } catch (e) {
+                        warn(message(e));
+                      }
+                    })();
+                  }}
+                >
+                  Confirm this controller and identify
+                </button>
+              </div>
+            </div>
+          )}
           <div className="tool-row">
             <button onClick={stop} disabled={busy}>
               Cancel
@@ -613,6 +702,9 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
               <button
                 onClick={() => {
                   warn('');
+                  setAmbiguousIdentity(null);
+                  setChosenPort('');
+                  setIdentityConfirmed(false);
                   attempt(retry + 1);
                 }}
                 disabled={busy}

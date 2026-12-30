@@ -13,6 +13,12 @@ import {
   type MspStartupProbeResponse,
   type PostDfuMspContext,
 } from '../planning/betaflightStartup.ts';
+import {
+  evaluateInavStartupOutcome,
+  flattenInavProbeResponse,
+  type EvaluatedInavSensorHealth,
+  type InavProbeResponse,
+} from '../planning/inavStartup.ts';
 import { Section, station, useRead, useTask } from './Tools.tsx';
 import { post } from './ReleasePicker.tsx';
 
@@ -53,12 +59,31 @@ export function MspStartupCheck({ expected, restart }: { expected?: PostDfuMspCo
   const [detectedPort, setDetectedPort] = useState<{ path: string; portChanged: boolean; matchMethod: string }>();
   const [probeData, setProbeData] = useState<MspStartupProbeResponse>();
   const [evaluated, setEvaluated] = useState<EvaluatedMspStartup>();
+  // INAV sensor health is evaluated and reported separately from firmware verification.
+  const [inavSensorHealth, setInavSensorHealth] = useState<EvaluatedInavSensorHealth>();
   const [attempt, setAttempt] = useState(0);
   const [statusNote, setStatusNote] = useState('');
   const { run, busy, feedback } = useTask();
   const ports: Device[] = devices.data?.devices ?? [];
 
   const runProbe = async (targetPort: string) => {
+    // INAV uses its separate firmware adapter (firmware identity + sensor health,
+    // reported separately); Betaflight keeps the shared identity-only probe.
+    if (expected?.stack === 'inav') {
+      const res = await post<InavProbeResponse>('firmware/fpv/inav-probe', {
+        port: targetPort,
+        expectedVersion: expected.version,
+        expectedTarget: expected.target,
+        ...(expected.manufacturer ? { expectedManufacturer: expected.manufacturer } : {}),
+        ...(expected.boardId ? { expectedBoardId: expected.boardId } : {}),
+      });
+      const flat = flattenInavProbeResponse(res);
+      setProbeData(flat);
+      const outcome = evaluateInavStartupOutcome(res, expected);
+      setEvaluated(outcome.firmware);
+      setInavSensorHealth(outcome.sensorHealth);
+      return { res: flat, outcome: outcome.firmware };
+    }
     const res = await post<MspStartupProbeResponse>('firmware/fpv/msp-probe', {
       port: targetPort,
       ...(expected && {
@@ -172,6 +197,13 @@ export function MspStartupCheck({ expected, restart }: { expected?: PostDfuMspCo
         <p>
           Expected package: <strong>{expectedVariantForStack(expected.stack)} {expected.version} · {expected.target}</strong>
           {expected.manufacturer ? ` (${expected.manufacturer})` : ''}
+          {expected.boardId ? ` · Board ID ${expected.boardId}` : ''}
+        </p>
+      )}
+      {expected?.stack === 'inav' && (
+        <p>
+          Firmware verification and sensor health are reported separately below. No configuration-changing
+          commands are sent during verification.
         </p>
       )}
       {statusNote && (
@@ -183,6 +215,19 @@ export function MspStartupCheck({ expected, restart }: { expected?: PostDfuMspCo
           {detectedPort.portChanged ? ' (COM/tty port number changed from pre-DFU)' : ''}
           {detectedPort.matchMethod === 'serial-match' ? ' · matched by USB serial number' : ' · newly enumerated USB serial device'}
         </p>
+      )}
+      {inavSensorHealth && (
+        <div role={inavSensorHealth.state === 'healthy' ? 'status' : 'alert'}>
+          <strong>{inavSensorHealth.headline}</strong>
+          <p>{inavSensorHealth.detail}</p>
+          <ul>
+            <li>Available sensors: <code>{inavSensorHealth.available.join(', ') || 'none reported'}</code></li>
+            {inavSensorHealth.faults.length > 0 && (
+              <li>Sensor faults: <code>{inavSensorHealth.faults.join('; ')}</code></li>
+            )}
+          </ul>
+          <p><em>Sensor health is reported separately from firmware verification and does not change it.</em></p>
+        </div>
       )}
       {evaluated && (
         <div role={evaluated.state === 'confirmed' ? 'status' : 'alert'}>
@@ -226,6 +271,7 @@ export function MspStartupCheck({ expected, restart }: { expected?: PostDfuMspCo
             disabled={busy || autoState === 'probing' || autoState === 'waiting'}
             onClick={() => {
               setEvaluated(undefined);
+              setInavSensorHealth(undefined);
               setProbeData(undefined);
               setAttempt((n) => n + 1);
             }}
@@ -253,6 +299,8 @@ function SelectImage({ board, identity, next, back }: {
   const [cloudStatus, setCloudStatus] = useState('');
   const [file, pick] = useState<File>();
   const [hash, setHash] = useState('');
+  const [libraryPkgs, setLibraryPkgs] = useState<any[]>([]);
+  const [libraryId, setLibraryId] = useState('');
   const { run, busy, feedback } = useTask();
   useEffect(() => {
     let stale = false;
@@ -271,9 +319,20 @@ function SelectImage({ board, identity, next, back }: {
       });
     return () => { stale = true; };
   }, [stack, target, mcu]);
+  useEffect(() => {
+    let stale = false;
+    station(`firmware/library/compatible?stack=${encodeURIComponent(stack)}&target=${encodeURIComponent(target)}`)
+      .then((res: any) => { if (!stale) setLibraryPkgs(res?.packages ?? []); })
+      .catch(() => { if (!stale) setLibraryPkgs([]); });
+    return () => { stale = true; };
+  }, [stack, target]);
   const release = list?.find(r => r.sha256 === selected);
   async function prepare() {
-    if (local) {
+    if (libraryId) {
+      // Offline path: engine verifies SHA-256 before returning the cached bytes.
+      const data = await post<{ base64: string; package: { sha256: string } }>('firmware/library/package', { packageId: libraryId });
+      next(await reviewFpv(board, Uint8Array.from(atob(data.base64), c => c.charCodeAt(0)), data.package.sha256));
+    } else if (local) {
       if (!file || !/\.hex$/i.test(file.name) || file.size > maxHexBytes) throw Error('Choose an Intel HEX file up to 6 MB.');
       next(await reviewFpv(board, new Uint8Array(await file.arrayBuffer()), hash.trim().toLowerCase()));
     } else if (release) {
@@ -338,16 +397,26 @@ function SelectImage({ board, identity, next, back }: {
         </>
       ) : list ? (
         <label>Stable release
-          <select value={selected} disabled={busy} onChange={e => choose(e.target.value)}>
+          <select value={selected} disabled={busy || !!libraryId} onChange={e => choose(e.target.value)}>
             {list.map(r => <option key={r.sha256} value={r.sha256}>{r.version} · {r.target}</option>)}
           </select>
         </label>
       ) : <p role="status">Reading releases…</p>}
+      {libraryPkgs.length > 0 && (
+        <label>Offline library package
+          <select value={libraryId} disabled={busy} onChange={e => setLibraryId(e.target.value)}>
+            <option value="">Network release above</option>
+            {libraryPkgs.map((p: any) => (
+              <option key={p.packageId} value={p.packageId}>{p.version} · {p.target} · {p.fileName} (offline, SHA-256 verified)</option>
+            ))}
+          </select>
+        </label>
+      )}
       {!cloud && (
         <div className="tool-row">
           <button disabled={busy} onClick={back}>Start over</button>
-          <button className="primary" disabled={busy || (local ? !file || !/^[a-f0-9]{64}$/i.test(hash.trim()) : !release)}
-            onClick={() => run(prepare)}>{local ? 'Check file' : 'Download and review'}</button>
+          <button className="primary" disabled={busy || (libraryId ? false : local ? !file || !/^[a-f0-9]{64}$/i.test(hash.trim()) : !release)}
+            onClick={() => run(prepare)}>{libraryId ? 'Review offline package' : local ? 'Check file' : 'Download and review'}</button>
         </div>
       )}
       {feedback}
@@ -471,11 +540,32 @@ export default function FpvFirmware({ back }: { back: () => void }) {
     void run(async () => {
       setStep(3);
       progress('Checking saved backup', 0);
+      // Persistent install session recorded before erase: if the app dies mid-write,
+      // the next launch surfaces this exact controller + firmware digest for recovery.
+      let installSessionId: string | undefined;
       try {
-        const baselinePaths = await station('recovery/devices')
-          .then((res) => ((res as { devices?: Device[] }).devices ?? []).map((d) => d.path))
-          .catch(() => [] as string[]);
+        const begun = await post<{ sessionId: string }>('firmware/install-sessions', {
+          kind: 'dfu',
+          stack: review.recovery?.stack ?? review.plan.image.stack,
+          target: review.recovery?.target ?? review.plan.image.target,
+          controllerSerial: review.board.serial,
+          firmwareSha256: review.sha256,
+          firmwareVersion: review.plan.image.version,
+        });
+        installSessionId = begun.sessionId;
+        await post('firmware/install-sessions/phase', { sessionId: installSessionId, phase: 'programming' });
+        const baselineDevices = await station('recovery/devices')
+          .then((res) => (res as { devices?: Device[] }).devices ?? [])
+          .catch(() => [] as Device[]);
+        const baselinePaths = baselineDevices.map((d) => d.path);
+        // USB topology of the DFU device (same physical port after reboot): lets the
+        // post-DFU locator disambiguate identical controllers sharing a serial.
+        const dfuDevice = baselineDevices.find((d) => d.serialNumber === review.board.serial);
+        const topologyKey = dfuDevice?.locationId ?? dfuDevice?.pnpId;
         const restart = await installFpv(review, consent, progress);
+        await post('firmware/install-sessions/complete', {
+          sessionId: installSessionId, verificationStatus: 'dfu-readback-verified',
+        }).catch(() => undefined);
         setReview(undefined);
         setBoard(undefined);
         if (review.recovery?.stack === 'ardupilot') {
@@ -497,6 +587,7 @@ export default function FpvFirmware({ back }: { back: () => void }) {
               manufacturer: 'manufacturer' in img ? img.manufacturer : undefined,
               dfuSerial: review.board.serial,
               baselinePaths,
+              topologyKey,
             },
             restart,
           });
@@ -504,6 +595,13 @@ export default function FpvFirmware({ back }: { back: () => void }) {
         return 'Full flash readback verified. ' + restartNotice(restart) +
           ' Running automatic read-only MSP startup verification…';
       } catch (err) {
+        if (installSessionId) {
+          await post('firmware/install-sessions/fail', {
+            sessionId: installSessionId,
+            error: err instanceof Error ? err.message : String(err),
+            beforeErase: false,
+          }).catch(() => undefined);
+        }
         setReview(undefined);
         setBoard(undefined);
         confirm(false);

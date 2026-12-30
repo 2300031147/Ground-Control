@@ -69,9 +69,9 @@ export const mspProbeSchema = z.strictObject({
   timeoutMs: z.number().int().min(500).max(10000).default(2500),
 });
 
-export function encodeMspV1Request(cmd: number): Buffer {
-  if (!READ_ONLY_MSP_COMMANDS.has(cmd)) {
-    throw new GcsError('VALIDATION_ERROR', `MSP command ${cmd} is blocked. Only read-only identity queries are permitted.`);
+export function encodeMspV1Request(cmd: number, allowedCommands: ReadonlySet<number> = READ_ONLY_MSP_COMMANDS): Buffer {
+  if (!allowedCommands.has(cmd)) {
+    throw new GcsError('VALIDATION_ERROR', `MSP command ${cmd} is blocked. Only read-only queries are permitted.`);
   }
   const frame = Buffer.alloc(6);
   frame[0] = 0x24; // '$'
@@ -150,8 +150,19 @@ export function parseMspBoardInfo(boardBuf: Buffer): MspBoardInfo | undefined {
   };
 }
 
-async function queryMsp(port: MspSerialPortLike, cmd: number, timeoutMs: number): Promise<Buffer | null> {
-  const frame = encodeMspV1Request(cmd);
+/**
+ * Shared read-only MSP v1 transport: encodes one zero-payload request, waits for the
+ * matching response frame, and resolves null on timeout or write error. Adapter modules
+ * (e.g. the INAV firmware adapter) reuse this transport with their own allow-lists;
+ * configuration-changing commands are rejected before anything is written.
+ */
+export async function queryMspV1(
+  port: MspSerialPortLike,
+  cmd: number,
+  timeoutMs: number,
+  allowedCommands: ReadonlySet<number> = READ_ONLY_MSP_COMMANDS,
+): Promise<Buffer | null> {
+  const frame = encodeMspV1Request(cmd, allowedCommands);
   let rx = Buffer.alloc(0);
   return new Promise<Buffer | null>((resolve) => {
     let settled = false;
@@ -177,6 +188,36 @@ async function queryMsp(port: MspSerialPortLike, cmd: number, timeoutMs: number)
 
 export interface ProbeMspOptions {
   createPort?: (path: string, baudRate: number) => MspSerialPortLike;
+}
+
+/** Opens a serial port for a read-only MSP probe, mapping failure to PRECONDITION_FAILED. */
+export async function openMspSerialPort(
+  path: string,
+  baudRate: number,
+  options?: ProbeMspOptions,
+): Promise<MspSerialPortLike> {
+  const serial: MspSerialPortLike = options?.createPort
+    ? options.createPort(path, baudRate)
+    : new SerialPort({ path, baudRate, autoOpen: false });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      serial.open((err) => (err ? reject(err) : resolve()));
+    });
+  } catch (err) {
+    throw new GcsError(
+      'PRECONDITION_FAILED',
+      `Cannot open ${path} for MSP startup verification: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  return serial;
+}
+
+/** Closes a probe port if it is still open; resolves once released. */
+export async function closeMspSerialPort(serial: MspSerialPortLike): Promise<void> {
+  await new Promise<void>((resolve) => {
+    if (!serial.isOpen) return resolve();
+    serial.close(() => resolve());
+  });
 }
 
 /**
@@ -208,11 +249,11 @@ export async function probeMspStartup(body: unknown, options?: ProbeMspOptions):
 
   let connectionReleased = false;
   try {
-    const apiBuf = await queryMsp(serial, MSP_API_VERSION, perCmdTimeout);
-    const variantBuf = await queryMsp(serial, MSP_FC_VARIANT, perCmdTimeout);
-    const versionBuf = await queryMsp(serial, MSP_FC_VERSION, perCmdTimeout);
-    const boardBuf = await queryMsp(serial, MSP_BOARD_INFO, perCmdTimeout);
-    const buildBuf = await queryMsp(serial, MSP_BUILD_INFO, perCmdTimeout);
+    const apiBuf = await queryMspV1(serial, MSP_API_VERSION, perCmdTimeout);
+    const variantBuf = await queryMspV1(serial, MSP_FC_VARIANT, perCmdTimeout);
+    const versionBuf = await queryMspV1(serial, MSP_FC_VERSION, perCmdTimeout);
+    const boardBuf = await queryMspV1(serial, MSP_BOARD_INFO, perCmdTimeout);
+    const buildBuf = await queryMspV1(serial, MSP_BUILD_INFO, perCmdTimeout);
 
     if (!apiBuf && !variantBuf && !versionBuf) {
       return {
