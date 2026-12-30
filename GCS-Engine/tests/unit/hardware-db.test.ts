@@ -8,6 +8,7 @@ import {
 } from '../../src/services/firmware-flash/hardware-db.js';
 import {
   blockedRecoveryBoards,
+  inavTargetIdentity,
   recoveryImage,
   recoveryImages,
 } from '../../src/services/firmware-flash/dfu-recovery.js';
@@ -196,5 +197,21 @@ describe('hardware compatibility database', () => {
       },
     })) as { session: string };
     await rec.handle(gcs, 'POST fpv-end', { session: dRes.session });
+  });
+});
+
+describe('INAV board identifiers from official target definitions', () => {
+  it('records TARGET_BOARD_IDENTIFIER for most INAV targets and threads it into recovery images', () => {
+    const inavBoards = hardwareCompatibilityDb.boards.filter((b) => b.targets.inav);
+    const withId = inavBoards.filter((b) => b.targets.inav?.boardIdentifier);
+    expect(withId.length).toBeGreaterThanOrEqual(40);
+    for (const board of withId) {
+      expect(board.targets.inav?.boardIdentifier).toMatch(/^[A-Z0-9]{4}$/);
+    }
+    expect(inavTargetIdentity('MATEKF405TE')).toEqual({ boardIdentifier: 'MF4T', manufacturer: 'Matek' });
+    const image = recoveryImages.find((r) => r.stack === 'inav' && r.target === 'MATEKF405TE');
+    expect(image?.boardIdentifier).toBe('MF4T');
+    expect(image?.manufacturer).toBe('Matek');
+    expect(inavTargetIdentity('NOSUCHTARGET')).toEqual({});
   });
 });

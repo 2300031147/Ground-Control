@@ -8,6 +8,8 @@ export interface FpvIdentity {
   target: string;
   mcu?: string;
   manufacturer?: string;
+  /** INAV MSP_BOARD_INFO board identifier (TARGET_BOARD_IDENTIFIER), from the reviewed catalog/recovery profile. */
+  boardIdentifier?: string;
 }
 export interface FpvRelease {
   version: string;
@@ -15,6 +17,8 @@ export interface FpvRelease {
   file: string;
   mcu?: string;
   sha256: string;
+  boardIdentifier?: string;
+  manufacturer?: string;
 }
 export interface Sector { address: number; bytes: number }
 export interface Layout { size: number; sectors: Sector[]; address: number }
@@ -254,5 +258,14 @@ export function prepareFpv(file: Uint8Array, original: Uint8Array, layout: Layou
   const result = identifyFpv(expected);
   if (result.stack !== image.stack || result.target !== image.target || result.version !== image.version)
     throw Error('The resulting board identity is unclear. Use the manufacturer’s updater.');
-  return { image, sectors, expected, matching };
+  // Thread the reviewed catalog/recovery identity (board identifier + manufacturer)
+  // onto the image so post-reboot MSP verification compares against selection data.
+  const boardIdentifier = release?.boardIdentifier ?? recovery?.boardIdentifier;
+  const manufacturer = image.manufacturer ?? release?.manufacturer ?? recovery?.manufacturer;
+  const enriched = {
+    ...image,
+    ...(boardIdentifier ? { boardIdentifier } : {}),
+    ...(manufacturer ? { manufacturer } : {}),
+  };
+  return { image: enriched, sectors, expected, matching };
 }

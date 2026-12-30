@@ -156,6 +156,13 @@ export const MIGRATIONS: readonly Migration[] = [
         ON firmware_library_packages (stack, target, sha256);
     `,
   },
+  {
+    version: 3,
+    name: 'parameter_backup_device_serial',
+    sql: `
+      ALTER TABLE parameter_backups ADD COLUMN device_serial TEXT;
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): number {

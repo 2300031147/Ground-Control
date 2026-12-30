@@ -107,6 +107,45 @@ test('evaluateMspStartupOutcome separates confirmed, mismatch, and unconfirmed a
   assert.match(timeout.detail, /do not automatically reflash/i);
 });
 
+test('evaluateMspStartupOutcome compares board identifier and hardware revision and emits recovery guidance', () => {
+  const expected = {
+    stack: 'betaflight' as const, version: '4.5.2', target: 'MATEKF405TE',
+    manufacturer: 'MTKS', boardId: 'MATE', hardwareRevision: 2,
+  };
+  const base = {
+    port: 'COM14', responded: true, status: 'confirmed' as const, connectionReleased: true,
+    variant: 'BTFL', version: '4.5.2', apiVersion: '1.47', boardName: 'MATEKF405TE',
+    manufacturerId: 'MTKS', boardId: 'MATE', hardwareRevision: 2, matchesExpected: true,
+  };
+
+  const ok = evaluateMspStartupOutcome(base, expected);
+  assert.equal(ok.state, 'confirmed');
+  assert.deepEqual(ok.recoveryGuidance, []);
+  assert.match(ok.detail, /Board ID MATE/);
+  assert.match(ok.detail, /HW rev 2/);
+
+  const wrongBoard = evaluateMspStartupOutcome({ ...base, boardId: 'OMNI' }, expected);
+  assert.equal(wrongBoard.state, 'mismatch');
+  assert.match(wrongBoard.detail, /board identifier OMNI != MATE/);
+  assert.match(wrongBoard.recoveryGuidance.join(' '), /Do not fly/);
+  assert.match(wrongBoard.recoveryGuidance.join(' '), /BOOT/);
+
+  const wrongRev = evaluateMspStartupOutcome({ ...base, hardwareRevision: 5 }, expected);
+  assert.equal(wrongRev.state, 'mismatch');
+  assert.match(wrongRev.detail, /hardware revision 5 != 2/);
+
+  const missingManufacturer = evaluateMspStartupOutcome({ ...base, manufacturerId: undefined }, expected);
+  assert.equal(missingManufacturer.state, 'unconfirmed');
+  assert.match(missingManufacturer.recoveryGuidance.join(' '), /Betaflight Configurator/);
+
+  const missingBoardId = evaluateMspStartupOutcome({ ...base, boardId: undefined }, expected);
+  assert.equal(missingBoardId.state, 'unconfirmed');
+
+  const timeout = evaluateMspStartupOutcome({ port: 'COM14', responded: false, status: 'unconfirmed' }, expected);
+  assert.match(timeout.recoveryGuidance.join(' '), /unplug\/replug USB without holding BOOT/);
+  assert.match(timeout.recoveryGuidance.join(' '), /STM32 DFU recovery/);
+});
+
 test('MspStartupCheck renders expected Betaflight package info cleanly in SSR', async (t) => {
   const server = await createServer({
     configFile: false,

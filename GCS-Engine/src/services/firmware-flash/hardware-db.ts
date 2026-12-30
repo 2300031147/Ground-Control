@@ -37,6 +37,9 @@ const inavTargetSchema = z.strictObject({
   file: z.string().min(1),
   bytes: z.int().positive(),
   sha256: sha256Schema,
+  // INAV TARGET_BOARD_IDENTIFIER from the official 9.1.0 target definitions
+  // (MSP_BOARD_INFO board identifier); absent for targets dropped/renamed in 9.1.0.
+  boardIdentifier: z.string().regex(/^[A-Z0-9]{4}$/).optional(),
 });
 
 const apFamilySchema = z.strictObject({

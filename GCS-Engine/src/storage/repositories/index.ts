@@ -12,6 +12,8 @@ export interface ParameterBackupRecord {
   firmwareVersion?: string | null;
   /** Firmware family (e.g. 'ardupilot' | 'px4') captured at backup time; null for pre-v2 backups. */
   firmwareFamily?: string | null;
+  /** Physical controller USB serial captured at backup time; links backups across reconnects. */
+  deviceSerial?: string | null;
 }
 
 export interface ParameterHistoryRecord {
@@ -106,8 +108,8 @@ export class StorageRepositories implements FirmwareLibraryRepository {
   saveParameterBackup(rec: ParameterBackupRecord): void {
     const db = this.storage.getConnection();
     db.prepare(`
-      INSERT INTO parameter_backups (backup_id, vehicle_key, label, created_at_ms, param_count, payload_json, firmware_version, firmware_family)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO parameter_backups (backup_id, vehicle_key, label, created_at_ms, param_count, payload_json, firmware_version, firmware_family, device_serial)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       rec.backupId,
       rec.vehicleKey,
@@ -117,13 +119,14 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       JSON.stringify(rec.params),
       rec.firmwareVersion ?? null,
       rec.firmwareFamily ?? null,
+      rec.deviceSerial ?? null,
     );
   }
 
   getParameterBackup(backupId: string): ParameterBackupRecord | null {
     const db = this.storage.getConnection();
     const row = db
-      .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, payload_json, firmware_version, firmware_family FROM parameter_backups WHERE backup_id = ?')
+      .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, payload_json, firmware_version, firmware_family, device_serial FROM parameter_backups WHERE backup_id = ?')
       .get(backupId) as
       | {
           backup_id: string;
@@ -134,6 +137,7 @@ export class StorageRepositories implements FirmwareLibraryRepository {
           payload_json: string;
           firmware_version?: string | null;
           firmware_family?: string | null;
+          device_serial?: string | null;
         }
       | undefined;
     if (!row) return null;
@@ -146,6 +150,7 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       params: JSON.parse(row.payload_json) as Record<string, { value: number; wireType: number }>,
       firmwareVersion: row.firmware_version ?? null,
       firmwareFamily: row.firmware_family ?? null,
+      deviceSerial: row.device_serial ?? null,
     };
   }
 
@@ -154,10 +159,10 @@ export class StorageRepositories implements FirmwareLibraryRepository {
     const rows = (
       vehicleKey
         ? db
-            .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, firmware_version, firmware_family FROM parameter_backups WHERE vehicle_key = ? ORDER BY created_at_ms DESC')
+            .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, firmware_version, firmware_family, device_serial FROM parameter_backups WHERE vehicle_key = ? ORDER BY created_at_ms DESC')
             .all(vehicleKey)
         : db
-            .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, firmware_version, firmware_family FROM parameter_backups ORDER BY created_at_ms DESC')
+            .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, firmware_version, firmware_family, device_serial FROM parameter_backups ORDER BY created_at_ms DESC')
             .all()
     ) as Array<{
       backup_id: string;
@@ -167,6 +172,7 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       param_count: number;
       firmware_version?: string | null;
       firmware_family?: string | null;
+      device_serial?: string | null;
     }>;
     return rows.map((r) => ({
       backupId: r.backup_id,
@@ -176,6 +182,34 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       paramCount: r.param_count,
       firmwareVersion: r.firmware_version ?? null,
       firmwareFamily: r.firmware_family ?? null,
+      deviceSerial: r.device_serial ?? null,
+    }));
+  }
+
+  /** Backups captured against a physical USB serial, across link/vehicle-key changes. */
+  listParameterBackupsByDevice(deviceSerial: string): Array<Omit<ParameterBackupRecord, 'params'>> {
+    const db = this.storage.getConnection();
+    const rows = db
+      .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, firmware_version, firmware_family, device_serial FROM parameter_backups WHERE lower(device_serial) = lower(?) ORDER BY created_at_ms DESC')
+      .all(deviceSerial) as Array<{
+        backup_id: string;
+        vehicle_key: string;
+        label: string;
+        created_at_ms: number;
+        param_count: number;
+        firmware_version?: string | null;
+        firmware_family?: string | null;
+        device_serial?: string | null;
+      }>;
+    return rows.map((r) => ({
+      backupId: r.backup_id,
+      vehicleKey: r.vehicle_key,
+      label: r.label,
+      createdAtMs: r.created_at_ms,
+      paramCount: r.param_count,
+      firmwareVersion: r.firmware_version ?? null,
+      firmwareFamily: r.firmware_family ?? null,
+      deviceSerial: r.device_serial ?? null,
     }));
   }
 

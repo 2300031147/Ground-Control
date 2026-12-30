@@ -3,6 +3,7 @@ import {PeripheralUpdates,peripheralCatalog} from './peripheral-updates.js';
 import {StationRuntime} from './station-runtime.js';
 import { listFirmware, fetchFirmware, listUnverifiedPx4OlderTags } from './firmwareCatalog.js';
 import { fpvFirmware } from './fpvFirmware.js';
+import { fetchRadioLink } from './radiolinkFirmware.js';
 import {
   submitBetaflightBuild,
   getBetaflightBuildStatus,
@@ -431,7 +432,24 @@ export class LocalApiServer {
             }));
             return;
           }
-          throw new GcsError('UNSUPPORTED', 'Download-to-library is available for betaflight, inav, ardupilot and px4 packages; use the import endpoint for radiolink or local files.');
+          if (stack === 'radiolink') {
+            // Official pinned RadioLink APJ via the reviewed catalog (SHA-256 checked
+            // against radiolink-releases.json by fetchRadioLink before bytes return).
+            const pkg = await fetchRadioLink(body) as {
+              model: string; family: string; version: string; sha256: string; base64: string;
+            };
+            const slug: Record<string, string> = {
+              CrossFlight: 'crossflight', 'CrossFlight-CE': 'crossflightce',
+              CrossRace: 'crossrace', 'CrossRace-Pro': 'crossracepro',
+            };
+            this.sendJson(res, 201, await library.importBase64({
+              stack: 'radiolink', manufacturer: 'RadioLink', target: pkg.model, version: pkg.version,
+              fileName: `${pkg.model}-${pkg.family}.apj`, base64: pkg.base64, sha256: pkg.sha256,
+              ...(slug[pkg.model] ? { sourceUrl: `https://www.radiolink.com/${slug[pkg.model]}_firmware` } : {}),
+            }));
+            return;
+          }
+          throw new GcsError('UNSUPPORTED', 'Download-to-library is available for betaflight, inav, ardupilot, px4 and radiolink packages; use the import endpoint for local files.');
         }
         if (method === 'POST' && sub === '/verify') {
           const { packageId } = libraryPackageIdSchema.parse(await this.readJsonBody(req));
@@ -736,27 +754,39 @@ export class LocalApiServer {
           return;
         }
         if (method === 'GET' && subPath === 'parameters/backups') {
-          this.sendJson(res, 200, { backups: this.gcs.parameters.listBackups(vKey) });
+          const deviceSerial = url.searchParams.get('deviceSerial');
+          this.sendJson(res, 200, {
+            backups: deviceSerial
+              ? this.gcs.parameters.listBackupsForDevice(deviceSerial)
+              : this.gcs.parameters.listBackups(vKey),
+          });
           return;
         }
         if (method === 'POST' && subPath === 'parameters/backup') {
           const body = await this.readJsonBody(req);
           const label = typeof body.label === 'string' ? body.label : 'snapshot';
-          this.sendJson(res, 201, this.gcs.parameters.createBackup(vKey, label));
+          const deviceSerial = typeof body.deviceSerial === 'string' && body.deviceSerial ? body.deviceSerial : undefined;
+          this.sendJson(res, 201, this.gcs.parameters.createBackup(vKey, label, deviceSerial ? { deviceSerial } : undefined));
           return;
         }
         if (method === 'POST' && subPath === 'parameters/restore') {
-          const body = z.object({ backupId: z.string().min(1), auth: AuthSchema }).parse(await this.readJsonBody(req));
-          this.sendJson(res, 200, await this.gcs.parameters.restoreBackup(vKey, body.backupId, body.auth));
+          const body = z.object({
+            backupId: z.string().min(1),
+            auth: AuthSchema,
+            deviceSerial: z.string().max(128).optional(),
+          }).parse(await this.readJsonBody(req));
+          this.sendJson(res, 200, await this.gcs.parameters.restoreBackup(vKey, body.backupId, body.auth, body.deviceSerial));
           return;
         }
         if (method === 'POST' && subPath === 'parameters/restore-preview') {
           const body = z.strictObject({
             backupId: z.string().min(1),
             includeCategories: z.array(z.enum(['identity', 'calibration', 'actuator', 'safety', 'general'])).optional(),
+            deviceSerial: z.string().max(128).optional(),
           }).parse(await this.readJsonBody(req));
           this.sendJson(res, 200, this.gcs.parameters.previewRestore(vKey, body.backupId, {
             ...(body.includeCategories ? { includeCategories: body.includeCategories } : {}),
+            ...(body.deviceSerial ? { deviceSerial: body.deviceSerial } : {}),
           }));
           return;
         }
@@ -766,11 +796,15 @@ export class LocalApiServer {
             selectedNames: z.array(z.string().regex(/^[A-Za-z0-9_]{1,64}$/)).max(5000).optional(),
             revision: z.string().regex(/^[a-f0-9]{64}$/i),
             includeCategories: z.array(z.enum(['identity', 'calibration', 'actuator', 'safety', 'general'])).optional(),
+            deviceSerial: z.string().max(128).optional(),
             auth: AuthSchema,
           }).parse(await this.readJsonBody(req));
           this.sendJson(res, 200, await this.gcs.parameters.applyRestore(
             vKey, body.backupId, body.selectedNames, body.revision, body.auth,
-            body.includeCategories ? { includeCategories: body.includeCategories } : undefined,
+            {
+              ...(body.includeCategories ? { includeCategories: body.includeCategories } : {}),
+              ...(body.deviceSerial ? { deviceSerial: body.deviceSerial } : {}),
+            },
           ));
           return;
         }

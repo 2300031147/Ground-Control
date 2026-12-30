@@ -106,7 +106,9 @@ export const inavProbeSchema = z.strictObject({
   expectedVersion: z.string().regex(/^\d+\.\d+\.\d+$/).optional(),
   expectedTarget: z.string().regex(/^[A-Z0-9][A-Z0-9_-]{2,63}$/i).optional(),
   expectedBoardId: z.string().regex(/^[A-Z0-9]{4}$/i).optional(),
-  expectedManufacturer: z.string().regex(/^[A-Z0-9]{4}$/i).optional(),
+  // INAV MSP_BOARD_INFO does not report a manufacturer string; this is accepted as
+  // selection context and only compared when the firmware actually reports one.
+  expectedManufacturer: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 _-]{1,63}$/).optional(),
   timeoutMs: z.number().int().min(500).max(15000).default(3500),
 });
 
@@ -288,11 +290,15 @@ export async function probeInavStartup(body: unknown, options?: ProbeMspOptions)
     } else if (input.expectedBoardId) {
       missingChecks.push('board identifier');
     }
-    if (input.expectedManufacturer) {
+    // INAV MSP_BOARD_INFO carries no manufacturer string (boardIdentifier + targetName
+    // only), so a manufacturer mismatch is only enforceable when one is reported;
+    // the expected manufacturer remains display/context information otherwise. The
+    // board identifier itself is compared strictly above.
+    if (input.expectedManufacturer && boardInfo?.manufacturerId) {
       const wantMfr = input.expectedManufacturer.toUpperCase();
-      const gotMfr =
-        boardInfo?.manufacturerId || (boardInfo?.boardId?.length === 4 ? boardInfo.boardId.toUpperCase() : undefined);
-      if (gotMfr && gotMfr !== wantMfr) mismatches.push(`manufacturer ${gotMfr} != ${wantMfr}`);
+      if (boardInfo.manufacturerId.toUpperCase() !== wantMfr) {
+        mismatches.push(`manufacturer ${boardInfo.manufacturerId} != ${wantMfr}`);
+      }
     }
 
     const status: MspStartupStatus = !responded

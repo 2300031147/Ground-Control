@@ -914,7 +914,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_KAKUTEH7.hex",
           "bytes": 1845025,
-          "sha256": "2b59890feabffd13f4116fc52ed010eeaa5c896b328eb78a8a9ea186e1e4c1f6"
+          "sha256": "2b59890feabffd13f4116fc52ed010eeaa5c896b328eb78a8a9ea186e1e4c1f6",
+          "boardIdentifier": "KTH7"
         },
         "ardupilot": {
           "target": "KakuteH7",
@@ -1139,7 +1140,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_KAKUTEH7WING.hex",
           "bytes": 1858470,
-          "sha256": "a5471c177b34efa7dbc40399e2c96c0b71f5ba7265ec1c813d8780422462912c"
+          "sha256": "a5471c177b34efa7dbc40399e2c96c0b71f5ba7265ec1c813d8780422462912c",
+          "boardIdentifier": "KH7W"
         },
         "ardupilot": {
           "target": "KakuteH7-Wing",
@@ -1210,7 +1212,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_KAKUTEF7.hex",
           "bytes": 1787224,
-          "sha256": "2e6a9d30bee125b57f3c41593378beebaf9b3760bf276e0371996e257461629c"
+          "sha256": "2e6a9d30bee125b57f3c41593378beebaf9b3760bf276e0371996e257461629c",
+          "boardIdentifier": "KF7M"
         },
         "ardupilot": {
           "target": "KakuteF7",
@@ -1337,7 +1340,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_KAKUTEF4.hex",
           "bytes": 1695391,
-          "sha256": "cef123131b88dec837f79e90276279b0053c169a86182cccabb86c6cb3be321a"
+          "sha256": "cef123131b88dec837f79e90276279b0053c169a86182cccabb86c6cb3be321a",
+          "boardIdentifier": "KTV2"
         },
         "ardupilot": {
           "target": "KakuteF4",
@@ -1429,7 +1433,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_KAKUTEF4WING.hex",
           "bytes": 1732471,
-          "sha256": "3a4f59699f91d3988bd253b33d675cfd4e6c5106a918905df42121de88d133f5"
+          "sha256": "3a4f59699f91d3988bd253b33d675cfd4e6c5106a918905df42121de88d133f5",
+          "boardIdentifier": "F4WI"
         }
       }
     },
@@ -1785,7 +1790,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_MATEKF405TE.hex",
           "bytes": 1756048,
-          "sha256": "644c4d077a6e189d460e9192a5dcea40c8f8f03d82072810c4c292386bce32fe"
+          "sha256": "644c4d077a6e189d460e9192a5dcea40c8f8f03d82072810c4c292386bce32fe",
+          "boardIdentifier": "MF4T"
         },
         "ardupilot": {
           "target": "MatekF405-TE",
@@ -1850,7 +1856,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_MATEKF405TE.hex",
           "bytes": 1756048,
-          "sha256": "644c4d077a6e189d460e9192a5dcea40c8f8f03d82072810c4c292386bce32fe"
+          "sha256": "644c4d077a6e189d460e9192a5dcea40c8f8f03d82072810c4c292386bce32fe",
+          "boardIdentifier": "MF4T"
         },
         "ardupilot": {
           "target": "MatekF405-TE",
@@ -1915,7 +1922,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_MATEKF405TE.hex",
           "bytes": 1756048,
-          "sha256": "644c4d077a6e189d460e9192a5dcea40c8f8f03d82072810c4c292386bce32fe"
+          "sha256": "644c4d077a6e189d460e9192a5dcea40c8f8f03d82072810c4c292386bce32fe",
+          "boardIdentifier": "MF4T"
         },
         "ardupilot": {
           "target": "MatekF405-TE",
@@ -2174,7 +2182,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_MATEKF405.hex",
           "bytes": 1757494,
-          "sha256": "e0cab3e31f05eb6e53d4f75fd3369bc90b02297baecb4182532b34bc28972017"
+          "sha256": "e0cab3e31f05eb6e53d4f75fd3369bc90b02297baecb4182532b34bc28972017",
+          "boardIdentifier": "MKF4"
         },
         "ardupilot": {
           "target": "MatekF405-STD",
@@ -2238,7 +2247,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_MATEKF405SE.hex",
           "bytes": 1762219,
-          "sha256": "fb08217cd1c574c42b05381f61a9de6a03543922c43c3fdb45ab5a55c7a833d5"
+          "sha256": "fb08217cd1c574c42b05381f61a9de6a03543922c43c3fdb45ab5a55c7a833d5",
+          "boardIdentifier": "MF4S"
         },
         "ardupilot": {
           "target": "MatekF405-Wing",
@@ -2302,7 +2312,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_MATEKF405CAN.hex",
           "bytes": 1748671,
-          "sha256": "c2934a246c0099e68dec7ff2520d033cb195d75026a3bcb9f2293610900c630d"
+          "sha256": "c2934a246c0099e68dec7ff2520d033cb195d75026a3bcb9f2293610900c630d",
+          "boardIdentifier": "MF4C"
         },
         "ardupilot": {
           "target": "MatekF405-CAN",
@@ -2366,7 +2377,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_MATEKF722SE.hex",
           "bytes": 1323797,
-          "sha256": "d252bcd7a1e719392610066851a0dbda5a6edbf52394914b61f6162bb7350624"
+          "sha256": "d252bcd7a1e719392610066851a0dbda5a6edbf52394914b61f6162bb7350624",
+          "boardIdentifier": "MF7M"
         }
       }
     },
@@ -2426,7 +2438,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_MATEKF765.hex",
           "bytes": 1816164,
-          "sha256": "1395a5c0b5370a60b846bc7b986925fabe801c05e7a724ab5c2e598683e438f7"
+          "sha256": "1395a5c0b5370a60b846bc7b986925fabe801c05e7a724ab5c2e598683e438f7",
+          "boardIdentifier": "M7SE"
         },
         "ardupilot": {
           "target": "MatekF765-Wing",
@@ -2567,7 +2580,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_MATEKH743.hex",
           "bytes": 1867600,
-          "sha256": "5ef718a2bab674339415082bbf0bb8b8dff1ef5322435ebac5f05876f74f9825"
+          "sha256": "5ef718a2bab674339415082bbf0bb8b8dff1ef5322435ebac5f05876f74f9825",
+          "boardIdentifier": "H743"
         },
         "ardupilot": {
           "target": "MatekH743",
@@ -2663,7 +2677,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_SPEEDYBEEF405V3.hex",
           "bytes": 1738816,
-          "sha256": "d1be28e2a6413ba46392c8834db23eb57645e6943d176bd3bb9d60acfb44ec25"
+          "sha256": "d1be28e2a6413ba46392c8834db23eb57645e6943d176bd3bb9d60acfb44ec25",
+          "boardIdentifier": "SB43"
         },
         "ardupilot": {
           "target": "speedybeef4v3",
@@ -2728,7 +2743,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_SPEEDYBEEF405V4.hex",
           "bytes": 1758727,
-          "sha256": "ad19c350ad03f123117e4b0b8db69d1e0ef873f347d223851296501fe1f9af69"
+          "sha256": "ad19c350ad03f123117e4b0b8db69d1e0ef873f347d223851296501fe1f9af69",
+          "boardIdentifier": "SB44"
         },
         "ardupilot": {
           "target": "speedybeef4v4",
@@ -2851,7 +2867,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_SPEEDYBEEF405MINI.hex",
           "bytes": 1737352,
-          "sha256": "110e34d2324f4b9bf4f6aad3d6040ca39bcb1a9c3f3519ed8f1865551f71862a"
+          "sha256": "110e34d2324f4b9bf4f6aad3d6040ca39bcb1a9c3f3519ed8f1865551f71862a",
+          "boardIdentifier": "SF4M"
         },
         "ardupilot": {
           "target": "SpeedyBeeF405Mini",
@@ -2916,7 +2933,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_SPEEDYBEEF405WING.hex",
           "bytes": 1759823,
-          "sha256": "05740e09635f8a957928ee53b2e0cc919d1b8a1843c56339ddc15803c9c10874"
+          "sha256": "05740e09635f8a957928ee53b2e0cc919d1b8a1843c56339ddc15803c9c10874",
+          "boardIdentifier": "SP4W"
         },
         "ardupilot": {
           "target": "SpeedyBeeF405WING",
@@ -2979,7 +2997,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_SPEEDYBEEF405WINGV2.hex",
           "bytes": 1751506,
-          "sha256": "2644d50e0c0b79feed4a914060a0039401de83686fbcbeb0afaba16b9d2f6eed"
+          "sha256": "2644d50e0c0b79feed4a914060a0039401de83686fbcbeb0afaba16b9d2f6eed",
+          "boardIdentifier": "SP4W"
         }
       }
     },
@@ -3010,7 +3029,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_SPEEDYBEEF405AIO.hex",
           "bytes": 1748581,
-          "sha256": "ed5e5b3f573f75d7596184f8f4bb733c03290fefb637dda701a2534648795c5b"
+          "sha256": "ed5e5b3f573f75d7596184f8f4bb733c03290fefb637dda701a2534648795c5b",
+          "boardIdentifier": "SF4A"
         },
         "ardupilot": {
           "target": "SpeedyBeeF405AIO",
@@ -3072,7 +3092,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_SPEEDYBEEF7V3.hex",
           "bytes": 1319988,
-          "sha256": "714ca6e6fc5db4d8534492354bdb82489d846df96eb8c16c33ab8bac67efafd8"
+          "sha256": "714ca6e6fc5db4d8534492354bdb82489d846df96eb8c16c33ab8bac67efafd8",
+          "boardIdentifier": "SB73"
         }
       }
     },
@@ -3102,7 +3123,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_SPEEDYBEEF7MINI.hex",
           "bytes": 1315062,
-          "sha256": "8afca0621af9917f804944aaae7c488f60d754d27473d8394e6197a10a887cd3"
+          "sha256": "8afca0621af9917f804944aaae7c488f60d754d27473d8394e6197a10a887cd3",
+          "boardIdentifier": "SBMN"
         }
       }
     },
@@ -3159,7 +3181,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_SPEEDYBEEF745AIO.hex",
           "bytes": 1780373,
-          "sha256": "287e56a66eafe46579b233de1d978e4a59cf9070b7ba0995c6e6274abcb08d22"
+          "sha256": "287e56a66eafe46579b233de1d978e4a59cf9070b7ba0995c6e6274abcb08d22",
+          "boardIdentifier": "SB73"
         }
       }
     },
@@ -3196,7 +3219,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_IFLIGHT_BLITZ_F722.hex",
           "bytes": 1317140,
-          "sha256": "2a143facbbf55c5cdafa82543760602998f72430e9b282d085eb7f49970e6f74"
+          "sha256": "2a143facbbf55c5cdafa82543760602998f72430e9b282d085eb7f49970e6f74",
+          "boardIdentifier": "IFF7"
         }
       }
     },
@@ -3225,7 +3249,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_IFLIGHT_BLITZ_F7_PRO.hex",
           "bytes": 1311372,
-          "sha256": "8ef2f140907e044cf2bb45d8b4670db9ba80848d999429f721f28840682c3bc0"
+          "sha256": "8ef2f140907e044cf2bb45d8b4670db9ba80848d999429f721f28840682c3bc0",
+          "boardIdentifier": "IFBL"
         }
       }
     },
@@ -3372,7 +3397,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_IFLIGHT_BLITZ_H7_PRO.hex",
           "bytes": 1864209,
-          "sha256": "89335e853aad429285b00b5c188212d9852e06bab6c037186645e9628ddb856e"
+          "sha256": "89335e853aad429285b00b5c188212d9852e06bab6c037186645e9628ddb856e",
+          "boardIdentifier": "IB7P"
         },
         "ardupilot": {
           "target": "BlitzH743Pro",
@@ -3499,7 +3525,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_IFLIGHT_2RAW_H743.hex",
           "bytes": 1815963,
-          "sha256": "cc6a41f43c83c02a1465ff218726626ceee3d28da47f89fc9e0c0b44ab8c0de3"
+          "sha256": "cc6a41f43c83c02a1465ff218726626ceee3d28da47f89fc9e0c0b44ab8c0de3",
+          "boardIdentifier": "2RH7"
         }
       },
       "warnings": [
@@ -3610,7 +3637,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_FOXEERF405V2.hex",
           "bytes": 1743832,
-          "sha256": "f3fd41ca9329a47c21b8641f222d0056b64b4a413df9c03a0a9baba538a82d39"
+          "sha256": "f3fd41ca9329a47c21b8641f222d0056b64b4a413df9c03a0a9baba538a82d39",
+          "boardIdentifier": "FX42"
         },
         "ardupilot": {
           "target": "FoxeerF405v2",
@@ -3702,7 +3730,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_FOXEERF722V4.hex",
           "bytes": 1317500,
-          "sha256": "e1e27081f2d4816bcc9e87e1a93ce1663a29943b59489a8bc1b5d49eb6e50070"
+          "sha256": "e1e27081f2d4816bcc9e87e1a93ce1663a29943b59489a8bc1b5d49eb6e50070",
+          "boardIdentifier": "FX74"
         }
       }
     },
@@ -3731,7 +3760,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_FOXEERF722DUAL.hex",
           "bytes": 1305943,
-          "sha256": "f83e67d06609a60d8f6598270f45f11cc549bc0f13c198bedeb2a16acc78c50c"
+          "sha256": "f83e67d06609a60d8f6598270f45f11cc549bc0f13c198bedeb2a16acc78c50c",
+          "boardIdentifier": "FXF7"
         }
       }
     },
@@ -3760,7 +3790,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_FOXEERF745AIO.hex",
           "bytes": 1766720,
-          "sha256": "2bcb1b542472dde17fbcc998cd98e1616108bc43c050768b34aa7e7cd3351264"
+          "sha256": "2bcb1b542472dde17fbcc998cd98e1616108bc43c050768b34aa7e7cd3351264",
+          "boardIdentifier": "FXF5"
         }
       }
     },
@@ -3819,7 +3850,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_FOXEERH743.hex",
           "bytes": 1835194,
-          "sha256": "e6532a988594465188ccae5164332107e84dfd00895e6cce1171b4fe4f69917b"
+          "sha256": "e6532a988594465188ccae5164332107e84dfd00895e6cce1171b4fe4f69917b",
+          "boardIdentifier": "F743"
         },
         "ardupilot": {
           "target": "FoxeerH743v1",
@@ -3881,7 +3913,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_HGLRCF405V2.hex",
           "bytes": 1735756,
-          "sha256": "e0cccad022ca2a36976f49f9eae23dd7beb419f11f0527017dbaabb103c8e71a"
+          "sha256": "e0cccad022ca2a36976f49f9eae23dd7beb419f11f0527017dbaabb103c8e71a",
+          "boardIdentifier": "HGF4"
         }
       }
     },
@@ -3909,7 +3942,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_HGLRCF722.hex",
           "bytes": 1312812,
-          "sha256": "2bb686b3f9aaf47f066f507ca90c22efc56af85653a566f416f1a994df1b17bc"
+          "sha256": "2bb686b3f9aaf47f066f507ca90c22efc56af85653a566f416f1a994df1b17bc",
+          "boardIdentifier": "HGF7"
         }
       }
     },
@@ -3940,7 +3974,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_FLYWOOF405PRO.hex",
           "bytes": 1750161,
-          "sha256": "67af3793f6fdbdd4270e2ac7885385dea3f31bdc3da7a879d3d4f3222cc798ed"
+          "sha256": "67af3793f6fdbdd4270e2ac7885385dea3f31bdc3da7a879d3d4f3222cc798ed",
+          "boardIdentifier": "F4PR"
         },
         "ardupilot": {
           "target": "FlywooF405Pro",
@@ -4032,7 +4067,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_FLYWOOF722PRO.hex",
           "bytes": 1320605,
-          "sha256": "c88e3054e2b313ed7785b08e6e51b65b052fc99cb588411ccf3248fdc62170c3"
+          "sha256": "c88e3054e2b313ed7785b08e6e51b65b052fc99cb588411ccf3248fdc62170c3",
+          "boardIdentifier": "FWF7"
         }
       }
     },
@@ -4061,7 +4097,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_FLYWOOF7DUAL.hex",
           "bytes": 1308955,
-          "sha256": "2fb53681d390871726dc5eb4939186c4b64448cd541b5170ef617c8b27602037"
+          "sha256": "2fb53681d390871726dc5eb4939186c4b64448cd541b5170ef617c8b27602037",
+          "boardIdentifier": "FWF7"
         }
       }
     },
@@ -4092,7 +4129,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_FLYWOOF745.hex",
           "bytes": 1793288,
-          "sha256": "7e5023797f5f35e14fba35d0ffcc16b895ac43877bc71e3c30f317dc9d02fc16"
+          "sha256": "7e5023797f5f35e14fba35d0ffcc16b895ac43877bc71e3c30f317dc9d02fc16",
+          "boardIdentifier": "FWF7"
         },
         "ardupilot": {
           "target": "FlywooF745",
@@ -4221,7 +4259,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_FLYWOOH743PRO.hex",
           "bytes": 1853671,
-          "sha256": "f21f9e89a26766d587b9899b5f71ae3a5fa4f0837d4d9f7fa7c92a3f70e01496"
+          "sha256": "f21f9e89a26766d587b9899b5f71ae3a5fa4f0837d4d9f7fa7c92a3f70e01496",
+          "boardIdentifier": "FWH7"
         },
         "ardupilot": {
           "target": "FlywooH743Pro",
@@ -4412,7 +4451,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_MAMBAF405_2022A.hex",
           "bytes": 1747628,
-          "sha256": "beaee0ecf312b27704736712872947edaef8115b8902ba2a808b8323cdef7347"
+          "sha256": "beaee0ecf312b27704736712872947edaef8115b8902ba2a808b8323cdef7347",
+          "boardIdentifier": "M42B"
         },
         "ardupilot": {
           "target": "MambaF405-2022",
@@ -4507,7 +4547,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_MAMBAF722.hex",
           "bytes": 1314260,
-          "sha256": "f3d24e92b2db76942da313add53dd5cf2875dbdf32b16b10f5c55d3153425098"
+          "sha256": "f3d24e92b2db76942da313add53dd5cf2875dbdf32b16b10f5c55d3153425098",
+          "boardIdentifier": "MBF7"
         }
       }
     },
@@ -4536,7 +4577,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_MAMBAF722_2022A.hex",
           "bytes": 1320155,
-          "sha256": "2eb207ba3bd562e26a73896fd059f37360638559617e84ec63ef73497b34b12b"
+          "sha256": "2eb207ba3bd562e26a73896fd059f37360638559617e84ec63ef73497b34b12b",
+          "boardIdentifier": "M72B"
         }
       }
     },
@@ -4594,7 +4636,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_MAMBAF722_WING.hex",
           "bytes": 1317341,
-          "sha256": "e3f2c4e8ca6e640ef893aa5f2dc17b96d80221fac2cf0be5121fc395e3909b1c"
+          "sha256": "e3f2c4e8ca6e640ef893aa5f2dc17b96d80221fac2cf0be5121fc395e3909b1c",
+          "boardIdentifier": "M72W"
         }
       }
     },
@@ -4625,7 +4668,8 @@
           "version": "9.1.0",
           "file": "inav_9.1.0_MAMBAH743.hex",
           "bytes": 1843413,
-          "sha256": "d39e144ea9569b75e29e6538483325827a301886c3d0b62750d3fd3125c163b2"
+          "sha256": "d39e144ea9569b75e29e6538483325827a301886c3d0b62750d3fd3125c163b2",
+          "boardIdentifier": "M743"
         },
         "ardupilot": {
           "target": "MambaH743v4",

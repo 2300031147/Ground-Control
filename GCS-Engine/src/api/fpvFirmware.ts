@@ -5,6 +5,7 @@ import { download, githubFirmwareAsset } from './downloads.js';
 import {
   blockedRecoveryBoards,
   hardwareDbSummary,
+  inavTargetIdentity,
   recoveryImage,
   recoveryImages,
   recoverySelection,
@@ -28,6 +29,10 @@ interface Release {
   file: string;
   sha256: string;
   bytes: number;
+  /** INAV MSP board identifier from the reviewed hardware catalog, when recorded. */
+  boardIdentifier?: string;
+  /** Manufacturer display name from the reviewed hardware catalog. */
+  manufacturer?: string;
 }
 
 // Only stable, target-specific artifacts. A processor-only image does not identify a board.
@@ -44,7 +49,13 @@ function parseReleases(stack: Stack, data: unknown) {
       const bf = /^(STM32F[47]\d\d)_([A-Z0-9][A-Z0-9_-]{2,63})$/.exec(board);
       const target = stack === 'betaflight' ? bf?.[2] : board.toUpperCase();
       if (!target || !/^[A-Za-z0-9_-]+$/.test(board) || !/^[A-Z0-9][A-Z0-9_-]{2,63}$/.test(target)) continue;
-      items.push({ version, target, file: name, bytes: size, sha256: digest.slice(7), mcu: bf?.[1] });
+      // INAV identity (board identifier + manufacturer) from the reviewed hardware
+      // catalog, threaded through selection → install → post-reboot MSP verification.
+      const inavIdentity = stack === 'inav' ? inavTargetIdentity(target) : {};
+      items.push({
+        version, target, file: name, bytes: size, sha256: digest.slice(7), mcu: bf?.[1],
+        ...inavIdentity,
+      });
     }
   }
   return items;

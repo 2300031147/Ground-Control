@@ -485,6 +485,74 @@ export class ExternalFlashDfuAdapter implements DfuStorageAdapter {
   }
 }
 
+export type RecoveryMethod = 'single-region' | 'multi-region' | 'blocked';
+
+export interface RecoveryMethodSelection {
+  method: RecoveryMethod;
+  reasons: string[];
+}
+
+/**
+ * Automatically selects the recovery method from the verified detected layout and
+ * the parsed package, before any erase:
+ * - 'blocked' when no writable region exists, the package is empty, or a payload
+ *   targets blocked/unsupported storage;
+ * - 'multi-region' when external flash, dual-bank internal flash, multiple payloads,
+ *   or a payload spanning both banks is involved (per-region adapters then validate,
+ *   program external-before-internal, and verify every region);
+ * - 'single-region' only for one internal single-bank payload on a single-bank region.
+ */
+export function selectRecoveryMethod(
+  detection: DfuStorageDetection,
+  payloads: readonly MultiRegionPayload[],
+): RecoveryMethodSelection {
+  const writable = [...detection.internal, ...detection.external];
+  if (!payloads.length) {
+    return { method: 'blocked', reasons: ['No firmware payload supplied.'] };
+  }
+  if (!writable.length) {
+    return {
+      method: 'blocked',
+      reasons: ['No readable, erasable, writable DFU storage region detected. Unsupported memory layout — recovery blocked.'],
+    };
+  }
+  for (const payload of payloads) {
+    const blockedHit = detection.blocked.find(
+      (b) => payload.address >= b.baseAddress && payload.address < b.baseAddress + b.size,
+    );
+    if (blockedHit) {
+      return { method: 'blocked', reasons: [`Payload ${payload.id} targets blocked storage "${blockedHit.name}": ${blockedHit.blockReason}`] };
+    }
+    const routed = writable.some(
+      (r) => payload.address >= r.baseAddress && payload.address < r.baseAddress + r.size &&
+        ((payload.destination === 'internal') === (r.kind === 'internal-single-bank' || r.kind === 'internal-dual-bank')),
+    );
+    if (!routed) {
+      return { method: 'blocked', reasons: [`No supported ${payload.destination} storage region detected for payload ${payload.id}.`] };
+    }
+  }
+
+  const reasons: string[] = [];
+  if (detection.hasExternalFlash) reasons.push('External flash detected — multi-region programming (external first, internal last) required.');
+  if (detection.hasDualBank) reasons.push('Dual-bank internal flash detected — bank-aware multi-region validation required.');
+  if (payloads.length > 1) reasons.push(`${payloads.length} payload regions supplied — each validated and verified independently.`);
+  if (payloads.some((p) => p.destination === 'external')) reasons.push('Package contains an external-flash payload.');
+  const spansBanks = detection.internal.some((r) => {
+    const bank2 = r.bankSummary?.bank2Range;
+    if (!bank2) return false;
+    return payloads.some(
+      (p) => p.destination === 'internal' && p.address < bank2[1] && p.address + p.size > bank2[0],
+    );
+  });
+  if (spansBanks) reasons.push('Internal payload spans both flash banks — dual-bank handling required.');
+
+  if (reasons.length) return { method: 'multi-region', reasons };
+  return {
+    method: 'single-region',
+    reasons: ['Single internal single-bank region and one internal payload — single-region application flow applies.'],
+  };
+}
+
 export function selectDfuStorageAdapter(region: DfuStorageRegion): DfuStorageAdapter {
   if (region.kind === 'internal-single-bank') return new InternalSingleBankDfuAdapter();
   if (region.kind === 'internal-dual-bank') return new InternalDualBankDfuAdapter();

@@ -518,6 +518,27 @@ export default function BootloaderRecovery({
     setConfirmBl(false);
   }
 
+  function checkHc32Restored() {
+    if (!selected) return;
+    // Guided HC32 recovery finished externally (QGC/MP Bootloader Update or SWD/ISP):
+    // reuse the restored-bootloader poll + handoff below to detect the serial
+    // bootloader and continue into the RadioLink firmware wizard with the model hint.
+    setVerifiedInfo({
+      serial: '',
+      target: selected.target,
+      model: selected.model,
+      boardId: selected.boardId,
+      stack: 'radiolink',
+      expectedUsbIds: selected.bootloaderUsbIds,
+      baselinePaths: [],
+      bootRequested: false,
+    });
+    setOutcome(
+      `Waiting for restored ${selected.model} serial bootloader (${selected.bootloaderUsbIds.join(', ').toUpperCase()}) after manufacturer recovery…`,
+    );
+    setSerialMatch(undefined);
+  }
+
   async function verifyHc32Local() {
     if (!selected || !isHc32 || !hc32File) throw Error('Select an HC32F4A0 RadioLink target and local .bin file.');
     const b64 = await base64(hc32File);
@@ -858,6 +879,17 @@ export default function BootloaderRecovery({
               <p>{hc32Result.note}</p>
             </div>
           )}
+          <div className="tool-row">
+            <button disabled={busy} onClick={() => run(async () => { checkHc32Restored(); return 'Checking for the restored serial bootloader…'; })}>
+              Check for restored bootloader and continue
+            </button>
+          </div>
+          <p>
+            After completing the official procedure externally, connect the controller by USB (without holding
+            BOOT) and use this check: a uniquely detected {selected.model} serial bootloader
+            ({selected.bootloaderUsbIds.join(', ').toUpperCase()}) continues straight into RadioLink firmware
+            installation with the model locked. Ambiguous or conflicting labels stay blocked.
+          </p>
         </Section>
       )}
 

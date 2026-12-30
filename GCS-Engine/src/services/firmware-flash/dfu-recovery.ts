@@ -64,6 +64,8 @@ function buildProfilesForBoard(board: HardwareBoard) {
       stack: 'inav' as const,
       version: inav.version,
       target: inav.target,
+      manufacturer: board.manufacturer,
+      ...(inav.boardIdentifier ? { boardIdentifier: inav.boardIdentifier } : {}),
       file: inav.file,
       bytes: inav.bytes,
       sha256: inav.sha256,
@@ -112,6 +114,8 @@ export interface RecoveryImageEntry {
   target: string;
   mcu?: string;
   manufacturer?: string;
+  /** INAV MSP_BOARD_INFO board identifier (TARGET_BOARD_IDENTIFIER), when recorded. */
+  boardIdentifier?: string;
   file: string;
   bytes: number;
   sha256: string;
@@ -128,6 +132,16 @@ export interface RecoveryImageEntry {
 export const recoveryImages: RecoveryImageEntry[] = hardwareCompatibilityDb.boards.flatMap(
   (b) => buildProfilesForBoard(b) as unknown as RecoveryImageEntry[],
 );
+
+/** Reviewed INAV identity for a catalog target: MSP board identifier + manufacturer display name. */
+export function inavTargetIdentity(target: string): { boardIdentifier?: string; manufacturer?: string } {
+  const entry = recoveryImages.find((r) => r.stack === 'inav' && r.target === target.toUpperCase());
+  if (!entry) return {};
+  return {
+    ...(entry.boardIdentifier ? { boardIdentifier: entry.boardIdentifier } : {}),
+    ...(entry.manufacturer ? { manufacturer: entry.manufacturer } : {}),
+  };
+}
 
 export const blockedRecoveryBoards = getBlockedRecoveryBoards();
 export const hardwareDbSummary = getHardwareDbSummary();

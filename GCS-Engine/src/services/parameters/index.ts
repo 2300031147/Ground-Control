@@ -95,6 +95,8 @@ export interface RestorePreview {
   currentFirmwareVersion: string | null;
   backupFamily: string | null;
   currentFamily: string | null;
+  /** Physical USB serial stamped on the backup, when recorded. */
+  backupDeviceSerial?: string | null;
   /** False when a backup parameter is absent from current firmware or the firmware family differs. */
   compatible: boolean;
   note: string;
@@ -436,7 +438,7 @@ export class ParameterService implements ManagedService {
     };
   }
 
-  createBackup(vehicleKey: VehicleKey, label = 'snapshot'): ParameterBackupRecord {
+  createBackup(vehicleKey: VehicleKey, label = 'snapshot', opts?: { deviceSerial?: string }): ParameterBackupRecord {
     const session = this.vehicles.getSession(vehicleKey);
     const params: Record<string, { value: number; wireType: number }> = {};
     for (const p of session.parameterCache.values()) {
@@ -451,6 +453,7 @@ export class ParameterService implements ManagedService {
       params,
       firmwareVersion: session.identity.firmwareVersion?.formatted ?? null,
       firmwareFamily: session.adapter.family ?? session.identity.firmwareFamily ?? null,
+      deviceSerial: opts?.deviceSerial ?? null,
     };
     this.repos.saveParameterBackup(rec);
     return rec;
@@ -458,6 +461,27 @@ export class ParameterService implements ManagedService {
 
   listBackups(vehicleKey?: VehicleKey) {
     return this.repos.listParameterBackups(vehicleKey);
+  }
+
+  /** Backups captured against a physical controller USB serial, newest first. */
+  listBackupsForDevice(deviceSerial: string) {
+    return this.repos.listParameterBackupsByDevice(deviceSerial);
+  }
+
+  /**
+   * A backup belongs to the current vehicle when vehicle keys match, or when the
+   * presented physical USB serial matches the serial stamped at backup time (the
+   * same controller under a new link/vehicle key after firmware installation).
+   */
+  private assertBackupIdentity(
+    backup: ParameterBackupRecord,
+    vehicleKey: VehicleKey,
+    deviceSerial?: string,
+  ): void {
+    if (backup.vehicleKey === vehicleKey) return;
+    if (backup.deviceSerial && deviceSerial &&
+        backup.deviceSerial.trim().toLowerCase() === deviceSerial.trim().toLowerCase()) return;
+    throw new GcsError('VALIDATION_ERROR', 'Backup belongs to another vehicle');
   }
 
   compareParameters(
@@ -487,6 +511,7 @@ export class ParameterService implements ManagedService {
     vehicleKey: VehicleKey,
     backupId: string,
     auth: AuthorizationContext,
+    deviceSerial?: string,
   ): Promise<{ restored: string[]; skippedReadOnly: string[]; failed: Array<{ name: string; error: string }> }> {
     this.security.assertAuthorized(auth, `param_restore:${backupId}`, vehicleKey);
     const backup = this.repos.getParameterBackup(backupId);
@@ -495,7 +520,7 @@ export class ParameterService implements ManagedService {
     }
     const session = this.vehicles.getSession(vehicleKey);
 
-    if (backup.vehicleKey !== vehicleKey) throw new GcsError('VALIDATION_ERROR', 'Backup belongs to another vehicle');
+    this.assertBackupIdentity(backup, vehicleKey, deviceSerial);
     const restored: string[] = [];
     const skippedReadOnly: string[] = [];
     const failed: Array<{ name: string; error: string }> = [];
@@ -526,14 +551,16 @@ export class ParameterService implements ManagedService {
    * vehicle's current (completely synced) parameters under the selective
    * policy in ./restore.ts. Writes nothing.
    */
-  previewRestore(vehicleKey: VehicleKey, backupId: string, opts?: BuildRestorePlanOptions): RestorePreview {
+  previewRestore(
+    vehicleKey: VehicleKey,
+    backupId: string,
+    opts?: BuildRestorePlanOptions & { deviceSerial?: string },
+  ): RestorePreview {
     const backup = this.repos.getParameterBackup(backupId);
     if (!backup) {
       throw new GcsError('VALIDATION_ERROR', `Parameter backup '${backupId}' not found`);
     }
-    if (backup.vehicleKey !== vehicleKey) {
-      throw new GcsError('VALIDATION_ERROR', 'Backup belongs to another vehicle');
-    }
+    this.assertBackupIdentity(backup, vehicleKey, opts?.deviceSerial);
     const session = this.vehicles.getSession(vehicleKey);
     const params = this.listParameters(vehicleKey);
     if (!params.length || session.parameterCountExpected == null ||
@@ -584,6 +611,7 @@ export class ParameterService implements ManagedService {
       currentFirmwareVersion: session.identity.firmwareVersion?.formatted ?? null,
       backupFamily,
       currentFamily,
+      backupDeviceSerial: backup.deviceSerial ?? null,
       compatible,
       note,
     };
@@ -602,11 +630,14 @@ export class ParameterService implements ManagedService {
     selectedNames: readonly string[] | undefined,
     revision: string,
     auth: AuthorizationContext,
-    options?: { includeCategories?: readonly RestoreParameterCategory[] },
+    options?: { includeCategories?: readonly RestoreParameterCategory[]; deviceSerial?: string },
   ): Promise<RestorationReport> {
     const startedAtMs = Date.now();
     this.security.assertAuthorized(auth, `param_restore:${backupId}`, vehicleKey);
-    const fresh = this.previewRestore(vehicleKey, backupId, { includeCategories: options?.includeCategories });
+    const fresh = this.previewRestore(vehicleKey, backupId, {
+      includeCategories: options?.includeCategories,
+      deviceSerial: options?.deviceSerial,
+    });
     if (fresh.revision !== revision || this.importing.has(vehicleKey)) {
       throw new GcsError('CONFLICT', 'Review the current parameter changes before applying');
     }

@@ -174,3 +174,45 @@ test('MspStartupCheck renders INAV expected package and separate-reporting note 
   assert.match(html, /No configuration-changing commands/);
   assert.match(html, /Retry automatic verification/);
 });
+
+test('evaluateInavStartupOutcome distinguishes verified, incorrect firmware, communication failure and missing sensors', () => {
+  const expectedWithManufacturer = { ...expected, manufacturer: 'Matek' };
+
+  // Verified: firmware confirmed; absent manufacturer (INAV does not report it) must not block.
+  const verified = evaluateInavStartupOutcome(probe(), expectedWithManufacturer);
+  assert.equal(verified.classification, 'verified');
+  assert.equal(verified.firmware.state, 'confirmed');
+  assert.equal(verified.sensorHealth.state, 'healthy');
+
+  // Incorrect firmware: version mismatch stays incorrect even with healthy sensors.
+  const incorrect = evaluateInavStartupOutcome(
+    probe({ firmware: { status: 'mismatch', variant: 'INAV', version: '8.0.1', boardId: 'MTKS', targetName: 'MATEKF405TE', matchesExpected: false, mismatchReason: 'version 8.0.1 != 9.1.0', autoReflashAllowed: false } }),
+    expectedWithManufacturer,
+  );
+  assert.equal(incorrect.classification, 'incorrect-firmware');
+  assert.equal(incorrect.firmware.state, 'mismatch');
+
+  // Communication failure: no MSP response at all.
+  const commFail = evaluateInavStartupOutcome(
+    probe({ responded: false, firmware: { status: 'unconfirmed', autoReflashAllowed: false }, sensorHealth: { state: 'unconfirmed' } }),
+    expectedWithManufacturer,
+  );
+  assert.equal(commFail.classification, 'communication-failure');
+
+  // Missing sensors: firmware confirmed but a selected sensor is unavailable.
+  const missingSensors = evaluateInavStartupOutcome(
+    probe({ sensorHealth: { state: 'degraded', available: ['gyro'], faults: ['accelerometer unavailable (selected but not detected)'] } }),
+    expectedWithManufacturer,
+  );
+  assert.equal(missingSensors.classification, 'missing-sensors');
+  assert.equal(missingSensors.firmware.state, 'confirmed');
+  assert.equal(missingSensors.sensorHealth.state, 'degraded');
+  assert.deepEqual(missingSensors.firmware.recoveryGuidance, []);
+
+  // Unconfirmed: MSP responded but identity fields are incomplete.
+  const incomplete = evaluateInavStartupOutcome(
+    probe({ firmware: { status: 'unconfirmed', variant: 'INAV', autoReflashAllowed: false } }),
+    expectedWithManufacturer,
+  );
+  assert.equal(incomplete.classification, 'unconfirmed');
+});

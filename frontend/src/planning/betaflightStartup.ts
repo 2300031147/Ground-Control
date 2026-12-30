@@ -11,6 +11,10 @@ export interface PostDfuMspContext {
   manufacturer?: string;
   /** Expected 4-character MSP_BOARD_INFO board identifier, when the reviewed package records one. */
   boardId?: string;
+  /** Expected MSP_BOARD_INFO hardware revision, when the reviewed package records one. */
+  hardwareRevision?: number;
+  /** INAV MSP_BOARD_INFO reports no manufacturer string; absence must not block confirmation. */
+  manufacturerOptional?: boolean;
   dfuSerial: string;
   baselinePaths: string[];
   previousPort?: string;
@@ -102,8 +106,28 @@ export interface EvaluatedMspStartup {
   state: 'confirmed' | 'mismatch' | 'unconfirmed';
   headline: string;
   detail: string;
+  /** Actionable recovery steps for mismatch/unconfirmed states; empty when confirmed. */
+  recoveryGuidance: string[];
   autoReflashAllowed: false;
 }
+
+const GUIDANCE_NO_RESPONSE = [
+  'Wait for the controller to leave DFU mode and finish booting, then unplug/replug USB without holding BOOT.',
+  'Ensure only this controller is connected, then retry the read-only verification below.',
+  'If the board never enumerates a serial port, open STM32 DFU recovery in the Firmware wizard and recheck the installed package against your saved backup.',
+  'Do not fly and do not reflash automatically — automatic reflashing stays blocked.',
+];
+const GUIDANCE_MISMATCH = (target: string) => [
+  'Do not fly with this firmware.',
+  `Disconnect USB and confirm the board silkscreen matches the installed package target (${target}) before touching it again.`,
+  'Re-enter DFU mode with the BOOT button and install only the package matching the reported board, or restore the saved backup readback.',
+  'Automatic reflashing is blocked; reinstall manually only after review.',
+];
+const GUIDANCE_INCOMPLETE = [
+  'Retry the read-only verification with only this controller connected.',
+  'Compare family, version, target and manufacturer in Betaflight Configurator against the installed package.',
+  'If identity stays incomplete, treat startup as unconfirmed: do not fly until the board is inspected.',
+];
 
 export function expectedVariantForStack(stack: 'betaflight' | 'inav'): 'BTFL' | 'INAV' {
   return stack === 'betaflight' ? 'BTFL' : 'INAV';
@@ -111,7 +135,7 @@ export function expectedVariantForStack(stack: 'betaflight' | 'inav'): 'BTFL' | 
 
 export function evaluateMspStartupOutcome(
   res: MspStartupProbeResponse,
-  expected: Pick<PostDfuMspContext, 'stack' | 'version' | 'target' | 'manufacturer'>,
+  expected: Pick<PostDfuMspContext, 'stack' | 'version' | 'target' | 'manufacturer' | 'boardId' | 'hardwareRevision' | 'manufacturerOptional'>,
 ): EvaluatedMspStartup {
   const wantVariant = expectedVariantForStack(expected.stack);
   if (!res.responded) {
@@ -121,6 +145,7 @@ export function evaluateMspStartupOutcome(
       detail:
         `No read-only MSP response received on ${res.port}. Do not automatically reflash. ` +
         'Confirm the controller exited DFU mode, wait for it to finish booting, and retry read-only verification manually.',
+      recoveryGuidance: GUIDANCE_NO_RESPONSE,
       autoReflashAllowed: false,
     };
   }
@@ -140,6 +165,13 @@ export function evaluateMspStartupOutcome(
   if (expected.manufacturer && res.manufacturerId && res.manufacturerId.toUpperCase() !== expected.manufacturer.toUpperCase()) {
     issues.push(`manufacturer ${res.manufacturerId} != ${expected.manufacturer}`);
   }
+  if (expected.boardId && res.boardId && res.boardId.toUpperCase() !== expected.boardId.toUpperCase()) {
+    issues.push(`board identifier ${res.boardId} != ${expected.boardId.toUpperCase()}`);
+  }
+  if (expected.hardwareRevision !== undefined && res.hardwareRevision !== undefined &&
+      res.hardwareRevision !== expected.hardwareRevision) {
+    issues.push(`hardware revision ${res.hardwareRevision} != ${expected.hardwareRevision}`);
+  }
 
   if (res.status === 'mismatch' || issues.length > 0 || res.matchesExpected === false) {
     return {
@@ -148,11 +180,15 @@ export function evaluateMspStartupOutcome(
       detail:
         `Reported ${reportedLabel} on ${res.port}, expected ${wantVariant} ${expected.version} · ${expected.target}. ` +
         `Mismatch: ${res.mismatchReason || issues.join('; ')}. Automatic reflashing is blocked — inspect the controller before flying.`,
+      recoveryGuidance: GUIDANCE_MISMATCH(expected.target),
       autoReflashAllowed: false,
     };
   }
 
-  const missingIdentity = !res.variant || !res.version || !reportedTargets.length;
+  const missingIdentity = !res.variant || !res.version || !reportedTargets.length ||
+    (expected.manufacturer !== undefined && expected.manufacturer !== '' && !res.manufacturerId && !expected.manufacturerOptional) ||
+    (!!expected.boardId && !res.boardId) ||
+    (expected.hardwareRevision !== undefined && res.hardwareRevision === undefined);
   if (res.status === 'unconfirmed' || missingIdentity) {
     return {
       state: 'unconfirmed',
@@ -161,6 +197,7 @@ export function evaluateMspStartupOutcome(
         `Controller responded on ${res.port} (${reportedLabel}), but full identity confirmation was incomplete` +
         (res.mismatchReason ? ` (${res.mismatchReason})` : '') +
         '. Automatic reflashing is disabled; verify target and version manually.',
+      recoveryGuidance: GUIDANCE_INCOMPLETE,
       autoReflashAllowed: false,
     };
   }
@@ -172,7 +209,10 @@ export function evaluateMspStartupOutcome(
       `Verified ${reportedLabel} on ${res.port}` +
       (res.apiVersion ? ` (MSP API ${res.apiVersion})` : '') +
       (res.manufacturerId ? ` · ${res.manufacturerId}` : '') +
+      (res.boardId ? ` · Board ID ${res.boardId}` : '') +
+      (res.hardwareRevision !== undefined ? ` · HW rev ${res.hardwareRevision}` : '') +
       '. Serial connection released cleanly.',
+    recoveryGuidance: [],
     autoReflashAllowed: false,
   };
 }

@@ -21,10 +21,11 @@ import {
   matchController,
 } from '../planning/controllerIdentity.ts';
 import type { Restart } from '../planning/dfuse.ts';
-import { Section, auth, useRead, useTask, station } from './Tools.tsx';
+import { Section, auth, useRead, useTask, station, vehicle } from './Tools.tsx';
 import ManualFirmware from './ManualFirmware.tsx';
 import FpvFirmware from './FpvFirmware.tsx';
 import { FirmwareLibraryPanel, IncompleteInstallSessions } from './FirmwareLibraryPanel.tsx';
+import DfuRecovery from './DfuRecovery.tsx';
 import BootloaderRecovery, { type RestoredBootloaderHandoff } from './BootloaderRecovery.tsx';
 import { ReleasePicker, post } from './ReleasePicker.tsx';
 import { RadioLinkPicker } from './RadioLinkPicker.tsx';
@@ -40,13 +41,15 @@ interface Session {
   radioLink: boolean;
   autoReboot?: AutoRebootInfo;
   startedAt: number;
+  /** Engine backup captured automatically before bootloader entry, when a running vehicle was connected. */
+  preUpdateBackupId?: string;
 }
 type Stage = { image: Package; review: Review; action: 'offer' | 'reinstall' | 'update' };
 const steps = ['Connect', 'Choose', 'Review', 'Install'];
 const message = (e: unknown) => (e instanceof Error ? e.message : 'Operation failed');
 const cancel = (session: string) => post('recovery/cancel', { session });
 export default function Firmware({ controller }: { controller: Vehicle | null | undefined }) {
-  const [mode, setMode] = useState<'guided' | 'manual' | 'fpv' | 'bootloader'>('guided');
+  const [mode, setMode] = useState<'guided' | 'manual' | 'fpv' | 'bootloader' | 'dfu-recovery'>('guided');
   const [restored, setRestored] = useState<RestoredBootloaderHandoff>();
   if (mode === 'bootloader') {
     return (
@@ -60,6 +63,15 @@ export default function Firmware({ controller }: { controller: Vehicle | null | 
     );
   }
   if (mode === 'fpv') return <FpvFirmware back={() => setMode('guided')} />;
+  if (mode === 'dfu-recovery')
+    return (
+      <>
+        <div className="tools">
+          <button onClick={() => setMode('guided')}>Back to guided update</button>
+        </div>
+        <DfuRecovery open />
+      </>
+    );
   if (mode === 'manual')
     return (
       <>
@@ -77,16 +89,18 @@ export default function Firmware({ controller }: { controller: Vehicle | null | 
       manual={() => setMode('manual')}
       fpv={() => setMode('fpv')}
       bootloader={() => setMode('bootloader')}
+      dfuRecovery={() => setMode('dfu-recovery')}
     />
   );
 }
-function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootloader }: {
+function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootloader, dfuRecovery }: {
   controller: Vehicle | null | undefined;
   restored?: RestoredBootloaderHandoff;
   clearRestored?: () => void;
   manual: () => void;
   fpv: () => void;
   bootloader: () => void;
+  dfuRecovery: () => void;
 }) {
   const discovery = useRead('usb', 1100);
   const devices = useRead('recovery/devices', 850);
@@ -104,6 +118,13 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
   // Ambiguous post-reboot identity (identical controllers): auto-selection stops and
   // the operator must confirm the exact physical port before probing.
   const [ambiguousIdentity, setAmbiguousIdentity] = useState<{ candidates: Device[]; reason: string } | null>(null);
+  const [backupFailed, setBackupFailed] = useState('');
+  const [backupAck, setBackupAck] = useState(false);
+  const [restorePlan, setRestorePlan] = useState<any>(null);
+  const [restoreSelected, setRestoreSelected] = useState<string[]>([]);
+  const [restoreConfirmed, setRestoreConfirmed] = useState(false);
+  const [restoreReport, setRestoreReport] = useState<any>(null);
+  const [restoreBlank, setRestoreBlank] = useState(false);
   const [chosenPort, setChosenPort] = useState('');
   const [identityConfirmed, setIdentityConfirmed] = useState(false);
   const [probe, identify] = useState<Probe>();
@@ -186,6 +207,11 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
     setAmbiguousIdentity(null);
     setChosenPort('');
     setIdentityConfirmed(false);
+    setBackupFailed('');
+    setBackupAck(false);
+    setRestorePlan(null);
+    setRestoreReport(null);
+    setRestoreBlank(false);
     setSession(undefined);
     identify(undefined);
     setStage(undefined);
@@ -216,6 +242,28 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
     setFallbackMode(false);
     setSawDetach(false);
     const canAutoReboot = !!(autoRebootEnabled && live && live.identity.trusted && live.armed === false);
+    // Automatic configuration backup BEFORE any bootloader entry: capture the complete
+    // synced parameter set against this controller's USB serial, firmware family and
+    // version. Blank/DFU-only controllers (no running vehicle) skip capture.
+    let preUpdateBackupId: string | undefined;
+    if (live) {
+      try {
+        working('Capturing complete configuration backup…');
+        const backup = await vehicle(live.identity.vehicleKey, 'parameters/backup', {
+          label: 'before-update',
+          deviceSerial: device.serialNumber,
+        });
+        preUpdateBackupId = backup.backupId as string;
+        setBackupFailed('');
+      } catch (e) {
+        if (!backupAck) {
+          setBackupFailed(message(e));
+          warn('Automatic configuration backup failed. Tick the acknowledgement below to continue without a backup, or reconnect the running vehicle and retry.');
+          working('');
+          return;
+        }
+      }
+    }
     working(canAutoReboot ? 'Sending reboot-to-bootloader and releasing USB…' : 'Releasing USB for identification…');
     try {
       const result = await post<{ session: string; autoReboot?: AutoRebootInfo }>('recovery/begin', {
@@ -250,6 +298,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
         currentVersion: live?.identity.firmwareVersion?.formatted,
         radioLink: vendor,
         autoReboot: ar,
+        ...(preUpdateBackupId ? { preUpdateBackupId } : {}),
         startedAt: Date.now(),
       });
     } catch (e) {
@@ -465,6 +514,10 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
           title={controller ? 'Disconnect the vehicle link first' : 'Open USB DFU updates and blank board recovery'}>
           Betaflight &amp; INAV{!controller && ' · DFU'}
         </button>}
+        {!session && !controller && <button disabled={busy} onClick={dfuRecovery}
+          title="Open STM32 DfuSe application, dual-bank and external-flash recovery">
+          STM32 DFU recovery
+        </button>}
         {!session && (
           <label>
             <input
@@ -574,6 +627,24 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
                   />
                   Direct USB, battery disconnected and propellers removed
                 </label>
+                {backupFailed && (
+                  <>
+                    <p role="alert">
+                      Automatic configuration backup could not be captured ({backupFailed}). The running
+                      controller's complete configuration has not been stored, so restoration after this
+                      update may be impossible.
+                    </p>
+                    <label className="fw-check">
+                      <input
+                        type="checkbox"
+                        disabled={busy}
+                        checked={backupAck}
+                        onChange={(e) => setBackupAck(e.target.checked)}
+                      />
+                      Continue without a configuration backup for this update
+                    </label>
+                  </>
+                )}
                 {live && live.identity.trusted && live.armed === false && (
                   <label className="fw-check">
                     <input
@@ -591,7 +662,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
                 <div className="tool-row">
                   <button
                     className="primary"
-                    disabled={busy || confirmed !== keyOf(device) || !!(controller && controller.armed !== false)}
+                    disabled={busy || confirmed !== keyOf(device) || !!(controller && controller.armed !== false) || (!!backupFailed && !backupAck)}
                     onClick={begin}
                   >
                     {autoRebootEnabled && live && live.identity.trusted && live.armed === false
@@ -867,6 +938,148 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
             <p role="alert">Enable USB auto-detection in Connections to verify the running version.</p>
           )}
           {(reboot || restartOverdue) && <div><button onClick={reset}>Close</button></div>}
+        </Section>
+      )}
+      {installed && reboot && session && (
+        <Section title="Configuration restoration">
+          {restoreReport ? (
+            <p role={restoreReport.complete ? 'status' : 'alert'}>
+              Restoration {restoreReport.complete ? 'complete' : 'finished with failures'}: restored{' '}
+              {restoreReport.counts?.restored ?? 0} · failed {restoreReport.counts?.failed ?? 0} · excluded{' '}
+              {restoreReport.counts?.skippedExcluded ?? 0} · missing {restoreReport.counts?.skippedMissing ?? 0}.
+              Safety backup {restoreReport.safetyBackupId}.
+              {((restoreReport.entries ?? []).filter((e: any) => e.status === 'failed') as any[]).map((e: any) => (
+                <span key={e.name}> Failed: {e.name} — {e.error}.</span>
+              ))}
+            </p>
+          ) : restorePlan ? (
+            <>
+              <p>
+                Backup firmware: {restorePlan.backupFirmwareVersion ?? 'unknown'} ({restorePlan.backupFamily ?? 'unknown'})
+                {' '}· Current: {restorePlan.currentFirmwareVersion ?? 'unknown'} ({restorePlan.currentFamily ?? 'unknown'})
+                {restorePlan.backupDeviceSerial ? ` · Controller serial ${restorePlan.backupDeviceSerial}` : ''}
+              </p>
+              <p role={restorePlan.compatible ? 'status' : 'alert'}>
+                {restorePlan.compatible ? 'Backup is compatible with the installed firmware.' : 'Backup is not fully compatible.'}{' '}
+                {restorePlan.note}
+              </p>
+              <p>
+                Restorable: {restorePlan.counts?.restorable ?? 0} · Unchanged: {restorePlan.counts?.unchanged ?? 0} · Excluded:{' '}
+                {restorePlan.counts?.excluded ?? 0} · Missing in current firmware: {restorePlan.counts?.['missing-in-current'] ?? 0}
+              </p>
+              {(restorePlan.excluded ?? []).length > 0 && (
+                <p>
+                  Excluded (never written):{' '}
+                  {(restorePlan.excluded as any[]).map((e) => `${e.name} (${e.category}${e.reason ? ': ' + e.reason : ''})`).join('; ')}
+                </p>
+              )}
+              <div style={{ maxHeight: 180, overflow: 'auto' }}>
+                {(restorePlan.entries as any[])
+                  .filter((e: any) => e.status === 'restorable')
+                  .map((e: any) => (
+                    <label key={e.name} className="fw-check">
+                      <input
+                        type="checkbox"
+                        checked={restoreSelected.includes(e.name)}
+                        onChange={(ev) =>
+                          setRestoreSelected((sel) =>
+                            ev.target.checked ? [...sel, e.name] : sel.filter((n) => n !== e.name),
+                          )
+                        }
+                      />{' '}
+                      {e.name}: {e.currentValue} → {e.backupValue}
+                    </label>
+                  ))}
+              </div>
+              <label className="fw-check">
+                <input
+                  type="checkbox"
+                  checked={restoreConfirmed}
+                  onChange={(e) => setRestoreConfirmed(e.target.checked)}
+                />
+                Restore the selected parameters now. A safety backup is taken first and every value is read-back
+                verified. Calibration, actuator/output, safety, identity and incompatible firmware-specific
+                settings are excluded and never restored automatically.
+              </label>
+              <div className="tool-row">
+                <button
+                  className="primary"
+                  disabled={busy || !restoreConfirmed || !restoreSelected.length || !auth}
+                  onClick={() =>
+                    backups.run(async () => {
+                      const vk = controller?.identity.vehicleKey;
+                      if (!vk) throw Error('Reconnect the controller so its parameters sync before restoring.');
+                      const report = await vehicle(vk, 'parameters/restore-apply', {
+                        backupId: restorePlan.backupId,
+                        selectedNames: restoreSelected,
+                        revision: restorePlan.revision,
+                        deviceSerial: session.device.serialNumber,
+                        auth,
+                      });
+                      setRestoreReport(report);
+                      return report.complete
+                        ? `Restored ${report.counts.restored} parameters, each read-back verified.`
+                        : `Restore finished with ${report.counts.failed} failure(s).`;
+                    })
+                  }
+                >
+                  Apply guided restoration ({restoreSelected.length} selected)
+                </button>
+              </div>
+            </>
+          ) : restoreBlank ? (
+            <>
+              <p role="status">
+                No previous configuration exists for this controller (serial {session.device.serialNumber}) — it
+                starts from firmware defaults. If the board is blank or unresponsive, use guided recovery:
+              </p>
+              <div className="tool-row">
+                <button onClick={dfuRecovery}>STM32 DFU recovery</button>
+                <button onClick={bootloader}>Bootloader recovery</button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p>
+                {session.preUpdateBackupId
+                  ? 'A configuration backup was captured automatically before this update.'
+                  : 'No automatic backup was captured for this session (no running vehicle was connected).'}
+                {' '}Preview shows compatibility, parameter differences and excluded calibration/output/safety
+                settings before anything is written.
+              </p>
+              <button
+                disabled={busy || !controller}
+                onClick={() =>
+                  backups.run(async () => {
+                    const vk = controller?.identity.vehicleKey;
+                    if (!vk) throw Error('Reconnect the controller so its parameters sync before restoring.');
+                    let backupId = session.preUpdateBackupId;
+                    if (!backupId) {
+                      const list: any = await vehicle(vk, `parameters/backups?deviceSerial=${encodeURIComponent(session.device.serialNumber)}`);
+                      backupId = list.backups?.[0]?.backupId as string | undefined;
+                    }
+                    if (!backupId) {
+                      setRestoreBlank(true);
+                      return 'No previous configuration backup exists for this controller.';
+                    }
+                    const plan: any = await vehicle(vk, 'parameters/restore-preview', {
+                      backupId,
+                      deviceSerial: session.device.serialNumber,
+                    });
+                    setRestorePlan(plan);
+                    setRestoreConfirmed(false);
+                    setRestoreSelected(
+                      (plan.entries as any[]).filter((e: any) => e.status === 'restorable').map((e: any) => e.name),
+                    );
+                    return 'Restoration preview ready — review differences and exclusions before applying.';
+                  })
+                }
+              >
+                Preview guided restoration
+              </button>
+              {!controller && <p role="alert">Reconnect the updated controller and wait for parameter sync, then preview restoration.</p>}
+            </>
+          )}
         </Section>
       )}
       {error && <p role="alert">{error}</p>}

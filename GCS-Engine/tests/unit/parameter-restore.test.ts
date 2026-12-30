@@ -169,7 +169,7 @@ describe('parameter backup firmware metadata (migration v2)', () => {
 
       const versions = (db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>)
         .map((r) => r.version);
-      expect(versions).toEqual([1, 2]);
+      expect(versions).toEqual([1, 2, 3]);
     } finally {
       storage.stop();
     }
@@ -297,6 +297,41 @@ describe('ParametersService guided restore (simulator harness)', () => {
       expect(simGet(sim, 'SYSID_THISMAV')).toBe(7);
       expect(simGet(sim, 'FS_THR_ENABLE')).toBe(0);
       expect(simGet(sim, 'COMPASS_USE')).toBe(0);
+    });
+  }, 20000);
+
+  it('stamps device serial identity and restores across a reconnected vehicle key', async () => {
+    await runHarness(async ({ gcs, sim, key }) => {
+      const backup = gcs.parameters.createBackup(key, 'before-update', { deviceSerial: 'USB-SER-42' });
+      expect(backup.deviceSerial).toBe('USB-SER-42');
+      expect(backup.firmwareFamily).toBe('ardupilot');
+      expect(backup.createdAtMs).toBeGreaterThan(Date.now() - 60000);
+
+      simSet(sim, 'BATT_CAPACITY', 6000);
+      expect((await gcs.parameters.syncParameters(key)).complete).toBe(true);
+
+      // Same physical controller under a new vehicle key (post-install reconnect):
+      // the identity check passes only with the matching stamped USB serial (session
+      // lookup for the fake key then fails downstream, proving identity was accepted).
+      const reconnectedKey = 'reconnected:1:1' as typeof key;
+      const preview = gcs.parameters.previewRestore(key, backup.backupId, { deviceSerial: 'usb-ser-42' });
+      expect(preview.backupDeviceSerial).toBe('USB-SER-42');
+      expect(preview.backupId).toBe(backup.backupId);
+      expect(() => gcs.parameters.previewRestore(reconnectedKey, backup.backupId, { deviceSerial: 'OTHER-SER' }))
+        .toThrow(/Backup belongs to another vehicle/);
+      let crossKeyError = '';
+      try {
+        gcs.parameters.previewRestore(reconnectedKey, backup.backupId, { deviceSerial: 'USB-SER-42' });
+      } catch (err) {
+        crossKeyError = err instanceof Error ? err.message : String(err);
+      }
+      expect(crossKeyError).not.toMatch(/Backup belongs to another vehicle/);
+
+      // Lookup by physical identity finds the automatic pre-update backup; unknown
+      // controllers (blank boards) have no previous configuration.
+      expect(gcs.parameters.listBackupsForDevice('USB-SER-42').map((b) => b.backupId)).toContain(backup.backupId);
+      expect(gcs.parameters.listBackupsForDevice('BLANK-NEVER-SEEN')).toEqual([]);
+      expect(gcs.parameters.listBackups(key).find((b) => b.backupId === backup.backupId)?.deviceSerial).toBe('USB-SER-42');
     });
   }, 20000);
 

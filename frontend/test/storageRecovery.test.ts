@@ -9,6 +9,8 @@ import {
   executeMultiRegionDfu,
   parseMultiRegionDfuSe,
   parseMultiRegionHex,
+  selectRecoveryMethod,
+  type DfuStorageDetection,
   type MultiRegionPayload,
 } from '../src/planning/storageRecovery.ts';
 import { digest } from '../src/planning/dfuse.ts';
@@ -203,4 +205,81 @@ test('parseMultiRegionHex splits internal and external XIP records cleanly and D
   const html = renderToStaticMarkup(React.createElement(DfuRecovery));
   assert.match(html, /dual-bank/i);
   assert.match(html, /external flash/i);
+});
+
+test('selectRecoveryMethod auto-selects single, dual-bank, external and blocked layouts', () => {
+  const region = (over: Record<string, unknown>) => ({
+    interfaceNumber: 0, alternate: 0, name: 'Internal Flash', rawDescriptor: '', kind: 'internal-single-bank',
+    bankTopology: 'single-bank', baseAddress: 0x08000000, size: 1024 * 1024,
+    sectors: [{ address: 0x08000000, bytes: 128 * 1024, perm: 'rwe' }],
+    readable: true, erasable: true, writable: true, protectedFlags: [],
+    ...over,
+  }) as any;
+  const payload = (over: Record<string, unknown> = {}) => ({
+    id: 'p0', destination: 'internal', address: 0x08020000, size: 1024,
+    bytes: new Uint8Array(1024), sha256: 'a'.repeat(64), ...over,
+  }) as MultiRegionPayload;
+  const detection = (over: Partial<DfuStorageDetection> = {}): DfuStorageDetection => ({
+    internal: [region({})], external: [], blocked: [], hasDualBank: false, hasExternalFlash: false,
+    summary: 'Internal 1024 KiB (single-bank)', ...over,
+  });
+
+  // Single internal single-bank + one payload -> single-region.
+  assert.equal(selectRecoveryMethod(detection(), [payload()]).method, 'single-region');
+
+  // Dual-bank layout -> multi-region even for one payload.
+  const dual = detection({
+    internal: [region({
+      kind: 'internal-dual-bank', bankTopology: 'dual-bank',
+      bankSummary: { bankCount: 2, bank1Range: [0x08000000, 0x08080000], bank2Range: [0x08080000, 0x08100000], bank1Sectors: 4, bank2Sectors: 4 },
+    })],
+    hasDualBank: true, summary: 'Internal 1024 KiB (dual-bank)',
+  });
+  const dualSel = selectRecoveryMethod(dual, [payload()]);
+  assert.equal(dualSel.method, 'multi-region');
+  assert.match(dualSel.reasons.join(' '), /Dual-bank/);
+
+  // Payload spanning both banks -> multi-region with span reason.
+  const spanning = selectRecoveryMethod(dual, [payload({ address: 0x0807f000, size: 0x2000, bytes: new Uint8Array(0x2000) })]);
+  assert.equal(spanning.method, 'multi-region');
+  assert.match(spanning.reasons.join(' '), /spans both/);
+
+  // External flash present or external payload -> multi-region.
+  const withExternal = detection({
+    external: [region({ name: 'QSPI Flash', kind: 'external-qspi-dfu', baseAddress: 0x90000000 })],
+    hasExternalFlash: true, summary: 'Internal 1024 KiB (single-bank) · External: QSPI Flash 8192 KiB',
+  });
+  assert.equal(selectRecoveryMethod(withExternal, [payload()]).method, 'multi-region');
+  assert.equal(
+    selectRecoveryMethod(withExternal, [payload({ destination: 'external', address: 0x90000000 })]).method,
+    'multi-region',
+  );
+
+  // Multiple payloads -> multi-region.
+  assert.equal(selectRecoveryMethod(detection(), [payload(), payload({ id: 'p1', address: 0x08040000 })]).method, 'multi-region');
+
+  // Blocked: no writable regions, empty package, payload into blocked/option-byte region,
+  // and payload with no routed destination.
+  assert.equal(selectRecoveryMethod(detection({ internal: [] }), [payload()]).method, 'blocked');
+  assert.equal(selectRecoveryMethod(detection(), []).method, 'blocked');
+  const blockedOpt = detection({
+    blocked: [region({ name: 'Option Bytes', kind: 'blocked-system', baseAddress: 0x1ff00000, size: 65536, blockReason: 'Option bytes are blocked.' })],
+  });
+  const blockedSel = selectRecoveryMethod(blockedOpt, [payload({ address: 0x1ff00000 })]);
+  assert.equal(blockedSel.method, 'blocked');
+  assert.match(blockedSel.reasons.join(' '), /blocked storage/);
+  assert.equal(selectRecoveryMethod(detection(), [payload({ destination: 'external', address: 0x90000000 })]).method, 'blocked');
+});
+
+test('firmware wizard exposes STM32 DFU recovery entry', async (t) => {
+  const server = await createServer({
+    configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  });
+  t.after(() => server.close());
+  const { default: Firmware } = await server.ssrLoadModule('/src/components/Firmware.tsx');
+  const html = renderToStaticMarkup(React.createElement(Firmware, { controller: null }));
+  assert.match(html, /STM32 DFU recovery/);
+  assert.match(html, /Betaflight/);
 });

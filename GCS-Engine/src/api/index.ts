@@ -158,10 +158,11 @@ export interface ParameterServiceApi {
   listParameters(vehicleKey: VehicleKey): EnrichedParameter[];
   getParameter(vehicleKey: VehicleKey, name: string): EnrichedParameter | null;
   setParameter(vehicleKey: VehicleKey, name: string, value: number, auth: AuthorizationContext): Promise<EnrichedParameter>;
-  createBackup(vehicleKey: VehicleKey, label?: string): ParameterBackupRecord;
+  createBackup(vehicleKey: VehicleKey, label?: string, opts?: { deviceSerial?: string }): ParameterBackupRecord;
   listBackups(vehicleKey?: VehicleKey): Array<Omit<ParameterBackupRecord, 'params'>>;
+  listBackupsForDevice(deviceSerial: string): Array<Omit<ParameterBackupRecord, 'params'>>;
   compareParameters(a: { vehicleKey?: VehicleKey; backupId?: string }, b: { vehicleKey?: VehicleKey; backupId?: string }): ParameterDiffEntry[];
-  restoreBackup(vehicleKey: VehicleKey, backupId: string, auth: AuthorizationContext): Promise<{ restored: string[]; skippedReadOnly: string[]; failed: Array<{ name: string; error: string }> }>;
+  restoreBackup(vehicleKey: VehicleKey, backupId: string, auth: AuthorizationContext, deviceSerial?: string): Promise<{ restored: string[]; skippedReadOnly: string[]; failed: Array<{ name: string; error: string }> }>;
   previewRestore: ParameterService['previewRestore'];
   applyRestore: ParameterService['applyRestore'];
   getHistory(vehicleKey: VehicleKey, paramName?: string): ParameterHistoryRecord[];

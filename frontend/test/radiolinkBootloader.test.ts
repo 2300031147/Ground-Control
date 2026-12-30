@@ -135,3 +135,42 @@ test('matchRestoredRadioLinkBootloader verifies 1209:5741 / 8836:1717 and reject
     'ambiguous',
   );
 });
+
+test('HC32 guided recovery detection accepts the restored bootloader per model and blocks cross-model labels', () => {
+  const cfBl = {
+    path: '/dev/ttyACM0', serialNumber: 'HC32BL01', vendorId: '1209', productId: '5741',
+    friendlyName: 'minipix-v2-BL', firmwareModel: 'CrossFlight' as const,
+  };
+  const cfApp = { ...cfBl, vendorId: '8836', productId: '1717', friendlyName: 'CrossFlight' };
+  const ceApp = { ...cfBl, vendorId: '8836', productId: '1717', friendlyName: 'CrossFlight-CE', firmwareModel: 'CrossFlight-CE' as const };
+  const raceBl = { ...cfBl, vendorId: '8836', productId: '1718', friendlyName: 'CrossRace', firmwareModel: 'CrossRace' as const };
+
+  // CrossFlight target: bootloader and generic app identities detected; CE label conflicts.
+  assert.equal(matchRestoredRadioLinkBootloader([cfBl], ['1209:5741', '8836:1717'], '', [], 'CrossFlight').status, 'detected');
+  assert.equal(matchRestoredRadioLinkBootloader([cfApp], ['1209:5741', '8836:1717'], '', [], 'CrossFlight').status, 'detected');
+  assert.equal(matchRestoredRadioLinkBootloader([ceApp], ['1209:5741', '8836:1717'], '', [], 'CrossFlight').status, 'mismatch');
+
+  // CrossFlight-CE target: generic CrossFlight identity is legitimate; CrossRace conflicts.
+  assert.equal(matchRestoredRadioLinkBootloader([cfBl], ['1209:5741', '8836:1717'], '', [], 'CrossFlight-CE').status, 'detected');
+  assert.equal(matchRestoredRadioLinkBootloader([ceApp], ['1209:5741', '8836:1717'], '', [], 'CrossFlight-CE').status, 'detected');
+  assert.equal(
+    matchRestoredRadioLinkBootloader([{ ...raceBl, vendorId: '8836', productId: '1717' }], ['1209:5741', '8836:1717'], '', [], 'CrossFlight-CE').status,
+    'mismatch',
+  );
+
+  // CrossRace target: only its own identity detected; CrossFlight labels conflict.
+  assert.equal(matchRestoredRadioLinkBootloader([raceBl], ['1209:5741', '8836:1718'], '', [], 'CrossRace').status, 'detected');
+  // 1209:5741 is the shared HC32 bootloader endpoint, so a CrossFlight bootloader there
+  // is an explicit cross-model mismatch (not merely "not found yet").
+  assert.equal(matchRestoredRadioLinkBootloader([cfBl], ['1209:5741', '8836:1718'], '', [], 'CrossRace').status, 'mismatch');
+  assert.equal(
+    matchRestoredRadioLinkBootloader([{ ...cfApp, vendorId: '8836', productId: '1718' }], ['1209:5741', '8836:1718'], '', [], 'CrossRace').status,
+    'mismatch',
+  );
+
+  // Two identical restored bootloaders stay ambiguous — never auto-selected.
+  assert.equal(
+    matchRestoredRadioLinkBootloader([cfBl, { ...cfBl, path: '/dev/ttyACM1', serialNumber: 'HC32BL02' }], ['1209:5741', '8836:1717'], '', [], 'CrossFlight').status,
+    'ambiguous',
+  );
+});

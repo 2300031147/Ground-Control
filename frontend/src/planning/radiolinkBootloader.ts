@@ -211,6 +211,21 @@ export function matchRestoredRadioLinkBootloader(
         (/cross[ _-]*race/i.test(label) && !/cross[ _-]*race[ _-]*pro/i.test(label))
       );
     }
+    // HC32F4A0 targets (CrossFlight / CrossFlight-CE / CrossRace): cross-model labels
+    // conflict, except the generic CrossFlight identity which both CrossFlight variants
+    // legitimately report (8836:1717 / minipix-v2-BL). CrossRace identifies as 8836:1718.
+    const model = d.firmwareModel;
+    if (expectedTarget === 'CrossRace') {
+      return model === 'CrossFlight' || model === 'CrossFlight-CE' || model === 'CrossRace-Pro' ||
+        /cross[ _-]*flight/i.test(label);
+    }
+    if (expectedTarget === 'CrossFlight') {
+      return model === 'CrossFlight-CE' || model === 'CrossRace' || model === 'CrossRace-Pro' ||
+        /cross[ _-]*race/i.test(label) || /cross[ _-]*flight[ _-]*ce/i.test(label);
+    }
+    if (expectedTarget === 'CrossFlight-CE') {
+      return model === 'CrossRace' || model === 'CrossRace-Pro' || /cross[ _-]*race/i.test(label);
+    }
     return false;
   };
 

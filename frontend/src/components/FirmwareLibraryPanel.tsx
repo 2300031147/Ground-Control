@@ -175,11 +175,15 @@ export function FirmwareLibraryPanel() {
           />
         </label>
       </div>
-      {(stack === 'betaflight' || stack === 'inav') && (
+      {(stack === 'betaflight' || stack === 'inav' || stack === 'radiolink') && (
         <div className="tool-row">
           <input
             aria-label="Release SHA-256 for library download"
-            placeholder="Release SHA-256 from the catalog above"
+            placeholder={
+              stack === 'radiolink'
+                ? 'Release ID / SHA-256 pin for the exact model in Target above'
+                : 'Release SHA-256 from the catalog above'
+            }
             value={downloadSha}
             onChange={(e) => setDownloadSha(e.target.value.trim())}
           />
@@ -187,11 +191,16 @@ export function FirmwareLibraryPanel() {
             disabled={busy || !target.trim() || !/^[a-f0-9]{64}$/i.test(downloadSha)}
             onClick={() =>
               run(async () => {
-                const data = await post('firmware/library/download', {
-                  stack,
-                  target: target.trim().toUpperCase(),
-                  sha256: downloadSha.toLowerCase(),
-                });
+                const data = await post(
+                  'firmware/library/download',
+                  stack === 'radiolink'
+                    ? { stack: 'radiolink', boardId: 3, model: target.trim(), id: downloadSha.toLowerCase() }
+                    : {
+                        stack,
+                        target: target.trim().toUpperCase(),
+                        sha256: downloadSha.toLowerCase(),
+                      },
+                );
                 return `Downloaded and stored ${(data as LibraryPackage).target} ${(data as LibraryPackage).version} offline.`;
               })
             }

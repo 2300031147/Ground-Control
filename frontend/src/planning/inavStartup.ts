@@ -20,6 +20,31 @@ export interface InavReviewedPackage {
   target: string;
   boardId?: string;
   manufacturer?: string;
+  hardwareRevision?: number;
+}
+
+/**
+ * Distinct post-reboot outcomes, kept separate from the firmware/sensor verdicts:
+ * - verified: expected firmware confirmed running (sensors healthy or unconfirmed)
+ * - incorrect-firmware: running firmware differs from the reviewed package
+ * - communication-failure: no MSP response from the restarted controller
+ * - missing-sensors: firmware verified, but sensor health degraded
+ * - unconfirmed: MSP responded but identity confirmation was incomplete
+ */
+export type InavOutcomeClassification =
+  | 'verified' | 'incorrect-firmware' | 'communication-failure' | 'missing-sensors' | 'unconfirmed';
+
+export function classifyInavOutcome(
+  res: Pick<InavProbeResponse, 'responded'>,
+  firmware: EvaluatedMspStartup,
+  sensorHealth: EvaluatedInavSensorHealth,
+): InavOutcomeClassification {
+  if (!res.responded) return 'communication-failure';
+  if (firmware.state === 'mismatch') return 'incorrect-firmware';
+  if (firmware.state === 'confirmed') {
+    return sensorHealth.state === 'degraded' ? 'missing-sensors' : 'verified';
+  }
+  return 'unconfirmed';
 }
 
 export interface InavFirmwareResult {
@@ -71,6 +96,8 @@ export interface EvaluatedInavStartup {
   firmware: EvaluatedMspStartup;
   /** Sensor-health verdict — independent of firmware verification. */
   sensorHealth: EvaluatedInavSensorHealth;
+  /** Distinct combined outcome for display (see InavOutcomeClassification). */
+  classification: InavOutcomeClassification;
   autoReflashAllowed: false;
 }
 
@@ -123,11 +150,15 @@ export function evaluateInavStartupOutcome(
   res: InavProbeResponse,
   expected: InavReviewedPackage,
 ): EvaluatedInavStartup {
-  const ctx: Pick<PostDfuMspContext, 'stack' | 'version' | 'target' | 'manufacturer'> = {
+  const ctx: Pick<PostDfuMspContext, 'stack' | 'version' | 'target' | 'manufacturer' | 'boardId' | 'hardwareRevision' | 'manufacturerOptional'> = {
     stack: 'inav',
     version: expected.version,
     target: expected.target,
     manufacturer: expected.manufacturer,
+    boardId: expected.boardId,
+    hardwareRevision: expected.hardwareRevision,
+    // INAV MSP_BOARD_INFO reports no manufacturer string — absence is not incomplete identity.
+    manufacturerOptional: true,
   };
   const issues: string[] = [];
   if (expected.boardId && res.firmware.boardId && res.firmware.boardId.toUpperCase() !== expected.boardId.toUpperCase()) {
@@ -152,23 +183,33 @@ export function evaluateInavStartupOutcome(
     autoReflashAllowed: false,
   };
   const firmware = evaluateMspStartupOutcome(flat, ctx);
+  const sensorHealth = evaluateInavSensorHealthOutcome(res);
   if (issues.length && firmware.state === 'confirmed') {
+    const mismatchFirmware: EvaluatedMspStartup = {
+      state: 'mismatch',
+      headline: 'Version or target mismatch',
+      detail:
+        `Reported board identifier ${res.firmware.boardId} on ${res.port}, expected ${expected.boardId?.toUpperCase()}. ` +
+        `Mismatch: ${issues.join('; ')}. Automatic reflashing is blocked — inspect the controller before flying.`,
+      recoveryGuidance: [
+        'Do not fly with this firmware.',
+        `Disconnect USB and confirm the board silkscreen matches the installed package target (${expected.target}) before touching it again.`,
+        'Re-enter DFU mode with the BOOT button and install only the package matching the reported board, or restore the saved backup readback.',
+        'Automatic reflashing is blocked; reinstall manually only after review.',
+      ],
+      autoReflashAllowed: false,
+    };
     return {
-      firmware: {
-        state: 'mismatch',
-        headline: 'Version or target mismatch',
-        detail:
-          `Reported board identifier ${res.firmware.boardId} on ${res.port}, expected ${expected.boardId?.toUpperCase()}. ` +
-          `Mismatch: ${issues.join('; ')}. Automatic reflashing is blocked — inspect the controller before flying.`,
-        autoReflashAllowed: false,
-      },
-      sensorHealth: evaluateInavSensorHealthOutcome(res),
+      firmware: mismatchFirmware,
+      sensorHealth,
+      classification: classifyInavOutcome(res, mismatchFirmware, sensorHealth),
       autoReflashAllowed: false,
     };
   }
   return {
     firmware,
-    sensorHealth: evaluateInavSensorHealthOutcome(res),
+    sensorHealth,
+    classification: classifyInavOutcome(res, firmware, sensorHealth),
     autoReflashAllowed: false,
   };
 }

@@ -16,6 +16,7 @@ import {
 import { Recovery } from '../../src/api/recovery.js';
 import type { GcsBackendApi } from '../../src/api/index.js';
 import manifest from '../../src/services/firmware-flash/radiolink-bootloaders.json' with { type: 'json' };
+import releasesManifest from '../../src/services/firmware-flash/radiolink-releases.json' with { type: 'json' };
 
 const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 
@@ -328,5 +329,41 @@ describe('RadioLink HC32F4A0 separation, read-only verification, and minipix-v2 
     expect(identify).toHaveBeenCalledWith('COM9', 'CrossRace-Pro');
     expect(probed).toMatchObject({ radioLink: { usbModel: 'CrossRace-Pro' } });
     rec.endSession();
+  });
+});
+
+describe('RadioLink catalog preservation invariants (all four models)', () => {
+  it('covers exactly the four models with bootloader/app regions that never overlap', async () => {
+    const targets = await listBootloaderRecoveryTargets({ stack: 'radiolink' });
+    expect(targets.map((t) => t.model).sort()).toEqual([
+      'RadioLink CrossFlight',
+      'RadioLink CrossFlight-CE',
+      'RadioLink CrossRace',
+      'RadioLink CrossRace Pro',
+    ]);
+    for (const target of targets) {
+      // Recovery writes at most the bootloader region; the application slot (and any
+      // reserved gap between them) is preserved by construction.
+      expect(target.appOffset).toBeGreaterThanOrEqual(target.bootloaderBytes);
+      expect(target.appOffset + (target.appMaxBytes ?? 0)).toBeLessThanOrEqual(target.flashBytes);
+      expect(target.bootloaderUsbIds.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('pins every application release to its model capacity', async () => {
+    const models = ['CrossFlight', 'CrossFlight-CE', 'CrossRace', 'CrossRace-Pro'] as const;
+    const targets = await listBootloaderRecoveryTargets({ stack: 'radiolink' });
+    const capacityByModel = new Map(
+      targets.map((t) => [t.model.replace(/^RadioLink /, '').replace(/ /g, '-'), t.appMaxBytes ?? 0]),
+    );
+    for (const release of releasesManifest) {
+      expect(models).toContain(release.model);
+      expect(release.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(release.bytes).toBeGreaterThan(0);
+      expect(release.bytes).toBeLessThanOrEqual(capacityByModel.get(release.model) ?? 0);
+    }
+    for (const model of models) {
+      expect(releasesManifest.some((r) => r.model === model)).toBe(true);
+    }
   });
 });

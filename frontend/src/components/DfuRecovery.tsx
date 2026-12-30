@@ -7,11 +7,13 @@ import {
   executeMultiRegionDfu,
   parseMultiRegionDfuSe,
   parseMultiRegionHex,
+  selectRecoveryMethod,
   STM32_INTERNAL_BASE,
   type DfuStorageDetection,
   type MultiRegionExecutionResult,
   type MultiRegionPayload,
   type PlannedRegion,
+  type RecoveryMethodSelection,
   type ReservedRange,
 } from '../planning/storageRecovery.ts';
 import { station, useTask, base64 } from './Tools.tsx';
@@ -72,7 +74,7 @@ async function connectMultiRegion(device: Fields, fn: (detection: DfuStorageDete
 
 const fmtHex = (n: number) => '0x' + n.toString(16).toUpperCase().padStart(8, '0');
 
-export default function DfuRecovery() {
+export default function DfuRecovery({ open = false }: { open?: boolean }) {
   const [file, pick] = useState<File | null>(null),
     [hash, setHash] = useState(''),
     [stage, setStage] = useState<Fields | null>(null),
@@ -88,6 +90,7 @@ export default function DfuRecovery() {
     payloads: MultiRegionPayload[];
     plan: PlannedRegion[];
     errors: string[];
+    selection: RecoveryMethodSelection;
   } | null>(null);
   const [multiConfirm, setMultiConfirm] = useState(false);
   const [multiResult, setMultiResult] = useState<MultiRegionExecutionResult | null>(null);
@@ -107,6 +110,14 @@ export default function DfuRecovery() {
       if (!file) throw Error('Select a firmware file.');
       const report = await station('firmware/inspect', { base64: await base64(file), sha256: hash.toLowerCase() });
       await connect(device, async (io: any, descriptor: string) => {
+        // Automatic method selection: dual-bank/external layouts must use the
+        // multi-region flow below — the single-region plan would mis-map banks.
+        const layout = detectDfuStorageLayout(device.configuration?.interfaces ?? []);
+        if (layout.hasExternalFlash || layout.hasDualBank) {
+          throw Error(
+            `Detected ${layout.summary}. Use the multi-region / dual-bank / external flash flow below — single-region recovery is blocked for this layout.`,
+          );
+        }
         const plan = applicationPlan(descriptor, report);
         update('Reading application backup…');
         const bytes = await io.backup(plan).finally(() => update(''));
@@ -195,6 +206,7 @@ export default function DfuRecovery() {
             }]
           : [];
         const { plan, errors } = buildMultiRegionPlan(detection, payloads, reserved);
+        const selection = selectRecoveryMethod(detection, payloads);
         setMultiState({
           device,
           serial: device.serialNumber,
@@ -202,6 +214,7 @@ export default function DfuRecovery() {
           payloads,
           plan,
           errors,
+          selection,
         });
         update(errors.length ? 'Validation blocked one or more regions.' : 'All storage regions validated independently.');
       });
@@ -209,7 +222,7 @@ export default function DfuRecovery() {
 
   const programMulti = () =>
     run(async () => {
-      if (!multiState || multiState.errors.length || !multiConfirm || !multiState.plan.length) {
+      if (!multiState || multiState.selection.method === 'blocked' || multiState.errors.length || !multiConfirm || !multiState.plan.length) {
         throw Error('Resolve validation errors and confirm all regions before programming.');
       }
       await isolated();
@@ -234,7 +247,7 @@ export default function DfuRecovery() {
     });
 
   return (
-    <details>
+    <details open={open}>
       <summary>STM32 DfuSe application, dual-bank &amp; external flash recovery · WebUSB</summary>
       <p>
         Supports internal single-bank/dual-bank flash and external QSPI/OSPI/SPI DFU alternates with independent
@@ -349,6 +362,12 @@ export default function DfuRecovery() {
           {multiState && (
             <div className="fw-board">
               <strong>{multiState.detection.summary}</strong>
+              <p role={multiState.selection.method === 'blocked' ? 'alert' : 'status'}>
+                Recovery method auto-selected: <strong>{multiState.selection.method}</strong> —{' '}
+                {multiState.selection.reasons.join(' ')}
+                {multiState.selection.method === 'single-region' &&
+                  ' The multi-region executor runs the verified single internal adapter for this layout.'}
+              </p>
               <ul>
                 {multiState.detection.internal.map((r) => (
                   <li key={`int-${r.alternate}`}>

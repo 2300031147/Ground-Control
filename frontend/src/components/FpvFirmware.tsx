@@ -17,6 +17,7 @@ import {
   evaluateInavStartupOutcome,
   flattenInavProbeResponse,
   type EvaluatedInavSensorHealth,
+  type InavOutcomeClassification,
   type InavProbeResponse,
 } from '../planning/inavStartup.ts';
 import { Section, station, useRead, useTask } from './Tools.tsx';
@@ -52,7 +53,11 @@ function CheckStartup({ installed }: { installed: Installed }) {
   );
 }
 
-export function MspStartupCheck({ expected, restart }: { expected?: PostDfuMspContext; restart?: { bootRequested: boolean; bootAcknowledged: boolean; bootError?: string } }) {
+export function MspStartupCheck({ expected, restart, onOutcome }: {
+  expected?: PostDfuMspContext;
+  restart?: { bootRequested: boolean; bootAcknowledged: boolean; bootError?: string };
+  onOutcome?: (outcome: EvaluatedMspStartup | undefined, classification?: InavOutcomeClassification) => void;
+}) {
   const devices = useRead('recovery/devices', 1500);
   const [port, setPort] = useState('');
   const [autoState, setAutoState] = useState<'idle' | 'waiting' | 'probing' | 'done'>(expected ? 'waiting' : 'idle');
@@ -63,6 +68,12 @@ export function MspStartupCheck({ expected, restart }: { expected?: PostDfuMspCo
   const [inavSensorHealth, setInavSensorHealth] = useState<EvaluatedInavSensorHealth>();
   const [attempt, setAttempt] = useState(0);
   const [statusNote, setStatusNote] = useState('');
+  const [inavClassification, setInavClassification] = useState<InavOutcomeClassification>();
+  const reportOutcome = (outcome: EvaluatedMspStartup, classification?: InavOutcomeClassification) => {
+    setEvaluated(outcome);
+    setInavClassification(classification);
+    onOutcome?.(outcome, classification);
+  };
   const { run, busy, feedback } = useTask();
   const ports: Device[] = devices.data?.devices ?? [];
 
@@ -80,7 +91,7 @@ export function MspStartupCheck({ expected, restart }: { expected?: PostDfuMspCo
       const flat = flattenInavProbeResponse(res);
       setProbeData(flat);
       const outcome = evaluateInavStartupOutcome(res, expected);
-      setEvaluated(outcome.firmware);
+      reportOutcome(outcome.firmware, outcome.classification);
       setInavSensorHealth(outcome.sensorHealth);
       return { res: flat, outcome: outcome.firmware };
     }
@@ -91,6 +102,7 @@ export function MspStartupCheck({ expected, restart }: { expected?: PostDfuMspCo
         expectedVersion: expected.version,
         expectedTarget: expected.target,
         ...(expected.manufacturer ? { expectedManufacturer: expected.manufacturer } : {}),
+        ...(expected.boardId ? { expectedBoardId: expected.boardId } : {}),
       }),
     });
     setProbeData(res);
@@ -101,15 +113,20 @@ export function MspStartupCheck({ expected, restart }: { expected?: PostDfuMspCo
             state: 'confirmed' as const,
             headline: 'Confirmed startup',
             detail: `Detected ${res.variant ?? '?'} ${res.version ?? '?'} · ${res.boardName || res.targetName || 'target unknown'} on ${res.port}. Serial connection released cleanly.`,
+            recoveryGuidance: [] as string[],
             autoReflashAllowed: false as const,
           }
         : {
             state: 'unconfirmed' as const,
             headline: 'Startup unconfirmed',
             detail: `No MSP response yet on ${res.port}. Wait for boot to finish and retry read-only verification. Automatic reflashing is disabled.`,
+            recoveryGuidance: [
+              'Wait a few seconds for boot to finish, then retry the read-only verification.',
+              'If no MSP response appears, unplug/replug USB without holding BOOT and ensure only this controller is connected.',
+            ],
             autoReflashAllowed: false as const,
           };
-    setEvaluated(outcome);
+    reportOutcome(outcome);
     return { res, outcome };
   };
 
@@ -130,10 +147,14 @@ export function MspStartupCheck({ expected, restart }: { expected?: PostDfuMspCo
         if (cancelled) return;
         const match = locatePostDfuSerialCandidates(list.devices ?? [], expected);
         if (match.state === 'ambiguous') {
-          setEvaluated({
+          reportOutcome({
             state: 'unconfirmed',
             headline: 'Startup unconfirmed',
             detail: `${match.message} Automatic reflashing is disabled.`,
+            recoveryGuidance: [
+              'Disconnect every other controller so exactly one candidate remains connected.',
+              'Then retry verification — the intended controller is confirmed by USB serial/topology, never guessed.',
+            ],
             autoReflashAllowed: false,
           });
           setAutoState('done');
@@ -172,12 +193,18 @@ export function MspStartupCheck({ expected, restart }: { expected?: PostDfuMspCo
       } else if (!cancelled) {
         setAutoState('done');
         setStatusNote('');
-        setEvaluated({
+        reportOutcome({
           state: 'unconfirmed',
           headline: 'Startup unconfirmed',
           detail:
             'Timed out waiting for a valid read-only MSP response after DFU exit. ' +
             'Automatic reflashing is disabled to protect the controller. Verify USB cable, boot mode, and retry manually.',
+          recoveryGuidance: [
+            'Unplug/replug USB without holding BOOT and wait for the serial port to enumerate, then retry verification.',
+            'Ensure only this controller is connected and the USB cable carries data (charge-only cables hide the port).',
+            'If the board never enumerates, open STM32 DFU recovery in the Firmware wizard and recheck the installed package against your saved backup.',
+            'Do not fly until startup is confirmed.',
+          ],
           autoReflashAllowed: false,
         });
       }
@@ -233,6 +260,24 @@ export function MspStartupCheck({ expected, restart }: { expected?: PostDfuMspCo
         <div role={evaluated.state === 'confirmed' ? 'status' : 'alert'}>
           <strong>{evaluated.headline}</strong>
           <p>{evaluated.detail}</p>
+          {evaluated.state !== 'confirmed' && evaluated.recoveryGuidance.length > 0 && (
+            <>
+              <p><strong>Recovery guidance:</strong></p>
+              <ul>
+                {evaluated.recoveryGuidance.map((step) => <li key={step}>{step}</li>)}
+              </ul>
+            </>
+          )}
+          {inavClassification && inavClassification !== 'verified' && (
+            <p role="alert">
+              <strong>Outcome: {
+                inavClassification === 'incorrect-firmware' ? 'Incorrect firmware — running firmware does not match the reviewed package. Do not fly.'
+                : inavClassification === 'communication-failure' ? 'Communication failure — no MSP response from the restarted controller.'
+                : inavClassification === 'missing-sensors' ? 'Missing sensors — firmware is verified, but sensor health is degraded (see sensor health below).'
+                : 'Startup unconfirmed — MSP responded but identity confirmation was incomplete.'
+              }</strong>
+            </p>
+          )}
           {probeData?.responded && (
             <ul>
               <li>Variant / Version: <code>{probeData.variant ?? '?'} {probeData.version ?? '?'}</code></li>
@@ -271,6 +316,8 @@ export function MspStartupCheck({ expected, restart }: { expected?: PostDfuMspCo
             disabled={busy || autoState === 'probing' || autoState === 'waiting'}
             onClick={() => {
               setEvaluated(undefined);
+              setInavClassification(undefined);
+              onOutcome?.(undefined, undefined);
               setInavSensorHealth(undefined);
               setProbeData(undefined);
               setAttempt((n) => n + 1);
@@ -511,6 +558,8 @@ export default function FpvFirmware({ back }: { back: () => void }) {
   const [review, setReview] = useState<Review>();
   const [installed, setInstalled] = useState<Installed>();
   const [mspCheck, setMspCheck] = useState<{ expected: PostDfuMspContext; restart: { bootRequested: boolean; bootAcknowledged: boolean; bootError?: string } }>();
+  const [startupOutcome, setStartupOutcome] = useState<EvaluatedMspStartup>();
+  const [inavClassification, setInavClassification] = useState<InavOutcomeClassification>();
   const [step, setStep] = useState(0);
   const [status, setStatus] = useState({ label: '', percent: 0 });
   const { run, busy, feedback } = useTask();
@@ -539,6 +588,8 @@ export default function FpvFirmware({ back }: { back: () => void }) {
     if (!review || !bench || busy) return;
     void run(async () => {
       setStep(3);
+      setStartupOutcome(undefined);
+      setInavClassification(undefined);
       progress('Checking saved backup', 0);
       // Persistent install session recorded before erase: if the app dies mid-write,
       // the next launch surfaces this exact controller + firmware digest for recovery.
@@ -585,6 +636,8 @@ export default function FpvFirmware({ back }: { back: () => void }) {
               version: img.version,
               target: img.target,
               manufacturer: 'manufacturer' in img ? img.manufacturer : undefined,
+              boardId: 'boardIdentifier' in img ? img.boardIdentifier : undefined,
+              ...(img.stack === 'inav' ? { manufacturerOptional: true } : {}),
               dfuSerial: review.board.serial,
               baselinePaths,
               topologyKey,
@@ -645,8 +698,25 @@ export default function FpvFirmware({ back }: { back: () => void }) {
       {step === 2 && review && <ConfirmImage review={review} install={write} back={() => { setReview(undefined); setStep(1); }} />}
       {step === 3 && !busy && (installed ? <CheckStartup installed={installed} /> : (
         <>
-          <Section title="Readback complete">{feedback}</Section>
-          <MspStartupCheck expected={mspCheck?.expected} restart={mspCheck?.restart} />
+          <Section title={startupOutcome?.state === 'confirmed' && inavClassification !== 'missing-sensors'
+            ? 'Installation successful'
+            : inavClassification === 'missing-sensors'
+              ? 'Firmware running — sensor fault detected'
+              : startupOutcome
+                ? 'Startup verification failed'
+                : 'Programming verified — confirming startup'}>
+            {feedback}
+            {startupOutcome?.state === 'confirmed' && inavClassification !== 'missing-sensors' && (
+              <p role="status">Expected firmware confirmed running on the intended controller by read-only MSP identity verification.</p>
+            )}
+            {inavClassification === 'missing-sensors' && (
+              <p role="alert">Firmware is verified on the intended controller, but sensor health is degraded. Review the sensor section below before flying.</p>
+            )}
+          </Section>
+          <MspStartupCheck expected={mspCheck?.expected} restart={mspCheck?.restart} onOutcome={(outcome, classification) => {
+            setStartupOutcome(outcome);
+            setInavClassification(classification);
+          }} />
         </>
       ))}
       {step !== 3 && feedback}

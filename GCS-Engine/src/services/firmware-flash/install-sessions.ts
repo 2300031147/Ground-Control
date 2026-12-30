@@ -33,7 +33,17 @@ export const firmwareInstallPhaseSchema = z.enum([
   'failed-before-erase',
   'failed-after-erase',
   'interrupted',
+  'cleared',
 ]);
+
+/**
+ * Completion statuses are reserved for evidence that the installed firmware
+ * actually started on the intended controller (read-only MSP identity for
+ * Betaflight/INAV, telemetry version confirmation for MAVLink stacks, or a
+ * restored-serial-bootloader detection). Flash readback alone is recorded as
+ * the phase verification status, never as completion.
+ */
+export const STARTUP_VERIFIED_STATUS_PREFIX = 'startup-verified';
 
 const optionalTrimmed = z
   .string()
@@ -107,6 +117,29 @@ export interface FirmwareInstallResumeGuidance {
   guidance: string;
 }
 
+export type FirmwareInstallIdentityStatus = 'matched' | 'mismatch' | 'unconfirmed' | 'not-recorded';
+
+export type FirmwareInstallRecoveryAction =
+  | 'blocked-different-controller'
+  | 'identity-confirmation-required'
+  | 'verify-startup'
+  | 'controlled-reinstall'
+  | 'inspect-then-fresh-install'
+  | 'already-cleared';
+
+export interface FirmwareInstallRecoveryAssessment {
+  sessionId: string;
+  phase: string;
+  identityStatus: FirmwareInstallIdentityStatus;
+  action: FirmwareInstallRecoveryAction;
+  guidance: string;
+  steps: string[];
+  /** True only when a successful startup verification may mark the install complete. */
+  canCompleteOnStartupVerification: boolean;
+  /** Recovery never continues an erase or programming run automatically. */
+  neverResumeErase: true;
+}
+
 const ACTIVE_PHASES: readonly FirmwareInstallPhase[] = [
   'prepared',
   'erasing',
@@ -147,6 +180,8 @@ export function firmwareInstallRecoveryGuidance(rec: FirmwareInstallSessionRecor
       return `Install of ${target}${fw} was written and verified and a restart was requested, but completion was never confirmed. Do not reflash blindly: reconnect, inspect the running firmware/version via telemetry, and only reinstall from the wizard if it does not match.`;
     case 'completed-verified':
       return `Install of ${target}${fw} completed and verified, but the session record was not cleared. Confirm the running version via telemetry; no reinstall is required if it matches.`;
+    case 'cleared':
+      return `Interrupted install of ${target}${fw} was reviewed by the operator and the record was cleared without marking the installation complete (startup was not verified).`;
     case 'erasing':
     case 'programming':
     case 'verifying':
@@ -170,6 +205,7 @@ export class FirmwareInstallSessionService {
   private readonly repo: FirmwareInstallSessionRepository;
   private readonly now: () => number;
   private readonly newSessionId: () => string;
+  private startupScanDone = false;
 
   constructor(
     repo: FirmwareInstallSessionRepository,
@@ -239,6 +275,12 @@ export class FirmwareInstallSessionService {
    * Mark the session `completed-verified`, then clear (delete) the record.
    * The phase write makes the intent durable before deletion in case the
    * process dies between the two steps.
+   *
+   * Only startup-verification evidence may complete an install: the status
+   * must start with `startup-verified` (e.g. `startup-verified:msp`,
+   * `startup-verified:telemetry`). Flash readback statuses such as
+   * `crc32-verified` are recorded via {@link setPhase} instead and leave the
+   * session in `restart-requested` until startup is confirmed.
    */
   complete(sessionId: string, verificationStatus: string): { cleared: true; sessionId: string } {
     const parsed = parseOrValidationError(
@@ -246,6 +288,12 @@ export class FirmwareInstallSessionService {
       { verificationStatus },
       'Invalid firmware install completion',
     );
+    if (!parsed.verificationStatus.startsWith(STARTUP_VERIFIED_STATUS_PREFIX)) {
+      throw new GcsError(
+        'VALIDATION_ERROR',
+        `Firmware install completion requires startup verification evidence (status starting with "${STARTUP_VERIFIED_STATUS_PREFIX}"); got "${parsed.verificationStatus}". Record flash readback via setPhase instead.`,
+      );
+    }
     this.requireSession(sessionId);
     this.repo.updateFirmwareInstallSession(sessionId, {
       phase: 'completed-verified',
@@ -254,6 +302,147 @@ export class FirmwareInstallSessionService {
     });
     this.repo.deleteFirmwareInstallSession(sessionId);
     return { cleared: true, sessionId };
+  }
+
+  /**
+   * Complete an install after startup verification on the intended
+   * controller: identity is checked first (a different controller is a
+   * CONFLICT), then {@link complete} enforces the startup-evidence status.
+   */
+  completeWithStartupVerification(
+    sessionId: string,
+    presented: PresentedControllerIdentity,
+    verificationStatus: string,
+  ): { cleared: true; sessionId: string } {
+    this.assertResumable(sessionId, presented);
+    return this.complete(sessionId, verificationStatus);
+  }
+
+  /**
+   * Clear an interrupted-install record WITHOUT marking the installation
+   * complete: the operator inspected the controller and accepts that startup
+   * was not verified. Phase `cleared` carries verification status
+   * `operator-cleared-unverified` so a cleared record can never be mistaken
+   * for a verified install. Identity must match when presented.
+   */
+  dismiss(
+    sessionId: string,
+    presented: PresentedControllerIdentity = {},
+    note?: string,
+  ): FirmwareInstallSessionRecord {
+    this.assertResumable(sessionId, presented);
+    this.repo.updateFirmwareInstallSession(sessionId, {
+      phase: 'cleared',
+      verificationStatus: 'operator-cleared-unverified',
+      ...(note ? { lastError: note.slice(0, 2048) } : {}),
+      updatedAtMs: this.now(),
+    });
+    return this.requireSession(sessionId);
+  }
+
+  /**
+   * Determine the safest supported recovery operation for an interrupted
+   * session given the controller the operator has reconnected. This never
+   * resumes programming and never erases: every write path goes back through
+   * the install wizard with fresh operator confirmation. A controller whose
+   * serial/board does not match the record is blocked outright, and when the
+   * record carries a serial the operator must present it before any action
+   * beyond reporting is offered.
+   */
+  assessRecovery(
+    sessionId: string,
+    presented: PresentedControllerIdentity = {},
+  ): FirmwareInstallRecoveryAssessment {
+    const rec = this.requireSession(sessionId);
+    const guidance = firmwareInstallRecoveryGuidance(rec);
+    const serialMismatch = !!(
+      rec.controllerSerial &&
+      presented.controllerSerial &&
+      rec.controllerSerial.toLowerCase() !== presented.controllerSerial.trim().toLowerCase()
+    );
+    const boardMismatch = !!(
+      rec.boardId &&
+      presented.boardId !== undefined &&
+      presented.boardId !== null &&
+      String(presented.boardId) !== rec.boardId
+    );
+    const identityStatus: FirmwareInstallIdentityStatus = serialMismatch || boardMismatch
+      ? 'mismatch'
+      : rec.controllerSerial
+        ? presented.controllerSerial
+          ? 'matched'
+          : 'unconfirmed'
+        : 'not-recorded';
+    const base = { sessionId, phase: rec.phase, identityStatus, guidance, neverResumeErase: true as const };
+    if (identityStatus === 'mismatch') {
+      return {
+        ...base,
+        action: 'blocked-different-controller',
+        canCompleteOnStartupVerification: false,
+        steps: [
+          'Disconnect this controller: it is not the controller recorded for this interrupted install.',
+          'Reconnect the intended controller (recorded serial ' + (rec.controllerSerial ?? 'unknown') + ') on a single USB connection.',
+          'Never restore firmware to a different controller.',
+        ],
+      };
+    }
+    if (identityStatus === 'unconfirmed') {
+      return {
+        ...base,
+        action: 'identity-confirmation-required',
+        canCompleteOnStartupVerification: false,
+        steps: [
+          'Present the reconnected controller identity (USB serial ' + (rec.controllerSerial ?? '') + ') to confirm it is the same physical controller.',
+          'With several identical controllers connected, disconnect the extras first; identity is never guessed.',
+        ],
+      };
+    }
+    switch (rec.phase as FirmwareInstallPhase) {
+      case 'cleared':
+        return { ...base, action: 'already-cleared', canCompleteOnStartupVerification: false, steps: ['This record was already cleared by the operator without startup verification. No recovery action remains.'] };
+      case 'restart-requested':
+      case 'completed-verified':
+        return {
+          ...base,
+          action: 'verify-startup',
+          canCompleteOnStartupVerification: true,
+          steps: [
+            'Reconnect the intended controller over USB with USB auto-detection enabled and keep other controllers disconnected.',
+            'Run the stack startup verification: read-only MSP identity for Betaflight/INAV, or fresh telemetry reporting the expected firmware version/board for MAVLink stacks.',
+            'Only after the expected firmware is confirmed running may the installation be marked complete.',
+            'If a different firmware/version is reported, do not fly: reinstall the complete verified image from the install wizard with fresh confirmation.',
+          ],
+        };
+      case 'erasing':
+      case 'programming':
+      case 'verifying':
+      case 'failed-after-erase':
+      case 'interrupted':
+        return {
+          ...base,
+          action: 'controlled-reinstall',
+          canCompleteOnStartupVerification: false,
+          steps: [
+            'Keep the controller in its bootloader/DFU mode and do not fly on a partially programmed install.',
+            'Where the transport allows, read back / compare flash against the recorded sha256 ' + rec.firmwareSha256.slice(0, 12) + '… to learn the memory state.',
+            'Reinstall the complete verified image from the firmware install wizard with fresh operator confirmation; programming is never resumed or continued automatically.',
+            'Mark complete only after readback verification plus a successful startup verification.',
+          ],
+        };
+      case 'prepared':
+      case 'failed-before-erase':
+      default:
+        return {
+          ...base,
+          action: 'inspect-then-fresh-install',
+          canCompleteOnStartupVerification: false,
+          steps: [
+            'Inspect the controller connection; this session recorded no erase.',
+            'Start a fresh installation from the firmware install wizard (with automatic configuration backup) and confirm erase explicitly there.',
+            'No programming is resumed from this record.',
+          ],
+        };
+    }
   }
 
   listIncomplete(): FirmwareInstallSessionWithGuidance[] {
@@ -339,6 +528,25 @@ export class FirmwareInstallSessionService {
       const updated = this.repo.getFirmwareInstallSession(rec.sessionId) ?? { ...rec, phase: 'interrupted', updatedAtMs: nowMs };
       marked.push({ ...updated, recoveryGuidance: firmwareInstallRecoveryGuidance(updated) });
     }
+    return marked;
+  }
+
+  /**
+   * One-time scan for the first list after an application restart: any
+   * session left in an active phase by the previous process is interrupted,
+   * regardless of age. Later scans use the stale threshold only, so a live
+   * install being polled by the UI is never marked interrupted mid-write.
+   * No-op (but not consumed) when storage is not readable yet.
+   */
+  detectInterruptedOnFirstScan(nowMs: number = this.now()): FirmwareInstallSessionWithGuidance[] {
+    if (this.startupScanDone) return [];
+    let marked: FirmwareInstallSessionWithGuidance[];
+    try {
+      marked = this.detectInterrupted(nowMs, 0);
+    } catch {
+      return [];
+    }
+    this.startupScanDone = true;
     return marked;
   }
 

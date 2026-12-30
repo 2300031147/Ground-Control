@@ -233,6 +233,33 @@ describe('probeInavStartup', () => {
     expect(mock.getClosedCount()).toBe(1);
   });
 
+  it('threads expected board ID and manufacturer from selection, comparing the identifier INAV actually reports', async () => {
+    // Real INAV MSP_BOARD_INFO: boardIdentifier (e.g. MF4T) + hardware revision +
+    // targetName only — no manufacturer string is ever reported.
+    const mock = makeMockPort(
+      inavReplies({ [MSP_BOARD_INFO]: makeBoardInfoPayload({ boardId: 'MF4T', targetName: 'MATEKF405TE' }) }),
+    );
+    const res = await probeInavStartup(
+      { ...expected, expectedBoardId: 'MF4T', expectedManufacturer: 'Matek' },
+      { createPort: () => mock.port },
+    );
+    expect(res.firmware.status).toBe('confirmed');
+    expect(res.firmware.boardId).toBe('MF4T');
+    expect(res.firmware.manufacturerId).toBeUndefined();
+    expect(res.sensorHealth.state).toBe('healthy');
+    expect(mock.getClosedCount()).toBe(1);
+
+    const wrongId = makeMockPort(
+      inavReplies({ [MSP_BOARD_INFO]: makeBoardInfoPayload({ boardId: 'MF4T', targetName: 'MATEKF405TE' }) }),
+    );
+    const res2 = await probeInavStartup(
+      { ...expected, expectedBoardId: 'OMNI', expectedManufacturer: 'Matek' },
+      { createPort: () => wrongId.port },
+    );
+    expect(res2.firmware.status).toBe('mismatch');
+    expect(res2.firmware.mismatchReason).toMatch(/board identifier MF4T != OMNI/);
+  });
+
   it('returns unconfirmed firmware and sensor health when the controller is silent, and still releases the port', async () => {
     const mock = makeMockPort({});
     const res = await probeInavStartup({ ...expected, port: '/dev/ttyACM3', timeoutMs: 1400 }, { createPort: () => mock.port });
