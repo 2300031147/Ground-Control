@@ -7,11 +7,13 @@ import {
 import { inspectDfu } from '../services/firmware-flash/dfu.js';
 import { recoveryImage, recoverySelection } from '../services/firmware-flash/dfu-recovery.js';
 import {
-  getBootloaderRecoveryTarget,
+  bootloaderRecoveryApprovalSchema,
+  fetchOfficialPx4Bootloader,
   inspectBootloaderImage,
   listBootloaderRecoveryTargets,
   rebootBootloaderSchema,
   rebootVehicleToBootloader,
+  validateBootloaderRecoveryApproval,
 } from '../services/firmware-flash/bootloader-recovery.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -30,20 +32,7 @@ const fpvDfuRecovery = recoverySelection.extend({
   confirmBootloader: z.literal(true).optional(),
 }).refine(v => (v.stack === 'ardupilot') === !!v.confirmBootloader,
   'Only an explicit ArduPilot recovery may install a bootloader.');
-const blDfuRecovery = z.strictObject({
-  mode: z.enum(['bootloader', 'combined']),
-  targetId: z.string().min(1).max(96),
-  stack: z.enum(['px4', 'radiolink']),
-  target: z.string().min(1).max(64),
-  sha256: z.string().regex(/^[a-f0-9]{64}$/),
-  serial: z.string().regex(/^(?!0+$)[a-f0-9]{8,32}$/i),
-  backupHash: z.string().regex(/^[a-f0-9]{64}$/),
-  state: z.enum(['blank', 'unidentified', 'blocked', 'identified']),
-  flashBytes: z.int().positive(),
-  firstSector: z.int().positive(),
-  confirmModel: z.literal(true),
-  confirmBootloader: z.literal(true),
-});
+const blDfuRecovery = bootloaderRecoveryApprovalSchema;
 const dfuRecovery = z.union([fpvDfuRecovery, blDfuRecovery]);
 const target = z.strictObject({
   port,
@@ -362,6 +351,9 @@ export class Recovery {
     if (route === 'POST bootloader-inspect') {
       return inspectBootloaderImage(body);
     }
+    if (route === 'POST bootloader-fetch') {
+      return await fetchOfficialPx4Bootloader(body);
+    }
     if (route === 'POST reboot-bootloader') {
       const parsed = rebootBootloaderSchema.parse(body);
       return await rebootVehicleToBootloader(g, parsed.vehicleKey as VehicleKey, parsed.auth);
@@ -382,10 +374,7 @@ export class Recovery {
       if (recovery) {
         if (!writing) throw new GcsError('VALIDATION_ERROR', 'Recovery requires an explicit write review.');
         if ('mode' in recovery) {
-          const t = getBootloaderRecoveryTarget(recovery.targetId);
-          if (t.recoveryMethod !== 'stm32-dfu' || t.stack !== recovery.stack ||
-              t.flashBytes !== recovery.flashBytes || t.firstSector !== recovery.firstSector)
-            throw new GcsError('CONFLICT', 'Bootloader recovery target does not match the selected board layout.');
+          validateBootloaderRecoveryApproval(recovery);
         } else {
           recoveryImage(recovery);
         }
@@ -429,9 +418,7 @@ export class Recovery {
           throw new GcsError('CONFLICT', 'USB write review changed or already used. Start over.');
         if (recovery) {
           if ('mode' in recovery) {
-            const t = getBootloaderRecoveryTarget(recovery.targetId);
-            if (t.recoveryMethod !== 'stm32-dfu' || t.stack !== recovery.stack)
-              throw new GcsError('CONFLICT', 'Bootloader recovery target changed.');
+            validateBootloaderRecoveryApproval(recovery);
           } else {
             recoveryImage(recovery);
           }

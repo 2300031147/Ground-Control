@@ -208,11 +208,12 @@ describe('Additional Backend Features (Flash, XML Catalog, SRTM, Video FFmpeg, L
     const body=()=>({serial:'test-fc',port:device.path,confirmBench:true});
     const check=async()=>{
       const start=await rec.handle(gcs,'POST begin',body()) as {session:string};
+      const session={session:start.session};
       expect(held).toBe(1);
       device.path=path.startsWith('COM')?'COM22':'/dev/ttyACM7';
-      await expect(rec.handle(gcs,'POST probe',{...body(),...start,serial:'wrong'})).rejects.toThrow(/session/);
-      expect(await rec.handle(gcs,'POST probe',{...body(),...start})).toMatchObject({boardId,flashSize:4096,blRev:5});
-      return await rec.handle(gcs,'POST inspect',{...start,port:device.path,boardId,base64:payload.toString('base64'),sha256:crypto.createHash('sha256').update(payload).digest('hex'),skipMatching:true,confirmBench:true}) as {ticket?:string};
+      await expect(rec.handle(gcs,'POST probe',{...body(),...session,serial:'wrong'})).rejects.toThrow(/session/);
+      expect(await rec.handle(gcs,'POST probe',{...body(),...session})).toMatchObject({boardId,flashSize:4096,blRev:5});
+      return await rec.handle(gcs,'POST inspect',{...session,port:device.path,boardId,base64:payload.toString('base64'),sha256:crypto.createHash('sha256').update(payload).digest('hex'),skipMatching:true,confirmBench:true}) as {ticket?:string};
     };
     const execute=(ticket?:string)=>rec.handle(gcs,'POST execute',{ticket,confirmErase:true,confirmBackup:true,auth:{actor:'test',authorized:true}});
     const first=await check();

@@ -1,6 +1,6 @@
 import { apiFetch } from '../api/gcsClient.ts';
 import { describeWebUsbError } from './dfuAccess.ts';
-import { DfuTransport, digest, pointer, type Restart } from './dfuse.ts';
+import { DfuTransport, digest, pointer, type Restart, type SramBounds } from './dfuse.ts';
 import { flashBase, inspectFpv, internalLayout, parseInternalFlashDescriptor, prepareFpv, type FpvRelease, type Layout, type LayoutDiagnostic } from './fpvImage.ts';
 import { recoverySelection, type RecoveryProfile } from './fpvRecovery.ts';
 
@@ -54,7 +54,7 @@ async function withDfu<T>(device: DfuDevice, writing: boolean,
     await device.claimInterface(index);
     await device.selectAlternateInterface(index, 0);
     const result = await operation(new DfuTransport(device, index), descriptor, session);
-    if (writing && recovery?.stack === 'ardupilot') verifiedSerial = recovery.serial;
+    if (writing && recovery && ('mode' in recovery || recovery.stack === 'ardupilot')) verifiedSerial = recovery.serial;
     return result;
   } finally {
     await device.close().catch(() => {});
@@ -97,8 +97,11 @@ export interface BootloaderDfuRequest {
   payload: Uint8Array<ArrayBuffer>;
   savedBackup: File;
   serial: string;
+  state: 'missing' | 'damaged' | 'blank' | 'unidentified';
+  sramRanges?: SramBounds[];
   confirmBootloader: true;
   confirmModel: true;
+  confirmRevision?: true;
 }
 
 export async function installBootloaderDfu(
@@ -110,6 +113,8 @@ export async function installBootloaderDfu(
     throw Error('Controller USB serial changed. Identify the board again.');
   if (req.savedBackup.size !== board.layout.size || await digest(await req.savedBackup.arrayBuffer()) !== board.hash)
     throw Error('Select the exact backup downloaded from this controller.');
+  if (board.diagnostic?.protectedFlags.length)
+    throw Error('Memory protection is active. Aerovhyn never bypasses readout/write protection.');
   const approval = {
     mode: req.mode,
     targetId: req.targetId,
@@ -118,22 +123,32 @@ export async function installBootloaderDfu(
     sha256: req.sha256,
     serial: board.serial,
     backupHash: board.hash,
-    state: board.inspection.state,
+    state: req.state,
     flashBytes: board.layout.size,
     firstSector: board.layout.sectors[0]!.bytes,
+    sectorCount: board.layout.sectors.length,
+    ...(board.diagnostic ? { familyHint: board.diagnostic.familyHint, dualBank: board.diagnostic.dualBank } : {}),
     confirmModel: true as const,
+    ...(req.confirmRevision ? { confirmRevision: true as const } : {}),
     confirmBootloader: true as const,
   };
   return withDfu(board.device, true, async (io, descriptor, session) => {
     if (descriptor !== board.descriptor) throw Error('USB flash layout changed. Identify the board again.');
-    const layout = internalLayout(descriptor);
+    const diag = parseInternalFlashDescriptor(descriptor);
+    const layout = diag.layout;
     const before = await io.backup(layout, n => progress('Rechecking backup', n));
     if (await digest(before) !== board.hash) throw Error('Controller flash changed since backup. Start over.');
     const sectors = layout.sectors.filter(s => s.address < flashBase + req.payload.length);
     await call('check', { session, recovery: approval });
     if (board.device.serialNumber !== req.serial) throw Error('USB serial changed. No erase performed.');
     progress('Flashing bootloader at 0x08000000', 0);
-    return io.flashBootloader(flashBase, req.payload, sectors, n => progress('Flashing bootloader', n));
+    return io.flashBootloader(
+      flashBase,
+      req.payload,
+      sectors,
+      (label, percent) => progress(label, percent),
+      { fullBackup: before, sramRanges: req.sramRanges, allowUnalignedSp: req.stack === 'px4' },
+    );
   }, approval as any);
 }
 

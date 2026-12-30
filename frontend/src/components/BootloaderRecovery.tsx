@@ -1,28 +1,66 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { saveBytes } from '../api/browserFiles.ts';
 import { installBootloaderDfu, readController, type Board } from '../planning/fpvDfu.ts';
-import { restartNotice } from '../planning/firmwareUpdate.ts';
+import { restartNotice, type Device } from '../planning/firmwareUpdate.ts';
 import { inspectAuthorizedDfuDevices, probeWebUsbDevice, type WebUsbProbeResult } from '../planning/dfuAccess.ts';
-import { Section, base64, useTask } from './Tools.tsx';
+import {
+  inspectPx4BootloaderFlash,
+  matchRestoredPx4Bootloader,
+  validateBoardGeometryForTarget,
+  type BootloaderTargetSpec,
+  type Px4FlashDetection,
+  type RestoredBootloaderResult,
+} from '../planning/px4Bootloader.ts';
+import { Section, base64, station, useTask } from './Tools.tsx';
 import { post } from './ReleasePicker.tsx';
 
-interface BootloaderTarget {
-  id: string;
+export interface RestoredBootloaderHandoff {
+  device: Device;
   stack: 'px4' | 'radiolink';
-  model: string;
   target: string;
-  boardId: number;
-  mcu: string;
-  recoveryMethod: 'stm32-dfu' | 'vendor-utility';
-  flashBytes: number;
-  firstSector: number;
-  bootloaderBytes: number;
-  bootloaderAddress: number;
+  model: string;
+  expectedBoardId: number;
+  firmwareTarget?: string;
+}
+
+interface RecoveryInterfaceDoc {
+  method: 'stm32-dfu' | 'swd' | 'serial-mavlink' | 'vendor-utility';
+  supportedInApp: boolean;
+  label: string;
+  entryProcedure: string;
+  tools?: string;
+}
+
+interface OfficialBootloaderSource {
+  type: 'px4-autopilot-release' | 'px4-bootloader-repo' | 'manufacturer';
+  repoUrl: string;
+  docsUrl: string;
+  releaseTag?: string;
+  assetName?: string;
+  assetSize?: number;
+  sha256?: string;
+  bootloaderVersion?: string;
+  embeddedMarker?: string;
+  mcuSignature?: string;
+  verifiedAt?: string;
+  downloadAvailable: boolean;
+}
+
+interface BootloaderTarget extends BootloaderTargetSpec {
+  firmwareTarget?: string;
+  hardwareRevision: string;
+  requiresRevisionConfirm: boolean;
+  ambiguityGroup?: string;
+  mcuDefconfig?: string;
+  reviewStatus: 'reviewed' | 'manual-only';
+  appMaxBytes: number;
+  reservedTailBytes?: number;
   dfuUsbId?: string;
-  bootloaderUsbIds: string[];
   massEraseNote?: string;
   officialDocsUrl: string;
   officialDownloadUrl?: string;
+  officialSource: OfficialBootloaderSource;
+  recoveryInterfaces: RecoveryInterfaceDoc[];
   steps: string[];
   warnings: string[];
 }
@@ -32,13 +70,28 @@ interface InspectedBootloader {
   stack: 'px4' | 'radiolink';
   model: string;
   target: string;
+  firmwareTarget?: string;
   boardId: number;
+  hardwareRevision: string;
+  requiresRevisionConfirm: boolean;
   mcu: string;
+  mcuFamily: 'STM32F4' | 'STM32F7' | 'STM32H7' | 'HC32F4A0';
+  mcuDefconfig?: string;
+  sramRanges: Array<{ start: number; end: number; label: string }>;
   mode: 'bootloader' | 'combined';
   format: 'bin' | 'hex';
   sha256: string;
+  officialPinned?: boolean;
+  officialReleaseTag?: string;
+  embeddedMarker?: string;
+  bootloaderVersion?: string;
+  mcuSignature?: string;
+  sourceUrl?: string;
   startAddress: number;
   endAddress: number;
+  eraseEndAddress: number;
+  appOffset: number;
+  reservedTailBytes?: number;
   imageBytes: number;
   flashBytes: number;
   firstSector: number;
@@ -274,7 +327,15 @@ export function DfuDriverBar() {
   );
 }
 
-export default function BootloaderRecovery({ back }: { back: () => void }) {
+const fmtHex = (n: number) => '0x' + n.toString(16).toUpperCase().padStart(8, '0');
+
+export default function BootloaderRecovery({
+  back,
+  onContinueToFirmware,
+}: {
+  back: () => void;
+  onContinueToFirmware?: (handoff: RestoredBootloaderHandoff) => void;
+}) {
   const [stack, setStack] = useState<'px4' | 'radiolink'>('px4');
   const [targets, setTargets] = useState<BootloaderTarget[]>([]);
   const [targetId, setTargetId] = useState('');
@@ -287,9 +348,23 @@ export default function BootloaderRecovery({ back }: { back: () => void }) {
   const [backupFile, setBackupFile] = useState<File>();
   const [typedSerial, setTypedSerial] = useState('');
   const [typedTarget, setTypedTarget] = useState('');
+  const [confirmRevision, setConfirmRevision] = useState(false);
   const [confirmBl, setConfirmBl] = useState(false);
   const [progress, setProgress] = useState({ label: '', percent: 0 });
   const [outcome, setOutcome] = useState('');
+  const [verifiedInfo, setVerifiedInfo] = useState<{
+    serial: string;
+    target: string;
+    model: string;
+    boardId: number;
+    firmwareTarget?: string;
+    stack: 'px4' | 'radiolink';
+    expectedUsbIds: string[];
+    baselinePaths: string[];
+    bootRequested: boolean;
+  }>();
+  const [serialMatch, setSerialMatch] = useState<RestoredBootloaderResult>();
+  const [pollAttempt, setPollAttempt] = useState(0);
   const { run, busy, feedback } = useTask();
 
   useEffect(() => {
@@ -301,6 +376,8 @@ export default function BootloaderRecovery({ back }: { back: () => void }) {
         setTargetId(res.targets[0]?.id ?? '');
         setInspected(undefined);
         setOutcome('');
+        setVerifiedInfo(undefined);
+        setSerialMatch(undefined);
       })
       .catch(() => {});
     return () => {
@@ -310,17 +387,91 @@ export default function BootloaderRecovery({ back }: { back: () => void }) {
 
   const selected = targets.find((t) => t.id === targetId);
   const isDfu = selected?.recoveryMethod === 'stm32-dfu';
+  const geometryCheck = board?.diagnostic && selected
+    ? validateBoardGeometryForTarget(board.diagnostic, selected)
+    : undefined;
+  const detection: Px4FlashDetection | undefined = board && selected && stack === 'px4'
+    ? inspectPx4BootloaderFlash(board.backup, selected)
+    : undefined;
+  const canProceedToImage = !!(
+    board &&
+    selected &&
+    geometryCheck?.ok &&
+    (stack === 'px4' ? detection?.canRecover : true)
+  );
+
+  // Poll recovery/devices automatically after verified DFU exit to detect the restored serial bootloader.
+  useEffect(() => {
+    if (!verifiedInfo) return;
+    let done = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = Date.now() + 45000;
+
+    async function poll() {
+      if (!verifiedInfo || done) return;
+      try {
+        const res = (await station('recovery/devices')) as { devices: Device[] };
+        if (done) return;
+        const match = matchRestoredPx4Bootloader(
+          res.devices ?? [],
+          verifiedInfo.expectedUsbIds,
+          verifiedInfo.serial,
+          verifiedInfo.baselinePaths,
+        );
+        setSerialMatch(match);
+        if (match.status === 'detected' || match.status === 'ambiguous' || match.status === 'mismatch') {
+          return;
+        }
+      } catch {
+        // Transient polling errors are retried until deadline.
+      }
+      if (Date.now() < deadline && !done) {
+        timer = setTimeout(() => void poll(), 900);
+      } else if (!done) {
+        setSerialMatch({
+          status: 'waiting',
+          message:
+            `Timed out waiting for serial bootloader (${verifiedInfo.expectedUsbIds.join(', ').toUpperCase()}). ` +
+            'Unplug and reconnect USB without holding BOOT, then click Rescan.',
+        });
+      }
+    }
+    void poll();
+    return () => {
+      done = true;
+      clearTimeout(timer);
+    };
+  }, [verifiedInfo, pollAttempt]);
 
   async function identifyBoard() {
     const result = await readController((label, percent) => setProgress({ label, percent }));
     saveBytes(`${selected?.target ?? 'bootloader'}-${result.serial}-flash.bin`, result.backup);
     setBoard(result);
     setInspected(undefined);
+    setConfirmBl(false);
+    setConfirmRevision(false);
     setOutcome('');
+    setVerifiedInfo(undefined);
+    setSerialMatch(undefined);
+  }
+
+  async function fetchOfficial() {
+    if (!selected || !board?.diagnostic) throw Error('Select a target and identify the DFU device first.');
+    const info = await post<InspectedBootloader>('recovery/bootloader-fetch', {
+      targetId: selected.id,
+      flashBytes: board.layout.size,
+      firstSector: board.layout.sectors[0]!.bytes,
+      sectorCount: board.layout.sectors.length,
+      familyHint: board.diagnostic.familyHint,
+      dualBank: board.diagnostic.dualBank,
+    });
+    setInspected(info);
+    setSha(info.sha256);
+    setConfirmBl(false);
   }
 
   async function verifyImage() {
-    if (!selected || !file) throw Error('Select a target and image file.');
+    if (!selected || !file || !board?.diagnostic) throw Error('Identify the DFU device and select an image file.');
     const format: 'bin' | 'hex' = /\.hex$/i.test(file.name) ? 'hex' : 'bin';
     const b64 = await base64(file);
     const info = await post<InspectedBootloader>('recovery/bootloader-inspect', {
@@ -329,13 +480,30 @@ export default function BootloaderRecovery({ back }: { back: () => void }) {
       mode,
       sha256: sha.trim().toLowerCase(),
       base64: b64,
+      flashBytes: board.layout.size,
+      firstSector: board.layout.sectors[0]!.bytes,
+      sectorCount: board.layout.sectors.length,
+      familyHint: board.diagnostic.familyHint,
+      dualBank: board.diagnostic.dualBank,
     });
     setInspected(info);
+    setConfirmBl(false);
   }
 
   async function flash() {
-    if (!board || !inspected || !backupFile) return;
+    if (!board || !inspected || !backupFile || !selected) return;
+    if (stack === 'px4' && !detection?.canRecover) {
+      throw Error('Recovery blocked for the detected flash state.');
+    }
+    const baseline = await station('recovery/devices')
+      .then((res) => ((res as { devices?: Device[] }).devices ?? []).map((d) => d.path))
+      .catch(() => [] as string[]);
     const payload = Uint8Array.from(atob(inspected.base64Payload), (c) => c.charCodeAt(0));
+    const state: 'missing' | 'damaged' | 'blank' | 'unidentified' =
+      stack === 'px4'
+        ? (detection!.state as 'missing' | 'damaged')
+        : (board.inspection.state === 'blank' ? 'blank' : 'unidentified');
+
     const restart = await installBootloaderDfu(
       board,
       {
@@ -347,16 +515,35 @@ export default function BootloaderRecovery({ back }: { back: () => void }) {
         payload,
         savedBackup: backupFile,
         serial: typedSerial.trim(),
+        state,
+        sramRanges: inspected.sramRanges,
         confirmBootloader: true,
         confirmModel: true,
+        ...(inspected.requiresRevisionConfirm ? { confirmRevision: true as const } : {}),
       },
       (label, percent) => setProgress({ label, percent }),
     );
     setOutcome(
-      `Bootloader readback verified at 0x08000000. ${restartNotice(restart)} Expected USB bootloader: ${inspected.bootloaderUsbIds.join(', ')}.`,
+      `Complete flash readback verified (${board.layout.size.toLocaleString()} bytes) after writing at 0x08000000. ${restartNotice(restart)}`,
     );
+    setVerifiedInfo({
+      serial: board.serial,
+      target: inspected.target,
+      model: inspected.model,
+      boardId: inspected.boardId,
+      firmwareTarget: inspected.firmwareTarget,
+      stack: inspected.stack,
+      expectedUsbIds: inspected.bootloaderUsbIds,
+      baselinePaths: baseline,
+      bootRequested: restart.bootRequested,
+    });
+    setSerialMatch({
+      status: 'waiting',
+      message: `Waiting for restored serial bootloader (${inspected.bootloaderUsbIds.join(', ').toUpperCase()})…`,
+    });
     setInspected(undefined);
     setConfirmBl(false);
+    setConfirmRevision(false);
   }
 
   return (
@@ -368,12 +555,12 @@ export default function BootloaderRecovery({ back }: { back: () => void }) {
 
       <DfuDriverBar />
 
-      <Section title="1 · Select platform and controller">
+      <Section title="1 · Reviewed hardware compatibility catalog">
         <div className="tool-row">
-          <button disabled={busy} aria-pressed={stack === 'px4'} onClick={() => { setStack('px4'); setBoard(undefined); }}>
+          <button disabled={busy} aria-pressed={stack === 'px4'} onClick={() => { setStack('px4'); setBoard(undefined); setVerifiedInfo(undefined); setSerialMatch(undefined); }}>
             PX4 Bootloader (STM32 DFU)
           </button>
-          <button disabled={busy} aria-pressed={stack === 'radiolink'} onClick={() => { setStack('radiolink'); setBoard(undefined); }}>
+          <button disabled={busy} aria-pressed={stack === 'radiolink'} onClick={() => { setStack('radiolink'); setBoard(undefined); setVerifiedInfo(undefined); setSerialMatch(undefined); }}>
             RadioLink Bootloader Recovery
           </button>
         </div>
@@ -387,12 +574,15 @@ export default function BootloaderRecovery({ back }: { back: () => void }) {
               setTargetId(e.target.value);
               setInspected(undefined);
               setConfirmBl(false);
+              setConfirmRevision(false);
               setOutcome('');
+              setVerifiedInfo(undefined);
+              setSerialMatch(undefined);
             }}
           >
             {targets.map((t) => (
               <option key={t.id} value={t.id}>
-                {t.model} · {t.mcu} · {t.recoveryMethod === 'stm32-dfu' ? 'STM32 DFU' : 'Vendor Utility'}
+                {t.model} · {t.mcu} · {t.officialSource?.downloadAvailable ? `Official ${t.officialSource.releaseTag}` : t.recoveryMethod === 'stm32-dfu' ? 'Local verified' : 'Vendor Utility'}
               </option>
             ))}
           </select>
@@ -401,13 +591,39 @@ export default function BootloaderRecovery({ back }: { back: () => void }) {
         {selected && (
           <>
             <p>
-              Board ID <strong>{selected.boardId}</strong> · MCU <strong>{selected.mcu}</strong> ·
-              Method: <strong>{isDfu ? 'STM32 DFU (0483:DF11 -> 0x08000000)' : 'Manufacturer Utility (HC32F4A0)'}</strong>
+              Board ID <strong>{selected.boardId}</strong> · Revision: <strong>{selected.hardwareRevision}</strong> ·
+              MCU <strong>{selected.mcu}</strong>{selected.mcuDefconfig ? ` (PX4 ${selected.mcuDefconfig})` : ''} ·
+              Review: <strong>{selected.reviewStatus === 'reviewed' ? 'Reviewed & pinned' : 'Manual / verified local image'}</strong>
             </p>
+            <p>
+              Memory layout: Flash <strong>{selected.flashBytes / 1024} KiB</strong> ·
+              First sector <strong>{selected.firstSector / 1024} KiB</strong> ·
+              Bootloader <code>{fmtHex(selected.bootloaderAddress)}</code> ({selected.bootloaderBytes / 1024} KiB) ·
+              App offset <code>{fmtHex(selected.bootloaderAddress + selected.appOffset)}</code> (max {Math.round(selected.appMaxBytes / 1024)} KiB)
+              {selected.reservedTailBytes ? ` · Reserved tail ${selected.reservedTailBytes / 1024} KiB` : ''}
+            </p>
+            {selected.officialSource?.downloadAvailable && (
+              <p>
+                Official PX4 source: <code>{selected.officialSource.assetName}</code> ({selected.officialSource.releaseTag}, {selected.officialSource.assetSize?.toLocaleString()} bytes) · SHA-256 pinned
+              </p>
+            )}
             {selected.warnings.map((w) => (
               <p key={w} role="alert">{w}</p>
             ))}
             {selected.massEraseNote && <p><em>{selected.massEraseNote}</em></p>}
+            {selected.recoveryInterfaces?.length > 0 && (
+              <details>
+                <summary>Documented recovery interfaces ({selected.recoveryInterfaces.length})</summary>
+                <ul>
+                  {selected.recoveryInterfaces.map((ri) => (
+                    <li key={ri.method}>
+                      <strong>{ri.label}</strong> ({ri.supportedInApp ? 'supported in Aerovhyn' : 'external procedure'}) — {ri.entryProcedure}
+                      {ri.tools ? ` Tools: ${ri.tools}.` : ''}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
             <ol>
               {selected.steps.map((s, i) => <li key={i}>{s}</li>)}
             </ol>
@@ -420,7 +636,7 @@ export default function BootloaderRecovery({ back }: { back: () => void }) {
 
       {isDfu && selected && (
         <>
-          <Section title="2 · Identify controller in STM32 DFU mode & back up flash">
+          <Section title="2 · Detect bootloader state & back up readable memory">
             <label className="fw-check">
               <input type="checkbox" checked={bench} disabled={busy} onChange={(e) => setBench(e.target.checked)} />
               Propellers removed, battery disconnected, controller in DFU mode (0483:DF11)
@@ -436,14 +652,45 @@ export default function BootloaderRecovery({ back }: { back: () => void }) {
                 <strong>USB {board.serial} · {board.layout.size / 1024} KiB</strong>
                 <span>
                   {board.diagnostic?.familyHint ?? 'STM32'}{board.diagnostic?.dualBank ? ' (dual-bank)' : ''} ·
-                  first sector {(board.layout.sectors[0]?.bytes ?? 0) / 1024} KiB · backup SHA-256 {board.hash.slice(0, 12)}…
+                  first sector {(board.layout.sectors[0]?.bytes ?? 0) / 1024} KiB · {board.layout.sectors.length} sectors
                 </span>
+                <small>Backup SHA-256: <code>{board.hash}</code></small>
+              </div>
+            )}
+            {geometryCheck && !geometryCheck.ok && (
+              <div role="alert">
+                <strong>Hardware / memory layout mismatch — recovery blocked</strong>
+                <ul>
+                  {geometryCheck.errors.map((err) => <li key={err}>{err}</li>)}
+                </ul>
+              </div>
+            )}
+            {detection && (
+              <div role={detection.canRecover ? 'status' : 'alert'}>
+                <strong>{detection.summary}</strong>
+                <p>{detection.detail}</p>
+                {detection.detectedVersion && <p>Detected version: <code>{detection.detectedVersion}</code></p>}
+                {detection.detectedMarker && <p>Detected marker: <code>{detection.detectedMarker}</code></p>}
+                {detection.state === 'bootloader-present' && (
+                  <button disabled={busy} onClick={back}>Return to normal PX4 firmware wizard</button>
+                )}
               </div>
             )}
           </Section>
 
-          {board && (
-            <Section title="3 · Inspect verified bootloader image">
+          {canProceedToImage && (
+            <Section title="3 · Obtain & validate bootloader image">
+              {selected.officialSource?.downloadAvailable && (
+                <div className="tool-row">
+                  <button
+                    className="primary"
+                    disabled={busy}
+                    onClick={() => run(fetchOfficial)}
+                  >
+                    Download official PX4 bootloader ({selected.officialSource.releaseTag})
+                  </button>
+                </div>
+              )}
               <div className="fw-fields">
                 <label>
                   Write mode
@@ -453,7 +700,7 @@ export default function BootloaderRecovery({ back }: { back: () => void }) {
                   </select>
                 </label>
                 <label>
-                  Bootloader file (.bin or .hex)
+                  Local bootloader file (.bin or .hex)
                   <input type="file" accept=".bin,.hex" disabled={busy} onChange={(e) => { setFile(e.target.files?.[0]); setInspected(undefined); }} />
                 </label>
                 <label>
@@ -462,36 +709,48 @@ export default function BootloaderRecovery({ back }: { back: () => void }) {
                 </label>
               </div>
               <button
-                className="primary"
                 disabled={busy || !file || !/^[a-f0-9]{64}$/i.test(sha.trim())}
                 onClick={() => run(verifyImage)}
               >
-                Verify image headers &amp; SHA-256
+                Verify local image headers &amp; SHA-256
               </button>
             </Section>
           )}
 
-          {board && inspected && (
-            <Section title="4 · Confirm and flash bootloader at 0x08000000">
+          {canProceedToImage && inspected && (
+            <Section title="4 · Confirm and program bootloader">
               <p>
-                <strong>{inspected.target}</strong> · {inspected.imageBytes.toLocaleString()} bytes ·
-                {inspected.sectorsCovered} sector(s) · SP {inspected.stackPointer} · Entry {inspected.entryPoint}
+                <strong>{inspected.target}</strong>{inspected.officialPinned ? ` (Official ${inspected.officialReleaseTag} pinned)` : ''} ·{' '}
+                {inspected.imageBytes.toLocaleString()} bytes ·{' '}
+                Erase range <code>{fmtHex(inspected.startAddress)}–{fmtHex(inspected.eraseEndAddress - 1)}</code> ({inspected.sectorsCovered} sector(s)) ·{' '}
+                SP <code>{inspected.stackPointer}</code> · Entry <code>{inspected.entryPoint}</code>
               </p>
+              {inspected.embeddedMarker && (
+                <p>Verified embedded marker: <code>{inspected.embeddedMarker}</code>{inspected.bootloaderVersion ? ` · ${inspected.bootloaderVersion}` : ''}</p>
+              )}
+              <p>SHA-256: <code>{inspected.sha256}</code></p>
+              <p>Full internal flash ({board!.layout.size.toLocaleString()} bytes) will be read back and verified before requesting automatic restart.</p>
               <label>
                 Re-select saved flash backup (.bin)
                 <input type="file" accept=".bin" disabled={busy} onChange={(e) => setBackupFile(e.target.files?.[0])} />
               </label>
               <label>
-                Confirm USB serial ({board.serial})
+                Confirm USB serial ({board!.serial})
                 <input value={typedSerial} disabled={busy} onChange={(e) => setTypedSerial(e.target.value)} autoComplete="off" />
               </label>
               <label>
                 Type exact target ({inspected.target})
                 <input value={typedTarget} disabled={busy} onChange={(e) => setTypedTarget(e.target.value)} autoComplete="off" spellCheck={false} />
               </label>
+              {inspected.requiresRevisionConfirm && (
+                <label className="fw-check">
+                  <input type="checkbox" checked={confirmRevision} disabled={busy} onChange={(e) => setConfirmRevision(e.target.checked)} />
+                  I inspected the physical PCB/label and confirmed the exact hardware revision: {inspected.hardwareRevision}.
+                </label>
+              )}
               <label className="fw-check">
                 <input type="checkbox" checked={confirmBl} disabled={busy} onChange={(e) => setConfirmBl(e.target.checked)} />
-                I verified the PCB model, MCU ({inspected.mcu}), backup, and authorize overwriting flash starting at 0x08000000.
+                I saved the flash backup, verified MCU ({inspected.mcu}), and explicitly authorize erasing {fmtHex(inspected.startAddress)}–{fmtHex(inspected.eraseEndAddress - 1)}.
               </label>
               <button
                 className="primary"
@@ -499,12 +758,13 @@ export default function BootloaderRecovery({ back }: { back: () => void }) {
                   busy ||
                   !backupFile ||
                   !confirmBl ||
-                  typedSerial.trim() !== board.serial ||
+                  (inspected.requiresRevisionConfirm && !confirmRevision) ||
+                  typedSerial.trim() !== board!.serial ||
                   typedTarget.trim() !== inspected.target
                 }
                 onClick={() => run(flash)}
               >
-                Erase and flash bootloader
+                Erase and program verified bootloader
               </button>
             </Section>
           )}
@@ -512,8 +772,44 @@ export default function BootloaderRecovery({ back }: { back: () => void }) {
       )}
 
       {outcome && (
-        <Section title="Bootloader recovery complete">
+        <Section title="5 · Restored serial bootloader detection">
           <p role="status">{outcome}</p>
+          {serialMatch && (
+            <div role={serialMatch.status === 'detected' ? 'status' : serialMatch.status === 'waiting' ? 'status' : 'alert'}>
+              {serialMatch.status === 'detected' ? (
+                <>
+                  <p>
+                    <strong>Restored serial bootloader detected:</strong>{' '}
+                    <code>{serialMatch.device.path}</code> · USB {serialMatch.vidPid.toUpperCase()} · Serial <code>{serialMatch.device.serialNumber}</code>
+                  </p>
+                  {onContinueToFirmware && verifiedInfo && (
+                    <button
+                      className="primary"
+                      onClick={() =>
+                        onContinueToFirmware({
+                          device: serialMatch.device,
+                          stack: verifiedInfo.stack,
+                          target: verifiedInfo.target,
+                          model: verifiedInfo.model,
+                          expectedBoardId: verifiedInfo.boardId,
+                          firmwareTarget: verifiedInfo.firmwareTarget,
+                        })
+                      }
+                    >
+                      Continue to PX4 firmware installation
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <p>{serialMatch.message}</p>
+                  <button disabled={busy} onClick={() => setPollAttempt((n) => n + 1)}>
+                    Rescan serial bootloaders
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </Section>
       )}
       {feedback}

@@ -20,7 +20,7 @@ import type { Restart } from '../planning/dfuse.ts';
 import { Section, auth, useRead, useTask, station } from './Tools.tsx';
 import ManualFirmware from './ManualFirmware.tsx';
 import FpvFirmware from './FpvFirmware.tsx';
-import BootloaderRecovery from './BootloaderRecovery.tsx';
+import BootloaderRecovery, { type RestoredBootloaderHandoff } from './BootloaderRecovery.tsx';
 import { ReleasePicker, post } from './ReleasePicker.tsx';
 import { RadioLinkPicker } from './RadioLinkPicker.tsx';
 import './firmware.css';
@@ -42,7 +42,18 @@ const message = (e: unknown) => (e instanceof Error ? e.message : 'Operation fai
 const cancel = (session: string) => post('recovery/cancel', { session });
 export default function Firmware({ controller }: { controller: Vehicle | null | undefined }) {
   const [mode, setMode] = useState<'guided' | 'manual' | 'fpv' | 'bootloader'>('guided');
-  if (mode === 'bootloader') return <BootloaderRecovery back={() => setMode('guided')} />;
+  const [restored, setRestored] = useState<RestoredBootloaderHandoff>();
+  if (mode === 'bootloader') {
+    return (
+      <BootloaderRecovery
+        back={() => setMode('guided')}
+        onContinueToFirmware={(handoff) => {
+          setRestored(handoff);
+          setMode('guided');
+        }}
+      />
+    );
+  }
   if (mode === 'fpv') return <FpvFirmware back={() => setMode('guided')} />;
   if (mode === 'manual')
     return (
@@ -53,10 +64,24 @@ export default function Firmware({ controller }: { controller: Vehicle | null | 
         <ManualFirmware controller={controller} />
       </>
     );
-  return <GuidedUpdate controller={controller} manual={() => setMode('manual')} fpv={() => setMode('fpv')} bootloader={() => setMode('bootloader')} />;
+  return (
+    <GuidedUpdate
+      controller={controller}
+      restored={restored}
+      clearRestored={() => setRestored(undefined)}
+      manual={() => setMode('manual')}
+      fpv={() => setMode('fpv')}
+      bootloader={() => setMode('bootloader')}
+    />
+  );
 }
-function GuidedUpdate({ controller, manual, fpv, bootloader }: {
-  controller: Vehicle | null | undefined; manual: () => void; fpv: () => void; bootloader: () => void;
+function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootloader }: {
+  controller: Vehicle | null | undefined;
+  restored?: RestoredBootloaderHandoff;
+  clearRestored?: () => void;
+  manual: () => void;
+  fpv: () => void;
+  bootloader: () => void;
 }) {
   const discovery = useRead('usb', 1100);
   const devices = useRead('recovery/devices', 850);
@@ -89,6 +114,12 @@ function GuidedUpdate({ controller, manual, fpv, bootloader }: {
   const executing = useRef(false);
   const ports: Device[] = (devices.data?.devices ?? []).filter(directUsb);
   const keyOf = (d: Device) => JSON.stringify([d.path, d.vendorId, d.productId, d.serialNumber]);
+  useEffect(() => {
+    if (!restored) return;
+    select(keyOf(restored.device));
+    confirm('');
+    warn('');
+  }, [restored]);
   const device =
     ports.find((d) => keyOf(d) === selected) ?? (!selected && ports.length === 1 ? ports[0] : undefined);
   const linkedPath = discovery.data?.ports.find(
@@ -138,6 +169,7 @@ function GuidedUpdate({ controller, manual, fpv, bootloader }: {
     warn('');
     working('');
     select('');
+    clearRestored?.();
     attempt(0);
   }
   async function stop() {
@@ -174,9 +206,12 @@ function GuidedUpdate({ controller, manual, fpv, bootloader }: {
       setSession({
         id: result.session,
         device,
-        stack: live?.identity.firmwareFamily === 'px4' ? 'px4' : 'ardupilot',
+        stack: restored && restored.device.serialNumber === device.serialNumber
+          ? (restored.stack === 'px4' ? 'px4' : 'ardupilot')
+          : live?.identity.firmwareFamily === 'px4' ? 'px4' : 'ardupilot',
         family: vehicleFamily(live?.identity.mavType),
-        reported: live?.identity.hardware?.apjBoardId,
+        reported: live?.identity.hardware?.apjBoardId ??
+          (restored && restored.device.serialNumber === device.serialNumber ? restored.expectedBoardId : undefined),
         currentVersion: live?.identity.firmwareVersion?.formatted,
         radioLink: vendor,
         autoReboot: ar,
@@ -419,6 +454,16 @@ function GuidedUpdate({ controller, manual, fpv, bootloader }: {
                 <button disabled={busy || !!controller || vendor} onClick={fpv}>Recover in USB DFU mode</button>
                 <button disabled={busy || !!controller} onClick={bootloader}>PX4 &amp; RadioLink bootloader recovery</button>
               </div>
+            </Section>
+          )}
+          {restored && !session && (
+            <Section title="Restored PX4 bootloader ready">
+              <p role="status">
+                Bootloader recovered for <strong>{restored.model}</strong> (board ID {restored.expectedBoardId}) on{' '}
+                <code>{restored.device.path}</code> · USB serial <code>{restored.device.serialNumber}</code>.
+                {restored.firmwareTarget ? ` Expected firmware target: ${restored.firmwareTarget}.` : ''}
+                {' '}Confirm the bench safety check below and click Identify controller to install PX4 firmware.
+              </p>
             </Section>
           )}
           <ControllerBackup

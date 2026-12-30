@@ -96,11 +96,11 @@ it('refuses armed and ambiguous controllers and restores USB scanning on cancell
   await expect(begin()).rejects.toThrow(/Multiple boards/);
   expect(usb.releaseForFirmware).not.toHaveBeenCalled();
   devices = [device];
-  const result = await begin();
+  const result = await begin() as { session: string };
   expect(rec.exclusive).toBe(true);
   await expect(begin()).rejects.toThrow(/Finish/);
   expect(usb.releaseForFirmware).toHaveBeenCalledOnce();
-  await rec.handle(gcs, 'POST cancel', result);
+  await rec.handle(gcs, 'POST cancel', { session: result.session });
   expect(rec.exclusive).toBe(false);
   expect(usb.resume).toHaveBeenCalledTimes(3);
 });

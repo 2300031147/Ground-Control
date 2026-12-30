@@ -91,14 +91,31 @@ export interface Restart {
   bootError?: string;
 }
 
-function checkStart(address: number, data: Uint8Array) {
+export interface SramBounds {
+  start: number;
+  end: number;
+}
+
+const defaultSramBounds: SramBounds[] = [
+  { start: 0x10000000, end: 0x10010000 },
+  { start: 0x20000000, end: 0x20100000 },
+  { start: 0x24000000, end: 0x24100000 },
+  { start: 0x30000000, end: 0x30048000 },
+  { start: 0x38000000, end: 0x38010000 },
+];
+
+function checkStart(
+  address: number,
+  data: Uint8Array,
+  options?: { allowUnalignedSp?: boolean; sramRanges?: SramBounds[] },
+) {
   check(data.length >= 8 && address >= flash && address + data.length <= flash + 0x200000,
     'Invalid startup region.');
   const vectors = new DataView(data.buffer, data.byteOffset, data.length);
   const stack = vectors.getUint32(0, true), reset = vectors.getUint32(4, true);
-  check((stack & 7) === 0 && ((stack > 0x20000000 && stack <= 0x20100000) ||
-    (stack > 0x10000000 && stack <= 0x10010000) || (stack > 0x24000000 && stack <= 0x24100000) ||
-    (stack > 0x30000000 && stack <= 0x30048000)) &&
+  const spAlignMask = options?.allowUnalignedSp ? 1 : 7;
+  const ranges = options?.sramRanges?.length ? options.sramRanges : defaultSramBounds;
+  check((stack & spAlignMask) === 0 && ranges.some((r) => stack > r.start && stack <= r.end) &&
     (reset & 1) === 1 && reset > address + 8 && reset + 3 <= address + data.length &&
     vectors.getUint32(reset - address - 1, true) !== 0xffffffff,
   'Missing application vector or invalid reset address.');
@@ -157,10 +174,14 @@ export class DfuTransport {
   }
   // ST AN3156 §5.5. Backup reads move the address pointer. Restore the verified
   // vector base before the zero-length DNLOAD, then GETSTATUS triggers the jump.
-  async startVerified(address: number, verified: Uint8Array): Promise<Restart> {
+  async startVerified(
+    address: number,
+    verified: Uint8Array,
+    options?: { allowUnalignedSp?: boolean; sramRanges?: SramBounds[] },
+  ): Promise<Restart> {
     const result: Restart = { verifiedAt: Date.now(), bootRequested: false, bootAcknowledged: false };
     try {
-      checkStart(address, verified);
+      checkStart(address, verified, options);
       await this.idle();
       await this.command(pointer(0x21, address));
       await this.send(1, 0, new Uint8Array());
@@ -224,38 +245,90 @@ export class DfuTransport {
     address: number,
     payload: Uint8Array,
     sectors: { address: number; bytes: number }[],
-    progress: (percent: number) => void = () => {},
+    progress: (label: string, percent: number) => void = () => {},
+    options?: {
+      fullBackup?: Uint8Array;
+      layoutSize?: number;
+      sramRanges?: SramBounds[];
+      allowUnalignedSp?: boolean;
+    },
   ): Promise<Restart> {
-    checkStart(address, payload);
-    const total = sectors.reduce((n, s) => n + s.bytes, 0);
-    check(total >= payload.length && sectors.length > 0 && sectors[0]!.address === address,
-      'Invalid bootloader sector plan.');
+    check(address === flash, 'Bootloader must be written at internal flash base 0x08000000.');
+    const allowUnalignedSp = options?.allowUnalignedSp ?? true;
+    checkStart(address, payload, { allowUnalignedSp, sramRanges: options?.sramRanges });
+    const totalErase = sectors.reduce((n, s) => n + s.bytes, 0);
+    const verifySize = options?.fullBackup?.length ?? options?.layoutSize ?? totalErase;
+    check(
+      totalErase >= payload.length &&
+        sectors.length > 0 &&
+        sectors[0]!.address === address &&
+        totalErase % 1024 === 0 &&
+        verifySize % 1024 === 0 &&
+        verifySize >= totalErase &&
+        address + verifySize <= flash + 0x200000 &&
+        sectors.every((s, idx) => s.bytes % 1024 === 0 && (idx === 0 || s.address === sectors[idx - 1]!.address + sectors[idx - 1]!.bytes)),
+      'Invalid bootloader sector plan or flash geometry.',
+    );
+
+    // Build complete expected flash contents: erased sectors hold payload padded with 0xFF;
+    // untouched sectors beyond the erased region must remain identical to the pre-flash backup.
+    const expected = options?.fullBackup
+      ? Uint8Array.from(options.fullBackup)
+      : new Uint8Array(verifySize).fill(0xff);
+    expected.fill(0xff, 0, totalErase);
+    expected.set(payload, 0);
+
     await this.idle();
     let done = 0;
+    // Write non-zero blocks first so an interrupted transfer leaves block 0 erased (detectable for recovery).
     for (const sector of sectors) {
       await this.command(pointer(0x41, sector.address));
       for (let i = 0; i < sector.bytes; i += 1024) {
         const offset = sector.address - address + i;
-        if (offset < payload.length) {
-          const chunk = payload.subarray(offset, Math.min(offset + 1024, payload.length));
-          const padded = chunk.length === 1024 ? chunk : (() => {
-            const p = new Uint8Array(1024).fill(0xff);
-            p.set(chunk);
-            return p;
-          })();
-          await this.command(pointer(0x21, sector.address + i));
-          await this.command(padded, 2);
+        if (offset > 0) {
+          const block = expected.subarray(offset, offset + 1024);
+          if (block.some((b) => b !== 0xff)) {
+            await this.command(pointer(0x21, sector.address + i));
+            await this.command(block, 2);
+          }
         }
         done += 1024;
-        progress(Math.min(100, Math.round((done * 100) / total)));
+        progress('Writing bootloader', Math.min(100, Math.round((done * 100) / totalErase)));
       }
     }
     await this.abort();
-    const readback = await this.backup({ address, size: payload.length });
-    check(
-      (await digest(payload)) === (await digest(readback)),
-      'Bootloader readback mismatch. Keep the controller in DFU mode and retry.',
+
+    // Verify all bytes except block 0 (still erased 0xFF) before committing the reset vector.
+    const preCheck = await this.backup(
+      { address, size: verifySize },
+      (pct) => progress('Verifying written sectors before vector commit', pct),
     );
-    return this.startVerified(address, payload);
+    for (let i = 0; i < verifySize; i++) {
+      const want = i < 1024 ? 0xff : expected[i]!;
+      if (preCheck[i] !== want) {
+        throw Error(
+          `Bootloader verification failed before vector commit at offset 0x${i.toString(16)}. Keep the controller in DFU mode.`,
+        );
+      }
+    }
+
+    // Commit startup vector block (first 1024 bytes) last.
+    await this.command(pointer(0x21, address));
+    await this.command(expected.subarray(0, 1024), 2);
+    await this.abort();
+
+    // Read back the complete flash region and verify byte-for-byte SHA-256 against expected contents.
+    const fullReadback = await this.backup(
+      { address, size: verifySize },
+      (pct) => progress('Verifying complete flash contents', pct),
+    );
+    const [wantHash, gotHash] = await Promise.all([digest(expected), digest(fullReadback)]);
+    check(
+      wantHash === gotHash,
+      'Complete flash readback mismatch after bootloader write. Keep the controller in DFU mode and inspect before retrying.',
+    );
+
+    progress('Verification passed. Requesting automatic restart', 100);
+    return this.startVerified(address, expected, { allowUnalignedSp, sramRanges: options?.sramRanges });
   }
 }
