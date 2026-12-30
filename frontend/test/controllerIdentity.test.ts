@@ -59,17 +59,30 @@ test('matchController: same-mode never substitutes a different controller', () =
   assert.equal(match.needsConfirmation, true);
 });
 
-test('matchController: re-enumeration accepts a single new device, never several', () => {
+test('matchController: re-enumeration needs topology evidence or confirmation for a changed serial', () => {
   const baseline = new Set(['BASELINE1']);
   const expected = { serialNumber: 'ABC123' };
 
+  // Single new device with a different serial, no same-port evidence:
+  // never auto-accepted on appearance/board ID alone.
   const single = matchController(
     [fc({ path: 'COM3', serialNumber: 'BASELINE1' }), fc({ path: 'COM14', serialNumber: 'NEWVCP1' })],
     expected,
     { mode: 're-enumeration', allowNewDevice: true, baselineSerials: baseline },
   );
-  assert.equal(single.state, 'matched');
-  if (single.state === 'matched') assert.equal(single.method, 'new-device');
+  assert.equal(single.state, 'ambiguous');
+  assert.equal(single.needsConfirmation, true);
+  if (single.state === 'ambiguous') assert.equal(single.candidates[0]?.serialNumber, 'NEWVCP1');
+
+  // Same physical USB port (exact topology) is verified hardware identity.
+  const samePort = matchController(
+    [fc({ path: 'COM3', serialNumber: 'BASELINE1' }), fc({ path: '/dev/ttyACM5', serialNumber: 'NEWVCP1', locationId: '1-1.3' })],
+    { serialNumber: 'ABC123', locationId: '1-1.3' },
+    { mode: 're-enumeration', allowNewDevice: true, baselineSerials: baseline },
+  );
+  assert.equal(samePort.state, 'matched');
+  assert.equal(samePort.needsConfirmation, false);
+  if (samePort.state === 'matched') assert.equal(samePort.method, 'new-device');
 
   const several = matchController(
     [fc({ path: 'COM14', serialNumber: 'NEWVCP1' }), fc({ path: 'COM15', serialNumber: 'NEWVCP2' })],

@@ -1,10 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { saveBytes } from '../api/browserFiles.ts';
+import {
+  cloudBuildOptions,
+  defaultCloudSelection,
+  isCloudBuildDone,
+  isCloudBuildFailed,
+  preferredCloudRelease,
+  type CloudBuildOptionsCatalog,
+  type CloudBuildSelection,
+} from '../planning/betaflightCloud.ts';
 import { readController, reviewFpv, installFpv, type Board, type InstallConsent, type Review } from '../planning/fpvDfu.ts';
 import { maxHexBytes, type FpvIdentity, type FpvRelease } from '../planning/fpvImage.ts';
 import { FpvRecoveryPicker } from './FpvRecoveryPicker.tsx';
 import { DfuDriverBar } from './BootloaderRecovery.tsx';
-import { rebootStatus, restartNotice, type Device, type Installed } from '../planning/firmwareUpdate.ts';
+import { isStartupConfirmedStatus, rebootStatus, restartNotice, type Device, type Installed } from '../planning/firmwareUpdate.ts';
+import { compatibleLibraryQuery, libraryPackageMetaLabel } from '../planning/firmwareLibrary.ts';
 import {
   evaluateMspStartupOutcome,
   expectedVariantForStack,
@@ -39,6 +49,17 @@ function CheckStartup({ installed }: { installed: Installed }) {
   }, []);
   const message = rebootStatus(installed, devices.data?.devices ?? [], discovery.data?.ports ?? [],
     vehicles.data?.vehicles ?? []);
+  // Complete the persistent install session only after telemetry confirms
+  // the expected firmware running on this serial — never on readback alone.
+  const completedSession = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const sessionId = installed.installSessionId;
+    if (!sessionId || !isStartupConfirmedStatus(message) || completedSession.current === sessionId) return;
+    completedSession.current = sessionId;
+    void post('firmware/install-sessions/complete-verified', {
+      sessionId, controllerSerial: installed.serial, verificationStatus: 'startup-verified:telemetry',
+    }).catch(() => { completedSession.current = undefined; });
+  }, [installed, message]);
   return (
     <Section title="ArduPilot startup check">
       <p>Bootloader and application readback verified. {restartNotice(installed.restart)}</p>
@@ -151,10 +172,14 @@ export function MspStartupCheck({ expected, restart, onOutcome }: {
             state: 'unconfirmed',
             headline: 'Startup unconfirmed',
             detail: `${match.message} Automatic reflashing is disabled.`,
-            recoveryGuidance: [
-              'Disconnect every other controller so exactly one candidate remains connected.',
-              'Then retry verification — the intended controller is confirmed by USB serial/topology, never guessed.',
-            ],
+            recoveryGuidance: match.devices.length === 1
+              ? [
+                  'Exactly one new serial device appeared, but its serial number differs and no same-port evidence verifies it. Select that exact port below and probe it manually to confirm this is the intended controller.',
+                ]
+              : [
+                  'Disconnect every other controller so exactly one candidate remains connected.',
+                  'Then retry verification — the intended controller is confirmed by USB serial/topology, never guessed.',
+                ],
             autoReflashAllowed: false,
           });
           setAutoState('done');
@@ -341,9 +366,18 @@ function SelectImage({ board, identity, next, back }: {
   const [selected, choose] = useState('');
   const [local, useLocalFile] = useState(false);
   const [cloud, setCloud] = useState(false);
-  const [cloudRelease, setCloudRelease] = useState('4.5.2');
+  const [cloudReleases, setCloudReleases] = useState<{ release: string; type?: string; date?: string }[]>([]);
+  const [cloudRelease, setCloudRelease] = useState('');
+  const [cloudCatalog, setCloudCatalog] = useState<CloudBuildOptionsCatalog>();
+  const [cloudCatalogError, setCloudCatalogError] = useState('');
+  const [cloudSelection, setCloudSelection] = useState<CloudBuildSelection>({ radio: [], telemetry: '', motor: [], general: [] });
   const [cloudKey, setCloudKey] = useState('');
+  const [cloudPhase, setCloudPhase] = useState<'idle' | 'waiting' | 'downloading' | 'downloaded' | 'failed'>('idle');
   const [cloudStatus, setCloudStatus] = useState('');
+  const [cloudLog, setCloudLog] = useState('');
+  const [cloudHex, setCloudHex] = useState<{ base64: string; sha256: string; bytes: number; libraryPackage?: unknown }>();
+  const cloudStartedAt = useRef(0);
+  const cloudDownloadedFor = useRef('');
   const [file, pick] = useState<File>();
   const [hash, setHash] = useState('');
   const [libraryPkgs, setLibraryPkgs] = useState<any[]>([]);
@@ -368,11 +402,111 @@ function SelectImage({ board, identity, next, back }: {
   }, [stack, target, mcu]);
   useEffect(() => {
     let stale = false;
-    station(`firmware/library/compatible?stack=${encodeURIComponent(stack)}&target=${encodeURIComponent(target)}`)
+    // Automatic suggestion for the identified controller in DFU mode:
+    // locally cached packages for this stack/target, filtered and ranked by
+    // recorded manufacturer/MCU hardware metadata.
+    const query = compatibleLibraryQuery({
+      stack, target,
+      ...(identity.manufacturer ? { manufacturer: identity.manufacturer } : {}),
+      ...(identity.mcu ? { mcu: identity.mcu } : {}),
+    });
+    station(`firmware/library/compatible?${query}`)
       .then((res: any) => { if (!stale) setLibraryPkgs(res?.packages ?? []); })
       .catch(() => { if (!stale) setLibraryPkgs([]); });
     return () => { stale = true; };
-  }, [stack, target]);
+  }, [stack, target, identity.manufacturer, identity.mcu]);
+  // Cloud Build: releases supported for this exact board target.
+  useEffect(() => {
+    if (!cloud || stack !== 'betaflight') return;
+    let stale = false;
+    post<{ releases: { release: string; type?: string; date?: string }[] }>('firmware/betaflight-cloud/target-releases', { target })
+      .then(({ releases }) => {
+        if (stale) return;
+        setCloudReleases(releases);
+        setCloudRelease((current) =>
+          current && releases.some((r) => r.release === current) ? current : preferredCloudRelease(releases));
+      })
+      .catch((e) => { if (!stale) setCloudCatalogError(`Release list unavailable: ${e instanceof Error ? e.message : String(e)}`); });
+    return () => { stale = true; };
+  }, [cloud, stack, target]);
+  // Cloud Build: selectable options (receiver/telemetry/motor/general) for the chosen release.
+  useEffect(() => {
+    if (!cloud || stack !== 'betaflight' || !cloudRelease) return;
+    let stale = false;
+    setCloudCatalog(undefined);
+    post<CloudBuildOptionsCatalog>('firmware/betaflight-cloud/options', { release: cloudRelease })
+      .then((catalog) => {
+        if (stale) return;
+        setCloudCatalog(catalog);
+        setCloudSelection(defaultCloudSelection(catalog));
+        setCloudCatalogError('');
+      })
+      .catch((e) => { if (!stale) setCloudCatalogError(`Build options unavailable for ${cloudRelease}: ${e instanceof Error ? e.message : String(e)}`); });
+    return () => { stale = true; };
+  }, [cloud, stack, cloudRelease]);
+  // Cloud Build: automatic status polling until success/failure/timeout.
+  useEffect(() => {
+    if (!cloudKey || cloudPhase !== 'waiting') return;
+    let stale = false;
+    const poll = async () => {
+      try {
+        const info = await post<{ state?: string; target?: string; release?: string }>('firmware/betaflight-cloud/status', { buildKey: cloudKey });
+        if (stale) return;
+        const state = info.state ?? 'unknown';
+        if (info.target && info.target.toUpperCase() !== target.toUpperCase()) {
+          setCloudPhase('failed');
+          setCloudStatus(`Build ${cloudKey} finished for a different target (${info.target}). Refusing to download it for ${target}.`);
+          return;
+        }
+        if (isCloudBuildFailed(state)) {
+          setCloudPhase('failed');
+          setCloudStatus(`Cloud Build failed (state: ${state}). The build log tail is shown below.`);
+          post<{ log: string }>('firmware/betaflight-cloud/log', { buildKey: cloudKey })
+            .then(({ log }) => { if (!stale) setCloudLog(log.slice(-3000)); })
+            .catch(() => undefined);
+          return;
+        }
+        if (isCloudBuildDone(state)) {
+          if (cloudDownloadedFor.current === cloudKey) { setCloudPhase('downloaded'); return; }
+          cloudDownloadedFor.current = cloudKey;
+          setCloudPhase('downloading');
+          setCloudStatus(`Build succeeded. Downloading HEX for ${target} ${cloudRelease}…`);
+          try {
+            const hex = await post<{ base64: string; sha256: string; bytes: number; libraryPackage?: unknown }>(
+              'firmware/betaflight-cloud/hex',
+              { buildKey: cloudKey, target, release: cloudRelease, ...(identity.manufacturer ? { manufacturer: identity.manufacturer } : {}), ...(identity.mcu ? { mcu: identity.mcu } : {}) },
+            );
+            if (stale) return;
+            setCloudHex(hex);
+            setCloudPhase('downloaded');
+            setCloudStatus(
+              `HEX downloaded and validated (${hex.bytes} bytes, SHA-256 ${hex.sha256.slice(0, 12)}…)` +
+              (hex.libraryPackage ? '. Saved to the offline firmware library.' : '.') +
+              ' Continue to review to verify it against this board before installing.',
+            );
+          } catch (e) {
+            if (stale) return;
+            cloudDownloadedFor.current = '';
+            setCloudPhase('waiting');
+            setCloudStatus(`Build succeeded but HEX download failed: ${e instanceof Error ? e.message : String(e)}. Retrying…`);
+          }
+          return;
+        }
+        const elapsed = Math.round((Date.now() - cloudStartedAt.current) / 1000);
+        if (elapsed > 480) {
+          setCloudPhase('idle');
+          setCloudStatus(`Still ${state} after ${elapsed}s. Automatic polling stopped; use “Check build status now” to resume checking.`);
+          return;
+        }
+        setCloudStatus(`Build ${state} (key ${cloudKey}, ${elapsed}s)… checking again automatically.`);
+      } catch (e) {
+        if (!stale) setCloudStatus(`Status check failed: ${e instanceof Error ? e.message : String(e)}. Will retry automatically.`);
+      }
+    };
+    void poll();
+    const timer = setInterval(() => void poll(), 4000);
+    return () => { stale = true; clearInterval(timer); };
+  }, [cloudKey, cloudPhase, target, cloudRelease, identity.manufacturer]);
   const release = list?.find(r => r.sha256 === selected);
   async function prepare() {
     if (libraryId) {
@@ -387,26 +521,37 @@ function SelectImage({ board, identity, next, back }: {
       next(await reviewFpv(board, Uint8Array.from(atob(data.base64), c => c.charCodeAt(0)), release.sha256, release));
     }
   }
-  async function runCloudBuild() {
-    if (!cloudKey) {
-      const submitted = await post<{ buildKey: string; status: string }>('firmware/betaflight-cloud/submit', {
-        release: cloudRelease.trim(),
-        target,
-      });
-      setCloudKey(submitted.buildKey);
-      setCloudStatus(`Build queued (${submitted.buildKey}). Click Check status / download.`);
-      return;
-    }
-    const info = await post<{ status: Record<string, unknown> }>('firmware/betaflight-cloud/status', { buildKey: cloudKey });
-    const state = String(info.status?.status ?? 'unknown');
-    if (state !== 'success') {
-      setCloudStatus(`Build status: ${state}. Wait a few seconds and check again.`);
-      return;
-    }
-    const hex = await post<{ base64: string; sha256: string }>('firmware/betaflight-cloud/hex', { buildKey: cloudKey });
-    setCloudStatus('Cloud Build HEX downloaded and SHA-256 computed locally.');
-    next(await reviewFpv(board, Uint8Array.from(atob(hex.base64), c => c.charCodeAt(0)), hex.sha256));
+  async function submitCloudBuild() {
+    const options = cloudBuildOptions(cloudSelection);
+    if (!window.confirm(
+      `Submit Betaflight Cloud Build for ${target} ${cloudRelease} with ${options.length} option(s) to build.betaflight.com?`,
+    )) return;
+    setCloudLog('');
+    setCloudHex(undefined);
+    const submitted = await post<{ buildKey: string; status: string }>('firmware/betaflight-cloud/submit', {
+      release: cloudRelease.trim(),
+      target,
+      options,
+    });
+    cloudStartedAt.current = Date.now();
+    cloudDownloadedFor.current = '';
+    setCloudKey(submitted.buildKey);
+    setCloudPhase('waiting');
+    setCloudStatus(`Build queued (${submitted.buildKey}). Checking status automatically…`);
   }
+  function resetCloudBuild() {
+    setCloudKey('');
+    setCloudPhase('idle');
+    setCloudStatus('');
+    setCloudLog('');
+    setCloudHex(undefined);
+    cloudDownloadedFor.current = '';
+  }
+  const toggleCloudOption = (group: 'radio' | 'motor' | 'general', value: string) =>
+    setCloudSelection((s) => ({
+      ...s,
+      [group]: s[group].includes(value) ? s[group].filter((v) => v !== value) : [...s[group], value],
+    }));
   return (
     <Section title="Choose firmware">
       <div className="tool-row">
@@ -420,17 +565,91 @@ function SelectImage({ board, identity, next, back }: {
       {list?.length === 0 && !cloud && <p>No recent prebuilt release for {target}. Select Local HEX or Betaflight Cloud Build.</p>}
       {cloud ? (
         <>
-          <p>Submit a target build to <code>build.betaflight.com</code> for <strong>{target}</strong> and verify the resulting HEX locally.</p>
-          <label>Betaflight release tag
-            <input value={cloudRelease} disabled={busy || !!cloudKey} onChange={e => setCloudRelease(e.target.value)} placeholder="e.g. 4.5.2" />
+          <p>Build firmware for <strong>{target}</strong> on the official Betaflight Cloud Build service
+            (<code>build.betaflight.com</code>). The downloaded HEX is validated and cached in the offline
+            library before it enters the normal review/install/verification wizard.</p>
+          <label>Betaflight release
+            {cloudReleases.length ? (
+              <select value={cloudRelease} disabled={busy || !!cloudKey} onChange={e => setCloudRelease(e.target.value)}>
+                {cloudReleases.map(r => (
+                  <option key={r.release} value={r.release}>
+                    {r.release}{r.type ? ` · ${r.type}` : ''}{r.date ? ` · ${r.date}` : ''}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input value={cloudRelease} disabled={busy || !!cloudKey} onChange={e => setCloudRelease(e.target.value)} placeholder="Loading releases for this target…" />
+            )}
           </label>
-          {cloudStatus && <p role="status">{cloudStatus}</p>}
+          {cloudCatalogError && <p role="alert">{cloudCatalogError}</p>}
+          {!cloudCatalog && !cloudCatalogError && <p role="status">Loading build options for {cloudRelease || 'the selected release'}…</p>}
+          {cloudCatalog && (
+            <>
+              <fieldset disabled={busy || !!cloudKey}>
+                <legend>Receiver protocols (radio)</legend>
+                {cloudCatalog.radioProtocols.map(o => (
+                  <label key={o.value} className="fw-check">
+                    <input type="checkbox" checked={cloudSelection.radio.includes(o.value)}
+                      onChange={() => toggleCloudOption('radio', o.value)} />
+                    {o.name}{o.includesTelemetry ? ' (with telemetry)' : ''}
+                  </label>
+                ))}
+              </fieldset>
+              <fieldset disabled={busy || !!cloudKey}>
+                <legend>Telemetry protocol</legend>
+                {cloudCatalog.telemetryProtocols.map(o => (
+                  <label key={o.name} className="fw-check">
+                    <input type="radio" name="cloud-telemetry" checked={cloudSelection.telemetry === o.value}
+                      onChange={() => setCloudSelection(s => ({ ...s, telemetry: o.value }))} />
+                    {o.name}
+                  </label>
+                ))}
+              </fieldset>
+              <fieldset disabled={busy || !!cloudKey}>
+                <legend>Motor protocols</legend>
+                {cloudCatalog.motorProtocols.map(o => (
+                  <label key={o.value} className="fw-check">
+                    <input type="checkbox" checked={cloudSelection.motor.includes(o.value)}
+                      onChange={() => toggleCloudOption('motor', o.value)} />
+                    {o.name}
+                  </label>
+                ))}
+              </fieldset>
+              <fieldset disabled={busy || !!cloudKey}>
+                <legend>Features (GPS, OSD, LED, VTX, …)</legend>
+                {cloudCatalog.generalOptions.map(o => (
+                  <label key={o.value} className="fw-check">
+                    <input type="checkbox" checked={cloudSelection.general.includes(o.value)}
+                      onChange={() => toggleCloudOption('general', o.value)} />
+                    {o.name}
+                  </label>
+                ))}
+              </fieldset>
+            </>
+          )}
+          {cloudStatus && <p role={cloudPhase === 'failed' ? 'alert' : 'status'}>{cloudStatus}</p>}
+          {cloudLog && <pre className="cloud-build-log">{cloudLog}</pre>}
           <div className="tool-row">
-            {cloudKey && <button disabled={busy} onClick={() => { setCloudKey(''); setCloudStatus(''); }}>New build</button>}
-            <button className="primary" disabled={busy || !/^\d+\.\d+\.\d+(?:-RC\d+)?$/i.test(cloudRelease.trim())}
-              onClick={() => run(runCloudBuild)}>
-              {cloudKey ? 'Check status / download HEX' : 'Submit Cloud Build'}
-            </button>
+            {cloudKey && <button disabled={busy} onClick={resetCloudBuild}>New build</button>}
+            {!cloudKey && (
+              <button className="primary" disabled={busy || !cloudCatalog || !cloudRelease}
+                onClick={() => run(submitCloudBuild)}>
+                Submit Cloud Build ({cloudBuildOptions(cloudSelection).length} options)
+              </button>
+            )}
+            {cloudKey && cloudPhase === 'idle' && (
+              <button disabled={busy} onClick={() => { cloudStartedAt.current = Date.now(); setCloudPhase('waiting'); }}>
+                Check build status now
+              </button>
+            )}
+            {cloudPhase === 'downloaded' && cloudHex && (
+              <button className="primary" disabled={busy}
+                onClick={() => run(async () => {
+                  next(await reviewFpv(board, Uint8Array.from(atob(cloudHex.base64), c => c.charCodeAt(0)), cloudHex.sha256));
+                })}>
+                Review downloaded firmware
+              </button>
+            )}
           </div>
         </>
       ) : local ? (
@@ -450,11 +669,14 @@ function SelectImage({ board, identity, next, back }: {
         </label>
       ) : <p role="status">Reading releases…</p>}
       {libraryPkgs.length > 0 && (
-        <label>Offline library package
+        <label>Compatible locally available firmware (offline library)
           <select value={libraryId} disabled={busy} onChange={e => setLibraryId(e.target.value)}>
             <option value="">Network release above</option>
             {libraryPkgs.map((p: any) => (
-              <option key={p.packageId} value={p.packageId}>{p.version} · {p.target} · {p.fileName} (offline, SHA-256 verified)</option>
+              <option key={p.packageId} value={p.packageId}>
+                {p.version} · {p.target} · {p.fileName}
+                {libraryPackageMetaLabel(p) ? ` · ${libraryPackageMetaLabel(p)}` : ''} (offline, SHA-256 verified)
+              </option>
             ))}
           </select>
         </label>
@@ -557,7 +779,8 @@ export default function FpvFirmware({ back }: { back: () => void }) {
   const [board, setBoard] = useState<Board>();
   const [review, setReview] = useState<Review>();
   const [installed, setInstalled] = useState<Installed>();
-  const [mspCheck, setMspCheck] = useState<{ expected: PostDfuMspContext; restart: { bootRequested: boolean; bootAcknowledged: boolean; bootError?: string } }>();
+  const [mspCheck, setMspCheck] = useState<{ expected: PostDfuMspContext; installSessionId?: string; restart: { bootRequested: boolean; bootAcknowledged: boolean; bootError?: string } }>();
+  const completedMspSession = useRef<string | undefined>(undefined);
   const [startupOutcome, setStartupOutcome] = useState<EvaluatedMspStartup>();
   const [inavClassification, setInavClassification] = useState<InavOutcomeClassification>();
   const [step, setStep] = useState(0);
@@ -614,15 +837,18 @@ export default function FpvFirmware({ back }: { back: () => void }) {
         const dfuDevice = baselineDevices.find((d) => d.serialNumber === review.board.serial);
         const topologyKey = dfuDevice?.locationId ?? dfuDevice?.pnpId;
         const restart = await installFpv(review, consent, progress);
-        await post('firmware/install-sessions/complete', {
-          sessionId: installSessionId, verificationStatus: 'dfu-readback-verified',
+        // Readback verified: record it, but do NOT complete the session.
+        // Completion happens only after MSP/telemetry startup verification
+        // confirms the expected firmware running on this controller.
+        await post('firmware/install-sessions/phase', {
+          sessionId: installSessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
         }).catch(() => undefined);
         setReview(undefined);
         setBoard(undefined);
         if (review.recovery?.stack === 'ardupilot') {
           const p = review.recovery;
           setMspCheck(undefined);
-          setInstalled({ serial: review.board.serial, started: restart.verifiedAt, restart,
+          setInstalled({ serial: review.board.serial, started: restart.verifiedAt, restart, installSessionId,
             image: { boardId: p.boardId, model: p.target, family: p.family, version: p.version,
               stack: p.stack, channel: 'DFU', sha256: p.sha256, imageSize: p.end - p.offset,
               integrity: 'Combined HEX and APJ application digests verified' } });
@@ -642,6 +868,7 @@ export default function FpvFirmware({ back }: { back: () => void }) {
               baselinePaths,
               topologyKey,
             },
+            installSessionId,
             restart,
           });
         }
@@ -716,6 +943,19 @@ export default function FpvFirmware({ back }: { back: () => void }) {
           <MspStartupCheck expected={mspCheck?.expected} restart={mspCheck?.restart} onOutcome={(outcome, classification) => {
             setStartupOutcome(outcome);
             setInavClassification(classification);
+            // Complete the persistent session only on confirmed MSP startup
+            // (INAV sensor faults are reported separately; the firmware
+            // itself is verified, so completion records that distinction).
+            const sessionId = mspCheck?.installSessionId;
+            if (sessionId && outcome?.state === 'confirmed' && completedMspSession.current !== sessionId) {
+              completedMspSession.current = sessionId;
+              void post('firmware/install-sessions/complete-verified', {
+                sessionId,
+                controllerSerial: mspCheck.expected.dfuSerial,
+                verificationStatus: classification === 'missing-sensors'
+                  ? 'startup-verified:msp-sensor-fault' : 'startup-verified:msp',
+              }).catch(() => { completedMspSession.current = undefined; });
+            }
           }} />
         </>
       ))}

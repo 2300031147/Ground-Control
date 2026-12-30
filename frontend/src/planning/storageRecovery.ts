@@ -81,9 +81,13 @@ export interface MultiRegionPayload {
 
 export interface PlannedRegion {
   region: DfuStorageRegion;
+  /** Merged payload (template with 0xFF gaps); execution overlays `payloads` onto the verified device backup. */
   payload: MultiRegionPayload;
+  /** Every original payload merged into this entry (shared erase sectors are programmed once, together). */
+  payloads: MultiRegionPayload[];
   adapter: DfuStorageAdapter;
   affectedSectors: DfuStorageSector[];
+  /** Template bytes (0xFF outside payloads); execution replaces gaps with backed-up device contents before writing. */
   expectedBytes: Uint8Array<ArrayBuffer>;
 }
 
@@ -97,6 +101,8 @@ export interface RegionOutcome {
   size: number;
   status: RegionStateStatus;
   backupHash?: string;
+  /** True when the pre-erase backup was persisted via the onBackup hook before any erase. */
+  backupPersisted?: boolean;
   verifiedHash?: string;
   error?: string;
 }
@@ -697,12 +703,44 @@ export async function parseMultiRegionDfuSe(file: Uint8Array): Promise<MultiRegi
   return out;
 }
 
+/** Reserved ranges must fit the detected hardware layout: inside a writable
+ * region, aligned to erase-sector boundaries, so protecting them can never
+ * silently shift onto unrelated flash. */
+function validateReservedRanges(
+  detection: DfuStorageDetection,
+  reserved: ReservedRange[],
+  errors: string[],
+): void {
+  const writable = [...detection.internal, ...detection.external];
+  for (const r of reserved) {
+    if (r.endAddress <= r.startAddress) {
+      errors.push(`Reserved region "${r.label}" is empty or inverted.`);
+      continue;
+    }
+    const region = writable.find(
+      (w) => w.baseAddress <= r.startAddress && r.endAddress <= w.baseAddress + w.size &&
+        ((r.destination === 'internal') === (w.kind === 'internal-single-bank' || w.kind === 'internal-dual-bank')),
+    );
+    if (!region) {
+      errors.push(`Reserved region "${r.label}" (0x${r.startAddress.toString(16)}–0x${(r.endAddress - 1).toString(16)}) does not fit any detected ${r.destination} storage region.`);
+      continue;
+    }
+    if (r.startAddress !== region.baseAddress && !region.sectors.some((s) => s.address === r.startAddress)) {
+      errors.push(`Reserved region "${r.label}" must start at the ${region.name} base or a sector boundary.`);
+    }
+    if (!region.sectors.some((s) => s.address + s.bytes === r.endAddress)) {
+      errors.push(`Reserved region "${r.label}" must end on a ${region.name} sector boundary.`);
+    }
+  }
+}
+
 export function buildMultiRegionPlan(
   detection: DfuStorageDetection,
   payloads: MultiRegionPayload[],
   reserved: ReservedRange[] = [],
 ): { ok: boolean; plan: PlannedRegion[]; errors: string[] } {
   const errors: string[] = [];
+  validateReservedRanges(detection, reserved, errors);
   const plan: PlannedRegion[] = [];
   const writable = [...detection.internal, ...detection.external];
 
@@ -734,12 +772,65 @@ export function buildMultiRegionPlan(
     const spanEnd = check.affectedSectors.at(-1)!.address + check.affectedSectors.at(-1)!.bytes;
     const expectedBytes = new Uint8Array(spanEnd - spanStart).fill(0xff) as Uint8Array<ArrayBuffer>;
     expectedBytes.set(payload.bytes, payload.address - spanStart);
-    plan.push({ region, payload, adapter, affectedSectors: check.affectedSectors, expectedBytes });
+    plan.push({ region, payload, payloads: [payload], adapter, affectedSectors: check.affectedSectors, expectedBytes });
+  }
+
+  // Merge entries that share erase sectors in the same detected region:
+  // programming them separately would erase the earlier payload's sector.
+  // Overlapping payload bytes with different values are a hard error.
+  const merged: PlannedRegion[] = [];
+  const regionKey = (r: DfuStorageRegion) => `${r.interfaceNumber}/${r.alternate}/${r.baseAddress}/${r.name}`;
+  const sorted = [...plan].sort((a, b) =>
+    regionKey(a.region).localeCompare(regionKey(b.region)) || a.payload.address - b.payload.address);
+  for (const entry of sorted) {
+    const start = entry.affectedSectors[0]!.address;
+    const end = entry.affectedSectors.at(-1)!.address + entry.affectedSectors.at(-1)!.bytes;
+    const prev = merged.at(-1);
+    const prevEnd = prev
+      ? prev.affectedSectors.at(-1)!.address + prev.affectedSectors.at(-1)!.bytes
+      : -1;
+    if (!prev || regionKey(prev.region) !== regionKey(entry.region) || start > prevEnd) {
+      merged.push(entry);
+      continue;
+    }
+    const spanStart = prev.affectedSectors[0]!.address;
+    const spanEnd = Math.max(prevEnd, end);
+    const template = new Uint8Array(spanEnd - spanStart).fill(0xff) as Uint8Array<ArrayBuffer>;
+    let conflict = false;
+    for (const p of [...prev.payloads, ...entry.payloads]) {
+      const off = p.address - spanStart;
+      for (let i = 0; i < p.bytes.length; i++) {
+        const cur = template[off + i]!;
+        const next = p.bytes[i]!;
+        if (cur !== 0xff && cur !== next) conflict = true;
+        template[off + i] = next;
+      }
+    }
+    if (conflict) {
+      errors.push(`Payloads ${prev.payloads.map((p) => p.id).join(' + ')} and ${entry.payloads.map((p) => p.id).join(' + ')} disagree on shared flash bytes.`);
+      continue;
+    }
+    const sectors = [...prev.affectedSectors, ...entry.affectedSectors]
+      .filter((s, i, arr) => arr.findIndex((x) => x.address === s.address) === i)
+      .sort((a, b) => a.address - b.address);
+    const allPayloads = [...prev.payloads, ...entry.payloads];
+    prev.payloads = allPayloads;
+    prev.affectedSectors = sectors;
+    prev.expectedBytes = template;
+    prev.payload = {
+      id: allPayloads.map((p) => p.id).join('+'),
+      destination: prev.payload.destination,
+      ...(prev.payload.alternate !== undefined ? { alternate: prev.payload.alternate } : {}),
+      address: spanStart,
+      size: template.length,
+      bytes: template,
+      sha256: prev.payload.sha256,
+    };
   }
 
   // Manufacturer-documented sequence: external flash FIRST, internal flash LAST.
-  plan.sort((a, b) => a.adapter.programOrder - b.adapter.programOrder || a.payload.address - b.payload.address);
-  return { ok: errors.length === 0, plan, errors };
+  merged.sort((a, b) => a.adapter.programOrder - b.adapter.programOrder || a.payload.address - b.payload.address);
+  return { ok: errors.length === 0, plan: merged, errors };
 }
 
 function buildRecoveryGuidance(outcomes: RegionOutcome[]): {
@@ -785,10 +876,23 @@ function buildRecoveryGuidance(outcomes: RegionOutcome[]): {
  * 5. ONLY if every single region verified, call startVerified to exit DFU.
  * Any error marks partial-interrupted, blocks restart, and returns recovery guidance.
  */
+export interface MultiRegionExecutionOptions {
+  /**
+   * Persist a pre-erase backup of one merged span. Awaited for EVERY span
+   * before ANY sector is erased; a rejection aborts before erase. Backups
+   * are never left only in memory.
+   */
+  onBackup?: (
+    info: { regionName: string; destination: 'internal' | 'external'; address: number; size: number; sha256: string },
+    bytes: Uint8Array,
+  ) => void | Promise<void>;
+}
+
 export async function executeMultiRegionDfu(
   device: Fields,
   plan: PlannedRegion[],
   onProgress: (label: string, percent: number) => void = () => {},
+  options: MultiRegionExecutionOptions = {},
 ): Promise<MultiRegionExecutionResult> {
   const outcomes: RegionOutcome[] = plan.map((p) => ({
     regionId: p.payload.id,
@@ -798,10 +902,13 @@ export async function executeMultiRegionDfu(
     size: p.expectedBytes.length,
     status: 'pending',
   }));
-  const backups = new Map<string, Uint8Array>();
+  // Final per-span contents: verified device backup with every merged
+  // payload overlaid — bytes outside explicitly authorized payload regions
+  // (bootloader gaps, configuration, unrelated data) are preserved exactly.
+  const finalBytes = new Map<number, Uint8Array<ArrayBuffer>>();
 
   try {
-    // Phase 1: Backup ALL affected regions before ANY erase occurs.
+    // Phase 1: Backup ALL affected spans and PERSIST each backup before ANY erase occurs.
     for (let i = 0; i < plan.length; i++) {
       const item = plan[i]!;
       const outcome = outcomes[i]!;
@@ -809,8 +916,22 @@ export async function executeMultiRegionDfu(
       const io = new DfuTransport(device, item.region.interfaceNumber);
       onProgress(`Backing up ${item.region.name}`, Math.round((i * 100) / plan.length));
       const snap = await io.backup({ address: outcome.address, size: outcome.size });
-      backups.set(item.payload.id, snap);
+      if (snap.length !== outcome.size) {
+        throw Error(`Backup readback size mismatch on ${item.region.name} (${snap.length} != ${outcome.size}). Refusing to erase.`);
+      }
       outcome.backupHash = await digest(snap);
+      if (options.onBackup) {
+        await options.onBackup(
+          { regionName: item.region.name, destination: item.payload.destination, address: outcome.address, size: outcome.size, sha256: outcome.backupHash },
+          snap,
+        );
+        outcome.backupPersisted = true;
+      }
+      const merged = new Uint8Array(snap) as Uint8Array<ArrayBuffer>;
+      for (const p of item.payloads) {
+        merged.set(p.bytes, p.address - outcome.address);
+      }
+      finalBytes.set(i, merged);
       outcome.status = 'backed-up';
     }
 
@@ -823,6 +944,7 @@ export async function executeMultiRegionDfu(
       const startAddr = outcome.address;
       const isInternal = item.payload.destination === 'internal';
       try {
+        const final = finalBytes.get(i)!;
         await io.idle();
         outcome.status = 'erased';
         for (const sector of item.affectedSectors) {
@@ -831,7 +953,7 @@ export async function executeMultiRegionDfu(
           for (let off = 0; off < sector.bytes; off += 1024) {
             const absOff = sector.address - startAddr + off;
             if (isInternal && absOff === 0) continue; // commit internal block 0 last!
-            const block = item.expectedBytes.subarray(absOff, absOff + 1024);
+            const block = final.subarray(absOff, absOff + 1024);
             if (block.some((b) => b !== 0xff)) {
               await io.command(pointer(0x21, sector.address + off));
               await io.command(block, 2);
@@ -841,7 +963,7 @@ export async function executeMultiRegionDfu(
         if (isInternal) {
           await io.abort();
           await io.command(pointer(0x21, startAddr));
-          await io.command(item.expectedBytes.subarray(0, 1024), 2);
+          await io.command(final.subarray(0, 1024), 2);
         }
         await io.abort();
         outcome.status = 'written';
@@ -861,7 +983,7 @@ export async function executeMultiRegionDfu(
       onProgress(`Verifying ${item.region.name}`, 85);
       try {
         const readback = await io.backup({ address: outcome.address, size: outcome.size });
-        const [wantHash, gotHash] = await Promise.all([digest(item.expectedBytes), digest(readback)]);
+        const [wantHash, gotHash] = await Promise.all([digest(finalBytes.get(i)!), digest(readback)]);
         if (wantHash !== gotHash) {
           throw Error(`Readback SHA-256 mismatch on ${item.region.name}`);
         }
@@ -875,13 +997,14 @@ export async function executeMultiRegionDfu(
     }
 
     // Phase 4: ONLY after 100% of regions verified, request automatic restart from internal region (if present).
-    const internalItem = plan.find((p) => p.payload.destination === 'internal');
+    const internalIdx = plan.findIndex((p) => p.payload.destination === 'internal');
+    const internalItem = internalIdx >= 0 ? plan[internalIdx] : undefined;
     let restart: Restart | undefined;
     if (internalItem) {
       await device.selectAlternateInterface(internalItem.region.interfaceNumber, internalItem.region.alternate);
       const io = new DfuTransport(device, internalItem.region.interfaceNumber);
       onProgress('All regions verified. Requesting restart…', 100);
-      restart = await io.startVerified(internalItem.affectedSectors[0]!.address, internalItem.expectedBytes);
+      restart = await io.startVerified(internalItem.affectedSectors[0]!.address, finalBytes.get(internalIdx)!);
     }
 
     return {

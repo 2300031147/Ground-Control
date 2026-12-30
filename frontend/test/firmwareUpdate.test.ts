@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { optionsFor, rebootStatus, type Installed } from '../src/planning/firmwareUpdate.ts';
+import { isStartupConfirmedStatus, optionsFor, rebootStatus, type Installed } from '../src/planning/firmwareUpdate.ts';
 import type { Vehicle } from '../src/contracts.ts';
 test('matching requires a fresh controller on the same USB serial and firmware stack', () => {
   const installed: Installed = {
@@ -85,4 +85,15 @@ test('rebootStatus never silently picks one of two controllers sharing a serial 
   const msg = rebootStatus(installedAny, dupDevices as any, [{ radio: false, linkId: 'new', path: 'COM8' }], [] as any);
   assert.match(msg!, /Multiple controllers report the same USB serial number/);
   assert.match(msg!, /exact USB port/);
+});
+
+test('isStartupConfirmedStatus accepts only the fully-confirmed reboot outcome', () => {
+  assert.equal(isStartupConfirmedStatus('Running version confirmed · 4.7.3-official'), true);
+  assert.equal(isStartupConfirmedStatus('Running version confirmed · 4.7.3-official. Board ID unavailable after restart.'), true);
+  assert.equal(isStartupConfirmedStatus('Release series matches · 4.7.3-official. Exact build unconfirmed.'), false);
+  assert.equal(isStartupConfirmedStatus('Telemetry received. Board ID unavailable, so recovery remains unconfirmed.'), false);
+  assert.equal(isStartupConfirmedStatus('Version mismatch. Controller reports 4.6.0 instead of 4.7.3.'), false);
+  assert.equal(isStartupConfirmedStatus('Reconnected · 4.7.3-official. This package has no release number to compare.'), false);
+  assert.equal(isStartupConfirmedStatus(null), false);
+  assert.equal(isStartupConfirmedStatus(undefined), false);
 });

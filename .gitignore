@@ -16,6 +16,9 @@ GCS-Engine/data/
 GCS-Engine/recordings/
 frontend/node_modules/
 frontend/dist/
+desktop/node_modules/
+desktop/stage/
+desktop/artifacts/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm

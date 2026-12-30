@@ -135,9 +135,19 @@ export function matchController(
       (d) => !!d.serialNumber && !baseline.has(serialKey(d.serialNumber)) && !sameSerial(d.serialNumber, expected.serialNumber),
     );
     if (newlyAppeared.length === 1) {
+      const device = newlyAppeared[0]!;
+      // A different serial number is never accepted on appearance/board-ID
+      // alone. The only automatic acceptance is the same physical USB port
+      // (exact topology match); anything else needs operator confirmation.
+      if (expectedTopology && topologyKeyOf(device) === expectedTopology) {
+        return {
+          state: 'matched', device, method: 'new-device', needsConfirmation: false,
+          reason: `Serial changed across reboot; device re-enumerated at the same USB port (${expectedTopology})`,
+        };
+      }
       return {
-        state: 'matched', device: newlyAppeared[0]!, method: 'new-device', needsConfirmation: false,
-        reason: 'Serial changed across reboot; single newly appeared controller (board ID is verified separately)',
+        state: 'ambiguous', candidates: [device], needsConfirmation: true,
+        reason: `A new controller appeared with a different USB serial number (${device.serialNumber}). Board ID or a single new device alone never proves it is the same controller — confirm the exact physical port with the operator.`,
       };
     }
     if (newlyAppeared.length > 1) {

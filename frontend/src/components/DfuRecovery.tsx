@@ -17,6 +17,7 @@ import {
   type ReservedRange,
 } from '../planning/storageRecovery.ts';
 import { station, useTask, base64 } from './Tools.tsx';
+import { post } from './ReleasePicker.tsx';
 import { saveBytes } from '../api/browserFiles.ts';
 import { restartNotice } from '../planning/firmwareUpdate.ts';
 
@@ -138,6 +139,11 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
     });
   const program = () =>
     run(async () => {
+      // Persistent install session recorded before erase: an interrupted
+      // WebUSB recovery is found again after an app restart. Session
+      // completion still requires post-restart startup verification.
+      let sessionId: string | undefined;
+      let erased = false;
       try {
         const s = stage;
         setStage(null);
@@ -148,6 +154,14 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
         if ((await digest(saved)) !== s.savedHash) throw Error('Wrong backup file.');
         const bytes = new Uint8Array(await file.arrayBuffer());
         await isolated();
+        const begun = await post<{ sessionId: string }>('firmware/install-sessions', {
+          kind: 'dfu',
+          stack: String(s.report?.format ?? 'dfu'),
+          controllerSerial: s.serial,
+          firmwareSha256: await digest(bytes),
+        });
+        sessionId = begun.sessionId;
+        await post('firmware/install-sessions/phase', { sessionId, phase: 'programming' });
         const restart = await connect(s.device, async (io: DfuTransport, descriptor: string) => {
           if (s.serial !== s.device.serialNumber || descriptor !== s.descriptor)
             throw Error('USB identity changed.');
@@ -169,13 +183,25 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
               )
                 return false;
               await isolated();
-              return Date.now() <= s.expires;
+              const allowed = Date.now() <= s.expires;
+              if (allowed) erased = true;
+              return allowed;
             },
             (pct: any) => update(pct === 100 ? 'Checking full readback…' : 'Programming ' + pct + '%'),
           );
         });
-        update('Application readback verified. ' + restartNotice(restart) + ' Check startup and calibration.');
+        if (sessionId) {
+          await post('firmware/install-sessions/phase', {
+            sessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
+          }).catch(() => undefined);
+        }
+        update('Application readback verified. ' + restartNotice(restart) + ' Check startup and calibration. Not marked complete until startup is confirmed.');
       } catch (e) {
+        if (sessionId) {
+          await post('firmware/install-sessions/fail', {
+            sessionId, error: e instanceof Error ? e.message : String(e), beforeErase: !erased,
+          }).catch(() => undefined);
+        }
         update('Recovery stopped. Check the board before rebooting.');
         throw e;
       }
@@ -226,24 +252,60 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
         throw Error('Resolve validation errors and confirm all regions before programming.');
       }
       await isolated();
-      const result = await connectMultiRegion(multiState.device, async (detection) => {
-        if (multiState.device.serialNumber !== multiState.serial) {
-          throw Error('USB serial changed before erase.');
-        }
-        if (detection.summary !== multiState.detection.summary) {
-          throw Error('Storage layout changed before erase. Re-inspect device.');
-        }
-        return executeMultiRegionDfu(multiState.device, multiState.plan, (label, pct) => {
-          update(`${label} · ${pct}%`);
-        });
+      // Persistent session before any region erase; completion waits for
+      // post-restart startup verification like every other install path.
+      const begun = await post<{ sessionId: string }>('firmware/install-sessions', {
+        kind: 'dfu-multi-region',
+        stack: 'dfu',
+        controllerSerial: multiState.serial,
+        firmwareSha256: multiHash.toLowerCase(),
       });
-      setMultiResult(result);
-      setMultiConfirm(false);
-      update(
-        result.overallStatus === 'complete-verified'
-          ? `All ${result.regions.length} region(s) verified. ${result.restart ? restartNotice(result.restart) : 'Restart manually.'}`
-          : result.recoveryGuidance,
-      );
+      const sessionId = begun.sessionId;
+      await post('firmware/install-sessions/phase', { sessionId, phase: 'programming' });
+      try {
+        const result = await connectMultiRegion(multiState.device, async (detection) => {
+          if (multiState.device.serialNumber !== multiState.serial) {
+            throw Error('USB serial changed before erase.');
+          }
+          if (detection.summary !== multiState.detection.summary) {
+            throw Error('Storage layout changed before erase. Re-inspect device.');
+          }
+          return executeMultiRegionDfu(multiState.device, multiState.plan, (label, pct) => {
+            update(`${label} · ${pct}%`);
+          }, {
+            // Persist every pre-erase backup to a local file before any
+            // sector is erased; execution aborts if persisting fails.
+            onBackup: (info, bytes) => {
+              saveBytes(
+                `multiregion-backup-${info.regionName.replace(/[^\w.-]+/g, '_')}-0x${info.address.toString(16)}-${info.sha256.slice(0, 12)}.bin`,
+                bytes,
+              );
+              update(`Backup saved for ${info.regionName} @ 0x${info.address.toString(16)} (SHA-256 ${info.sha256.slice(0, 12)}…).`);
+            },
+          });
+        });
+        setMultiResult(result);
+        setMultiConfirm(false);
+        if (result.overallStatus === 'complete-verified') {
+          await post('firmware/install-sessions/phase', {
+            sessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
+          }).catch(() => undefined);
+        } else {
+          await post('firmware/install-sessions/fail', {
+            sessionId, error: 'Multi-region programming did not verify every region.', beforeErase: false,
+          }).catch(() => undefined);
+        }
+        update(
+          result.overallStatus === 'complete-verified'
+            ? `All ${result.regions.length} region(s) verified. ${result.restart ? restartNotice(result.restart) : 'Restart manually.'} Not marked complete until startup is confirmed.`
+            : result.recoveryGuidance,
+        );
+      } catch (e) {
+        await post('firmware/install-sessions/fail', {
+          sessionId, error: e instanceof Error ? e.message : String(e), beforeErase: false,
+        }).catch(() => undefined);
+        throw e;
+      }
     });
 
   return (

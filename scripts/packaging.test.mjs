@@ -49,6 +49,19 @@ test('desktop tool archives support both file and streaming extraction', async (
   assert.equal(await readFile(join(gyp.devDir, version, 'node.h'), 'utf8'), 'test header');
 });
 
+test('frontend, engine and desktop share one version in manifests and lockfiles', async () => {
+  const root = new URL('..', import.meta.url);
+  const versionOf = async (file) => JSON.parse(await readFile(new URL(file, root), 'utf8')).version;
+  const lockVersionOf = async (file) =>
+    JSON.parse(await readFile(new URL(file, root), 'utf8')).packages[''].version;
+  const versions = [];
+  for (const dir of ['frontend', 'GCS-Engine', 'desktop']) {
+    versions.push(await versionOf(`${dir}/package.json`));
+    versions.push(await lockVersionOf(`${dir}/package-lock.json`));
+  }
+  assert.equal(new Set(versions).size, 1, `package versions differ: ${versions.join(', ')}`);
+});
+
 test('desktop engine filters include runtime files and exclude maps and declarations', () => {
   const { FileMatcher } = builder('./fileMatcher');
   const root = join(tmpdir(), 'stage');

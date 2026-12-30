@@ -169,7 +169,7 @@ describe('parameter backup firmware metadata (migration v2)', () => {
 
       const versions = (db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>)
         .map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3]);
+      expect(versions).toEqual([1, 2, 3, 4]);
     } finally {
       storage.stop();
     }
@@ -344,9 +344,10 @@ describe('ParametersService guided restore (simulator harness)', () => {
         .toThrow(/not found/);
     });
     await runHarness(async ({ gcs, key }) => {
-      const backup = gcs.parameters.createBackup(key, 'unsynced');
-      expect(() => gcs.parameters.previewRestore(key, backup.backupId))
-        .toThrow(/Complete a parameter sync/);
+      // No sync ran: creating a backup must be rejected outright, never
+      // persisted as a (partial) successful backup.
+      expect(() => gcs.parameters.createBackup(key, 'unsynced'))
+        .toThrow(/Complete a parameter sync before creating a backup \(expected unknown parameter\(s\), received 0/);
     }, false);
   }, 20000);
 });

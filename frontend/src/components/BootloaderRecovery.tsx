@@ -366,8 +366,11 @@ export default function BootloaderRecovery({
     expectedUsbIds: string[];
     baselinePaths: string[];
     bootRequested: boolean;
+    installSessionId?: string;
   }>();
   const [serialMatch, setSerialMatch] = useState<RestoredBootloaderResult>();
+  // Serial number of a changed-serial bootloader the operator explicitly confirmed.
+  const [confirmedNewSerial, setConfirmedNewSerial] = useState('');
   const [pollAttempt, setPollAttempt] = useState(0);
   const [hc32File, setHc32File] = useState<File>();
   const [hc32Result, setHc32Result] = useState<{
@@ -447,7 +450,23 @@ export default function BootloaderRecovery({
               verifiedInfo.baselinePaths,
             );
         setSerialMatch(match);
-        if (match.status === 'detected' || match.status === 'ambiguous' || match.status === 'mismatch') {
+        if (match.status === 'detected') {
+          // Startup verification for a bootloader install: the restored
+          // serial bootloader answered on the intended controller. Only a
+          // serial-verified detection may complete the session — a new
+          // device under expected USB IDs but a different serial is never
+          // accepted automatically; the operator must confirm it below.
+          if (verifiedInfo.installSessionId && match.matchMethod === 'usb-id-and-serial') {
+            const sessionId = verifiedInfo.installSessionId;
+            setVerifiedInfo({ ...verifiedInfo, installSessionId: undefined });
+            void post('firmware/install-sessions/complete-verified', {
+              sessionId, controllerSerial: verifiedInfo.serial,
+              verificationStatus: 'startup-verified:serial-bootloader-detected',
+            }).catch(() => undefined);
+          }
+          return;
+        }
+        if (match.status === 'ambiguous' || match.status === 'mismatch') {
           return;
         }
       } catch {
@@ -560,25 +579,48 @@ export default function BootloaderRecovery({
     const payload = Uint8Array.from(atob(inspected.base64Payload), (c) => c.charCodeAt(0));
     const state = detection.state as 'missing' | 'damaged';
 
-    const restart = await installBootloaderDfu(
-      board,
-      {
-        targetId: inspected.targetId,
-        stack: inspected.stack,
-        target: inspected.target,
-        mode: inspected.mode,
-        sha256: inspected.sha256,
-        payload,
-        savedBackup: backupFile,
-        serial: typedSerial.trim(),
-        state,
-        sramRanges: inspected.sramRanges,
-        confirmBootloader: true,
-        confirmModel: true,
-        ...(inspected.requiresRevisionConfirm ? { confirmRevision: true as const } : {}),
-      },
-      (label, percent) => setProgress({ label, percent }),
-    );
+    // Persistent install session recorded before erase, so an interrupted
+    // bootloader recovery is detected after an app restart (never resumed).
+    const begun = await post<{ sessionId: string }>('firmware/install-sessions', {
+      kind: 'dfu-bootloader',
+      stack: inspected.stack,
+      target: inspected.target,
+      boardId: String(inspected.boardId),
+      controllerSerial: board.serial,
+      firmwareSha256: inspected.sha256,
+    });
+    const installSessionId = begun.sessionId;
+    await post('firmware/install-sessions/phase', { sessionId: installSessionId, phase: 'programming' });
+    let restart;
+    try {
+      restart = await installBootloaderDfu(
+        board,
+        {
+          targetId: inspected.targetId,
+          stack: inspected.stack,
+          target: inspected.target,
+          mode: inspected.mode,
+          sha256: inspected.sha256,
+          payload,
+          savedBackup: backupFile,
+          serial: typedSerial.trim(),
+          state,
+          sramRanges: inspected.sramRanges,
+          confirmBootloader: true,
+          confirmModel: true,
+          ...(inspected.requiresRevisionConfirm ? { confirmRevision: true as const } : {}),
+        },
+        (label, percent) => setProgress({ label, percent }),
+      );
+    } catch (e) {
+      await post('firmware/install-sessions/fail', {
+        sessionId: installSessionId, error: e instanceof Error ? e.message : String(e), beforeErase: false,
+      }).catch(() => undefined);
+      throw e;
+    }
+    await post('firmware/install-sessions/phase', {
+      sessionId: installSessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
+    }).catch(() => undefined);
     setOutcome(
       `Complete flash readback verified (${board.layout.size.toLocaleString()} bytes) after writing at 0x08000000. ${restartNotice(restart)}`,
     );
@@ -592,6 +634,7 @@ export default function BootloaderRecovery({
       expectedUsbIds: inspected.bootloaderUsbIds,
       baselinePaths: baseline,
       bootRequested: restart.bootRequested,
+      installSessionId,
     });
     setSerialMatch({
       status: 'waiting',
@@ -904,9 +947,26 @@ export default function BootloaderRecovery({
                     <strong>Restored serial bootloader detected:</strong>{' '}
                     <code>{serialMatch.device.path}</code> · USB {serialMatch.vidPid.toUpperCase()} · Serial <code>{serialMatch.device.serialNumber}</code>
                   </p>
+                  {serialMatch.matchMethod === 'usb-id-new-device' && (
+                    <p role="alert">
+                      This device has the expected bootloader USB IDs but a <strong>different serial number</strong>{' '}
+                      {verifiedInfo ? `(recorded DFU serial ${verifiedInfo.serial})` : ''}. It is not accepted
+                      automatically — confirm this is the same physical controller before continuing. The
+                      bootloader install record stays unconfirmed until the firmware wizard verifies it.
+                      <label className="fw-check">
+                        <input
+                          type="checkbox"
+                          checked={confirmedNewSerial === serialMatch.device.serialNumber}
+                          onChange={(e) => setConfirmedNewSerial(e.target.checked ? serialMatch.device.serialNumber : '')}
+                        />
+                        I confirm this is the same physical controller (its serial changed after recovery).
+                      </label>
+                    </p>
+                  )}
                   {onContinueToFirmware && verifiedInfo && (
                     <button
                       className="primary"
+                      disabled={serialMatch.matchMethod === 'usb-id-new-device' && confirmedNewSerial !== serialMatch.device.serialNumber}
                       onClick={() =>
                         onContinueToFirmware({
                           device: serialMatch.device,

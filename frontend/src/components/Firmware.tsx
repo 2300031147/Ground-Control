@@ -4,6 +4,7 @@ import type { Vehicle } from '../contracts.ts';
 import { detectTarget, firmwareRestriction, vehicleFamily } from '../planning/firmwareTargets.ts';
 import { directUsb } from '../planning/firmwareReview.ts';
 import {
+  isStartupConfirmedStatus,
   radioLinkMatches,
   restartNotice,
   rebootStatus,
@@ -193,6 +194,18 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
   const reboot =
     installed && rebootStatus(installed, ports, discovery.data?.ports ?? [], links.data?.vehicles ?? []);
   const restartOverdue = installed && !reboot && now - installed.started > 90000;
+  // The persistent install session is marked complete only now — after the
+  // restarted controller confirmed the expected firmware over telemetry.
+  // Flash readback alone left it in restart-requested.
+  const completedSessions = useRef(new Set<string>());
+  useEffect(() => {
+    const sessionId = installed?.installSessionId;
+    if (!sessionId || !isStartupConfirmedStatus(reboot) || completedSessions.current.has(sessionId)) return;
+    completedSessions.current.add(sessionId);
+    void post('firmware/install-sessions/complete-verified', {
+      sessionId, controllerSerial: installed.serial, verificationStatus: 'startup-verified:telemetry',
+    }).catch(() => { completedSessions.current.delete(sessionId); });
+  }, [installed, reboot]);
   useEffect(() => {
     alive.current = true;
     const timer = setInterval(() => tick(Date.now()), 1000);
@@ -248,6 +261,14 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
     let preUpdateBackupId: string | undefined;
     if (live) {
       try {
+        working('Synchronizing parameters before backup…');
+        const sync = await vehicle(live.identity.vehicleKey, 'parameters/sync', {});
+        if (!sync.complete) {
+          throw Error(
+            `Parameter sync incomplete (received ${sync.receivedCount ?? '?'}/${sync.totalExpected ?? '?'}). ` +
+            'Refusing to treat a partial parameter set as a backup.',
+          );
+        }
         working('Capturing complete configuration backup…');
         const backup = await vehicle(live.identity.vehicleKey, 'parameters/backup', {
           label: 'before-update',
@@ -469,6 +490,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
         externalVerified?: boolean;
         regionsVerified?: string[];
         boardId: number;
+        installSessionId?: string;
       } & Partial<Restart>>('recovery/execute', {
         ticket: stage.review.ticket,
         confirmErase: true,
@@ -484,7 +506,8 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
         throw Error('Complete internal and external flash verification was not confirmed.');
       active.current = '';
       const { base64, ...image } = stage.image;
-      finish({ serial: probe.serial, started: result.verifiedAt ?? Date.now(), image, restart: result });
+      finish({ serial: probe.serial, started: result.verifiedAt ?? Date.now(), image, restart: result,
+        installSessionId: result.installSessionId });
       setStage(undefined);
     } catch (e) {
       setStage(undefined);

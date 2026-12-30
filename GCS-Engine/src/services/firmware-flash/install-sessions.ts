@@ -14,13 +14,14 @@ export type FirmwareInstallPhase =
   | 'completed-verified'
   | 'failed-before-erase'
   | 'failed-after-erase'
-  | 'interrupted';
+  | 'interrupted'
+  | 'cleared';
 
 /** Phases that no longer count as an incomplete install (mirrors the repository filter). */
 export const FIRMWARE_INSTALL_EXCLUDED_PHASES: readonly FirmwareInstallPhase[] = [
   'completed-verified',
   'failed-before-erase',
-  'cleared' as FirmwareInstallPhase,
+  'cleared',
 ];
 
 export const firmwareInstallPhaseSchema = z.enum([

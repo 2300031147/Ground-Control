@@ -208,6 +208,35 @@ describe('findCompatible + groupedByTarget', () => {
     await svc.importBytes({ ...base, manufacturer: 'Other', version: '4.7.2', bytes: Buffer.from('b') });
     expect((await svc.findCompatible({ stack: 'ardupilot', target: 'CubeOrange', manufacturer: 'CubePilot' })).map((p) => p.manufacturer)).toEqual(['CubePilot']);
   });
+
+  it('stores hardware metadata and ranks exact board/revision matches first', async () => {
+    const exact = await svc.importBytes({
+      ...base, version: '4.7.0', bytes: Buffer.from('exact'),
+      boardId: 50, hardwareRevision: 'rev3', vehicleType: 'Copter', mcu: 'STM32H743',
+    });
+    expect(exact).toMatchObject({ boardId: 50, hardwareRevision: 'rev3', vehicleType: 'Copter', mcu: 'STM32H743' });
+    await svc.importBytes({ ...base, version: '4.9.0', bytes: Buffer.from('legacy-no-meta') });
+    await svc.importBytes({
+      ...base, version: '4.10.0', bytes: Buffer.from('wrong-board'),
+      boardId: 51, hardwareRevision: 'rev3', vehicleType: 'Copter', mcu: 'STM32H743',
+    });
+    const found = await svc.findCompatible({
+      stack: 'ardupilot', target: 'CubeOrange',
+      boardId: 50, hardwareRevision: 'rev3', vehicleType: 'Copter', mcu: 'STM32H743',
+    });
+    // Wrong recorded board excluded; exact metadata outranks newer legacy package.
+    expect(found.map((p) => p.version)).toEqual(['4.7.0', '4.9.0']);
+    expect(found[0]?.packageId).toBe(exact.packageId);
+  });
+
+  it('rejects invalid hardware metadata on import', async () => {
+    await expect(svc.importBytes({
+      ...base, bytes: Buffer.from('x'), boardId: -3,
+    })).rejects.toThrowError(expect.objectContaining({ code: 'VALIDATION_ERROR' }));
+    await expect(svc.importBytes({
+      ...base, bytes: Buffer.from('y'), hardwareRevision: '',
+    })).rejects.toThrowError(expect.objectContaining({ code: 'VALIDATION_ERROR' }));
+  });
 });
 
 describe('scan', () => {

@@ -90,6 +90,12 @@ export interface Installed {
   started: number;
   image: Omit<Package, 'base64'>;
   restart?: Partial<Restart>;
+  /** Persistent install session to complete only after confirmed startup. */
+  installSessionId?: string;
+}
+/** True only for rebootStatus's fully-confirmed outcome (exact version+board on the same serial). */
+export function isStartupConfirmedStatus(message: string | null | undefined): boolean {
+  return !!message && message.startsWith('Running version confirmed');
 }
 export function restartNotice(result?: Partial<Restart>) {
   if (result?.bootAcknowledged) return 'Automatic restart accepted. Keep USB connected.';

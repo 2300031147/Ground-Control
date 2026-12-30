@@ -585,13 +585,17 @@ export class StorageRepositories implements FirmwareLibraryRepository {
     const db = this.storage.getConnection();
     db.prepare(`
       INSERT INTO firmware_library_packages
-        (package_id, stack, manufacturer, target, version, file_name, sha256, byte_count, source_url, stored_path, added_at_ms, last_used_at_ms)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (package_id, stack, manufacturer, target, version, board_id, hardware_revision, vehicle_type, mcu, file_name, sha256, byte_count, source_url, stored_path, added_at_ms, last_used_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(package_id) DO UPDATE SET
         stack = excluded.stack,
         manufacturer = excluded.manufacturer,
         target = excluded.target,
         version = excluded.version,
+        board_id = excluded.board_id,
+        hardware_revision = excluded.hardware_revision,
+        vehicle_type = excluded.vehicle_type,
+        mcu = excluded.mcu,
         file_name = excluded.file_name,
         sha256 = excluded.sha256,
         byte_count = excluded.byte_count,
@@ -601,6 +605,7 @@ export class StorageRepositories implements FirmwareLibraryRepository {
         last_used_at_ms = excluded.last_used_at_ms
     `).run(
       rec.packageId, rec.stack, rec.manufacturer ?? null, rec.target, rec.version,
+      rec.boardId ?? null, rec.hardwareRevision ?? null, rec.vehicleType ?? null, rec.mcu ?? null,
       rec.fileName, rec.sha256, rec.byteCount, rec.sourceUrl ?? null, rec.storedPath,
       rec.addedAtMs, rec.lastUsedAtMs,
     );
@@ -644,6 +649,10 @@ function firmwareLibraryPackageFromRow(row: Record<string, unknown>): FirmwareLi
     ...(typeof row.manufacturer === 'string' ? { manufacturer: row.manufacturer } : {}),
     target: String(row.target),
     version: String(row.version),
+    ...(typeof row.board_id === 'number' ? { boardId: row.board_id } : {}),
+    ...(typeof row.hardware_revision === 'string' ? { hardwareRevision: row.hardware_revision } : {}),
+    ...(typeof row.vehicle_type === 'string' ? { vehicleType: row.vehicle_type } : {}),
+    ...(typeof row.mcu === 'string' ? { mcu: row.mcu } : {}),
     fileName: String(row.file_name),
     sha256: String(row.sha256),
     byteCount: Number(row.byte_count),

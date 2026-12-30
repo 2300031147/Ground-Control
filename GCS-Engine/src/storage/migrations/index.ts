@@ -163,6 +163,19 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE parameter_backups ADD COLUMN device_serial TEXT;
     `,
   },
+  {
+    // Hardware compatibility metadata on offline library packages: numeric
+    // board id, hardware revision, vehicle type and MCU family, recorded
+    // alongside checksums/source so compatible suggestions can rank matches.
+    version: 4,
+    name: 'firmware_library_hardware_metadata',
+    sql: `
+      ALTER TABLE firmware_library_packages ADD COLUMN board_id INTEGER;
+      ALTER TABLE firmware_library_packages ADD COLUMN hardware_revision TEXT;
+      ALTER TABLE firmware_library_packages ADD COLUMN vehicle_type TEXT;
+      ALTER TABLE firmware_library_packages ADD COLUMN mcu TEXT;
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): number {

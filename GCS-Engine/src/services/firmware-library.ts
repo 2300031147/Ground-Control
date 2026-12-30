@@ -28,6 +28,14 @@ export interface FirmwareLibraryPackageRecord {
   manufacturer?: string;
   target: string;
   version: string;
+  /** Numeric board identifier (ArduPilot APJ / PX4 board id; 3 for RadioLink), when recorded. */
+  boardId?: number;
+  /** Hardware revision string (e.g. PX4 FMU revision, INAV hardware revision), when recorded. */
+  hardwareRevision?: string;
+  /** Vehicle type/family (e.g. ArduPilot Copter/Plane/Rover), when recorded. */
+  vehicleType?: string;
+  /** MCU family (e.g. STM32F405), when recorded — hardware compatibility information. */
+  mcu?: string;
   fileName: string;
   sha256: string;
   byteCount: number;
@@ -79,6 +87,10 @@ export const firmwareFileNameSchema = z
   .regex(FILENAME_RE)
   .refine((s) => !s.includes('..'), 'fileName must not contain ..');
 export const firmwareManufacturerSchema = z.string().trim().min(1).max(128);
+export const firmwareBoardIdSchema = z.number().int().positive().max(1_000_000_000);
+export const firmwareHardwareRevisionSchema = z.string().trim().min(1).max(64);
+export const firmwareVehicleTypeSchema = z.string().trim().min(1).max(64);
+export const firmwareMcuSchema = z.string().trim().min(1).max(64);
 export const firmwareSourceUrlSchema = z
   .string()
   .max(2048)
@@ -95,6 +107,10 @@ const importFields = {
   manufacturer: firmwareManufacturerSchema.optional(),
   target: firmwareTargetSchema,
   version: firmwareVersionSchema,
+  boardId: firmwareBoardIdSchema.optional(),
+  hardwareRevision: firmwareHardwareRevisionSchema.optional(),
+  vehicleType: firmwareVehicleTypeSchema.optional(),
+  mcu: firmwareMcuSchema.optional(),
   fileName: firmwareFileNameSchema,
   sha256: sha256Schema.optional(),
   sourceUrl: firmwareSourceUrlSchema.optional(),
@@ -129,6 +145,10 @@ export const libraryFindCompatibleSchema = z.strictObject({
   stack: firmwareStackSchema,
   target: firmwareTargetSchema,
   manufacturer: firmwareManufacturerSchema.optional(),
+  boardId: firmwareBoardIdSchema.optional(),
+  hardwareRevision: firmwareHardwareRevisionSchema.optional(),
+  vehicleType: firmwareVehicleTypeSchema.optional(),
+  mcu: firmwareMcuSchema.optional(),
 });
 export type FirmwareLibraryFindCompatibleInput = z.infer<typeof libraryFindCompatibleSchema>;
 
@@ -138,6 +158,10 @@ export const firmwareLibraryPackageRecordSchema = z.strictObject({
   manufacturer: firmwareManufacturerSchema.optional(),
   target: firmwareTargetSchema,
   version: firmwareVersionSchema,
+  boardId: firmwareBoardIdSchema.optional(),
+  hardwareRevision: firmwareHardwareRevisionSchema.optional(),
+  vehicleType: firmwareVehicleTypeSchema.optional(),
+  mcu: firmwareMcuSchema.optional(),
   fileName: firmwareFileNameSchema,
   sha256: z.string().regex(SHA256_RE),
   byteCount: z.number().int().positive(),
@@ -243,6 +267,21 @@ function assertManufacturer(manufacturer: unknown): asserts manufacturer is stri
     throw validation('manufacturer must be a non-empty string of at most 128 chars', { manufacturer });
   }
   assertSafeSegment(manufacturer, 'manufacturer');
+}
+
+function assertBoardId(boardId: unknown): asserts boardId is number | undefined {
+  if (boardId === undefined) return;
+  if (typeof boardId !== 'number' || !Number.isInteger(boardId) || boardId <= 0 || boardId > 1_000_000_000) {
+    throw validation('boardId must be a positive integer', { boardId });
+  }
+}
+
+function assertOptionalLabel(value: unknown, label: string): asserts value is string | undefined {
+  if (value === undefined) return;
+  if (typeof value !== 'string' || value.trim().length === 0 || value.length > 64) {
+    throw validation(`${label} must be a non-empty string of at most 64 chars`, { [label]: value });
+  }
+  assertSafeSegment(value, label);
 }
 
 function sanitizeFileName(fileName: unknown): string {
@@ -387,6 +426,10 @@ export class FirmwareLibraryService {
     assertTarget(input.target);
     assertVersion(input.version);
     assertManufacturer(input.manufacturer);
+    assertBoardId(input.boardId);
+    assertOptionalLabel(input.hardwareRevision, 'hardwareRevision');
+    assertOptionalLabel(input.vehicleType, 'vehicleType');
+    assertOptionalLabel(input.mcu, 'mcu');
     assertSourceUrl(input.sourceUrl);
     const safeFileName = sanitizeFileName(input.fileName);
     const expectedSha256 = normalizeExpectedSha256(input.sha256);
@@ -436,6 +479,10 @@ export class FirmwareLibraryService {
       ...(input.manufacturer !== undefined ? { manufacturer: input.manufacturer } : {}),
       target: input.target,
       version: input.version,
+      ...(input.boardId !== undefined ? { boardId: input.boardId } : {}),
+      ...(input.hardwareRevision !== undefined ? { hardwareRevision: input.hardwareRevision.trim() } : {}),
+      ...(input.vehicleType !== undefined ? { vehicleType: input.vehicleType.trim() } : {}),
+      ...(input.mcu !== undefined ? { mcu: input.mcu.trim() } : {}),
       fileName: input.fileName,
       sha256,
       byteCount: bytes.length,
@@ -612,11 +659,36 @@ export class FirmwareLibraryService {
     }
     assertTarget(input.target);
     assertManufacturer(input.manufacturer);
+    assertBoardId(input.boardId);
+    assertOptionalLabel(input.hardwareRevision, 'hardwareRevision');
+    assertOptionalLabel(input.vehicleType, 'vehicleType');
+    assertOptionalLabel(input.mcu, 'mcu');
     const packages = await this.repo.listPackages({ stack: input.stack, target: input.target });
-    const filtered = input.manufacturer !== undefined ? packages.filter((p) => p.manufacturer === input.manufacturer) : packages;
+    const sameLabel = (a: string | undefined, b: string | undefined) =>
+      a === undefined || b === undefined || a.toLowerCase() === b.toLowerCase();
+    // Recorded metadata that contradicts the connected controller excludes the
+    // package; unrecorded (legacy) metadata keeps it eligible, ranked below
+    // exact metadata matches.
+    const filtered = packages.filter((p) =>
+      (input.manufacturer === undefined || p.manufacturer === input.manufacturer) &&
+      (input.boardId === undefined || p.boardId === undefined || p.boardId === input.boardId) &&
+      sameLabel(input.hardwareRevision, p.hardwareRevision) &&
+      sameLabel(input.vehicleType, p.vehicleType) &&
+      sameLabel(input.mcu, p.mcu));
+    const exactScore = (p: FirmwareLibraryPackageRecord) =>
+      (input.boardId !== undefined && p.boardId === input.boardId ? 2 : 0) +
+      (p.mcu !== undefined && input.mcu !== undefined && p.mcu.toLowerCase() === input.mcu.toLowerCase() ? 1 : 0) +
+      (p.hardwareRevision !== undefined && input.hardwareRevision !== undefined &&
+        p.hardwareRevision.toLowerCase() === input.hardwareRevision.toLowerCase() ? 1 : 0) +
+      (p.vehicleType !== undefined && input.vehicleType !== undefined &&
+        p.vehicleType.toLowerCase() === input.vehicleType.toLowerCase() ? 1 : 0);
     return filtered
       .map((p) => ({ ...p }))
-      .sort((a, b) => compareFirmwareVersions(b.version, a.version) || b.addedAtMs - a.addedAtMs || a.packageId.localeCompare(b.packageId));
+      .sort((a, b) =>
+        exactScore(b) - exactScore(a) ||
+        compareFirmwareVersions(b.version, a.version) ||
+        b.addedAtMs - a.addedAtMs ||
+        a.packageId.localeCompare(b.packageId));
   }
 
   /** Deletes stray '*.tmp-*' atomic-write remnants anywhere under libraryDir. */

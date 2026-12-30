@@ -9,6 +9,9 @@ import {
   getBetaflightBuildStatus,
   getBetaflightBuildLog,
   downloadBetaflightBuildHex,
+  listBetaflightReleases,
+  listBetaflightTargetReleases,
+  getBetaflightBuildOptions,
 } from './betaflightCloud.js';
 import { probeMspStartup } from '../services/firmware-flash/msp-probe.js';
 import { probeInavStartup } from '../services/firmware-flash/inav-probe.js';
@@ -320,6 +323,9 @@ export class LocalApiServer {
         return;
       }
       if (method === 'GET' && p === '/api/firmware/install-sessions') {
+        // First scan after a restart marks every active-phase leftover from
+        // the previous process interrupted; later scans only age stale ones.
+        this.gcs.installSessions.detectInterruptedOnFirstScan();
         this.gcs.installSessions.detectInterrupted();
         this.sendJson(res, 200, { sessions: this.gcs.installSessions.listIncomplete() });
         return;
@@ -364,6 +370,49 @@ export class LocalApiServer {
         }));
         return;
       }
+      // Guided interrupted-install recovery: assess the reconnected
+      // controller against the recorded session, complete only on startup
+      // verification of the intended controller, or dismiss the record
+      // (explicitly unverified) after operator inspection. Nothing here
+      // resumes erase/programming or erases automatically.
+      if (method === 'POST' && p === '/api/firmware/install-sessions/assess') {
+        const body = z.strictObject({
+          sessionId: z.uuid(),
+          controllerSerial: z.string().max(128).optional(),
+          boardId: z.union([z.string().max(64), z.number().int().positive()]).optional(),
+        }).parse(await this.readJsonBody(req));
+        this.sendJson(res, 200, this.gcs.installSessions.assessRecovery(body.sessionId, {
+          ...(body.controllerSerial ? { controllerSerial: body.controllerSerial } : {}),
+          ...(body.boardId !== undefined ? { boardId: body.boardId } : {}),
+        }));
+        return;
+      }
+      if (method === 'POST' && p === '/api/firmware/install-sessions/complete-verified') {
+        const body = z.strictObject({
+          sessionId: z.uuid(),
+          controllerSerial: z.string().max(128).optional(),
+          boardId: z.union([z.string().max(64), z.number().int().positive()]).optional(),
+          verificationStatus: completeFirmwareInstallSessionSchema.shape.verificationStatus,
+        }).parse(await this.readJsonBody(req));
+        this.sendJson(res, 200, this.gcs.installSessions.completeWithStartupVerification(body.sessionId, {
+          ...(body.controllerSerial ? { controllerSerial: body.controllerSerial } : {}),
+          ...(body.boardId !== undefined ? { boardId: body.boardId } : {}),
+        }, body.verificationStatus));
+        return;
+      }
+      if (method === 'POST' && p === '/api/firmware/install-sessions/dismiss') {
+        const body = z.strictObject({
+          sessionId: z.uuid(),
+          controllerSerial: z.string().max(128).optional(),
+          boardId: z.union([z.string().max(64), z.number().int().positive()]).optional(),
+          note: z.string().max(2048).optional(),
+        }).parse(await this.readJsonBody(req));
+        this.sendJson(res, 200, this.gcs.installSessions.dismiss(body.sessionId, {
+          ...(body.controllerSerial ? { controllerSerial: body.controllerSerial } : {}),
+          ...(body.boardId !== undefined ? { boardId: body.boardId } : {}),
+        }, body.note));
+        return;
+      }
       // Offline firmware library (Prompt 14): import/list/verify/remove plus
       // download-to-library reusing the existing verified fetchers, and a
       // verify-before-use package endpoint for installs.
@@ -387,9 +436,16 @@ export class LocalApiServer {
           return;
         }
         if (method === 'GET' && sub === '/compatible') {
-          const input = libraryFindCompatibleSchema.parse(Object.fromEntries(
-            ['stack', 'target', 'manufacturer'].map((k) => [k, url.searchParams.get(k) ?? undefined]),
-          ));
+          const boardIdParam = url.searchParams.get('boardId');
+          const input = libraryFindCompatibleSchema.parse({
+            stack: url.searchParams.get('stack') ?? undefined,
+            target: url.searchParams.get('target') ?? undefined,
+            manufacturer: url.searchParams.get('manufacturer') ?? undefined,
+            ...(boardIdParam ? { boardId: Number(boardIdParam) } : {}),
+            hardwareRevision: url.searchParams.get('hardwareRevision') ?? undefined,
+            vehicleType: url.searchParams.get('vehicleType') ?? undefined,
+            mcu: url.searchParams.get('mcu') ?? undefined,
+          });
           this.sendJson(res, 200, { packages: await library.findCompatible(input) });
           return;
         }
@@ -402,11 +458,24 @@ export class LocalApiServer {
           const body = await this.readJsonBody(req);
           const stack = (body as { stack?: unknown }).stack;
           if (stack === 'betaflight' || stack === 'inav') {
-            const pkg = await fpvFirmware(body, true) as { version: string; target: string; file: string; sha256: string; base64: string };
+            // Optional library metadata (boardId/revision/vehicle/MCU) is
+            // dispatcher-side here: fpvFirmware's strict asset schema only
+            // accepts {stack, target, sha256}, so forward just those fields
+            // (recovery requests pass through untouched).
+            const providerBody = body && typeof body === 'object' && 'recovery' in body
+              ? body
+              : { stack, target: (body as { target?: unknown }).target, sha256: (body as { sha256?: unknown }).sha256 };
+            const pkg = await fpvFirmware(providerBody, true) as { version: string; target: string; file: string; sha256: string; base64: string; mcu?: string };
             const repo = stack === 'betaflight' ? 'betaflight/betaflight' : 'iNavFlight/inav';
+            const meta = body as { boardId?: number; hardwareRevision?: string; vehicleType?: string; mcu?: string; manufacturer?: string };
             this.sendJson(res, 201, await library.importBase64({
               stack, target: pkg.target, version: pkg.version, fileName: pkg.file,
               base64: pkg.base64, sha256: pkg.sha256,
+              ...(meta.boardId !== undefined ? { boardId: meta.boardId } : {}),
+              ...(meta.hardwareRevision !== undefined ? { hardwareRevision: meta.hardwareRevision } : {}),
+              ...(meta.vehicleType !== undefined ? { vehicleType: meta.vehicleType } : {}),
+              ...(pkg.mcu ?? meta.mcu ? { mcu: pkg.mcu ?? meta.mcu } : {}),
+              ...(meta.manufacturer ? { manufacturer: meta.manufacturer } : {}),
               sourceUrl: `https://github.com/${repo}/releases/download/${pkg.version}/${pkg.file}`,
             }));
             return;
@@ -414,20 +483,33 @@ export class LocalApiServer {
           if (stack === 'ardupilot') {
             const { board, version } = body as { board: string; version?: string };
             if (!version) throw new GcsError('VALIDATION_ERROR', 'ArduPilot library download requires an explicit version');
-            const img = await stableImage(body) as { url: string; sha256: string; base64: string };
+            // `stack` is a dispatcher-only field here: stableImage's strict
+            // schema ({version?, family, board, boardId}) would reject it.
+            // Forward only the provider fields, explicitly allowlisted.
+            const { family, boardId } = body as { family?: string; boardId?: number };
+            const img = await stableImage({
+              family, board, boardId, version,
+            }) as { url: string; sha256: string; base64: string };
             this.sendJson(res, 201, await library.importBase64({
-              stack: 'ardupilot', target: board, version,
+              stack: 'ardupilot', target: board, version, boardId,
+              ...(family ? { vehicleType: family } : {}),
               fileName: `${board}.apj`, base64: img.base64, sha256: img.sha256, sourceUrl: img.url,
             }));
             return;
           }
           if (stack === 'px4') {
-            const img = await px4Stable(body) as { url: string; sha256: string; base64: string };
-            const { file, release } = body as { file?: string; release?: string };
+            const { file, release, sha256, boardId } = body as {
+              file?: string; release?: string; sha256?: string; boardId?: number;
+            };
             if (!file || !release) throw new GcsError('VALIDATION_ERROR', 'PX4 library download requires file and release');
+            // Dispatcher-only `stack` removed for the same reason as above:
+            // px4Stable's strict union accepts only its provider fields.
+            const img = await px4Stable({
+              file, release, boardId, ...(sha256 ? { sha256 } : {}),
+            }) as { url: string; sha256: string; base64: string };
             this.sendJson(res, 201, await library.importBase64({
               stack: 'px4', target: file.replace(/_default\.px4$/i, '').replace(/\.px4$/i, ''),
-              version: release.replace(/^v/, ''), fileName: file,
+              version: release.replace(/^v/, ''), boardId, fileName: file,
               base64: img.base64, sha256: img.sha256, sourceUrl: img.url,
             }));
             return;
@@ -443,7 +525,7 @@ export class LocalApiServer {
               CrossRace: 'crossrace', 'CrossRace-Pro': 'crossracepro',
             };
             this.sendJson(res, 201, await library.importBase64({
-              stack: 'radiolink', manufacturer: 'RadioLink', target: pkg.model, version: pkg.version,
+              stack: 'radiolink', manufacturer: 'RadioLink', target: pkg.model, version: pkg.version, boardId: 3,
               fileName: `${pkg.model}-${pkg.family}.apj`, base64: pkg.base64, sha256: pkg.sha256,
               ...(slug[pkg.model] ? { sourceUrl: `https://www.radiolink.com/${slug[pkg.model]}_firmware` } : {}),
             }));
@@ -477,14 +559,61 @@ export class LocalApiServer {
       if (method === 'POST' && p.startsWith('/api/firmware/betaflight-cloud/')) {
         const body = await this.readJsonBody(req);
         const sub = p.slice('/api/firmware/betaflight-cloud/'.length);
-        const out =
-          sub === 'submit' ? await submitBetaflightBuild(body)
-          : sub === 'status' ? await getBetaflightBuildStatus(body)
-          : sub === 'log' ? await getBetaflightBuildLog(body)
-          : sub === 'hex' ? await downloadBetaflightBuildHex(body)
-          : undefined;
-        if (out !== undefined) {
-          this.sendJson(res, 200, out);
+        if (sub === 'releases') {
+          this.sendJson(res, 200, await listBetaflightReleases());
+          return;
+        }
+        if (sub === 'target-releases') {
+          this.sendJson(res, 200, await listBetaflightTargetReleases(body));
+          return;
+        }
+        if (sub === 'options') {
+          this.sendJson(res, 200, await getBetaflightBuildOptions(body));
+          return;
+        }
+        if (sub === 'submit') {
+          this.sendJson(res, 201, await submitBetaflightBuild(body));
+          return;
+        }
+        if (sub === 'status') {
+          this.sendJson(res, 200, await getBetaflightBuildStatus(body));
+          return;
+        }
+        if (sub === 'log') {
+          this.sendJson(res, 200, await getBetaflightBuildLog(body));
+          return;
+        }
+        if (sub === 'hex') {
+          const hex = await downloadBetaflightBuildHex({ buildKey: (body as { buildKey?: unknown }).buildKey }) as {
+            buildKey: string; bytes: number; sha256: string; base64: string; integrity: string;
+          };
+          // Cache the built package in the offline firmware library when the
+          // caller identifies it; the library re-verifies bytes before use.
+          const { target, release, manufacturer, boardId, hardwareRevision, mcu } = body as {
+            target?: string; release?: string; manufacturer?: string;
+            boardId?: number; hardwareRevision?: string; mcu?: string;
+          };
+          let libraryPackage: unknown;
+          if (typeof target === 'string' && target && typeof release === 'string' && release) {
+            try {
+              libraryPackage = await this.gcs.firmwareLibrary.importBytes({
+                stack: 'betaflight',
+                target: target.toUpperCase(),
+                manufacturer: typeof manufacturer === 'string' && manufacturer ? manufacturer : undefined,
+                version: release,
+                ...(typeof boardId === 'number' ? { boardId } : {}),
+                ...(typeof hardwareRevision === 'string' && hardwareRevision ? { hardwareRevision } : {}),
+                ...(typeof mcu === 'string' && mcu ? { mcu } : {}),
+                fileName: `${target.toUpperCase()}-${release}-cloudbuild.hex`,
+                bytes: Buffer.from(hex.base64, 'base64'),
+                sha256: hex.sha256,
+                sourceUrl: 'https://build.betaflight.com/',
+              });
+            } catch {
+              libraryPackage = undefined; // e.g. RC version naming the library rejects; HEX still returned.
+            }
+          }
+          this.sendJson(res, 200, { ...hex, ...(libraryPackage ? { libraryPackage } : {}) });
           return;
         }
       }

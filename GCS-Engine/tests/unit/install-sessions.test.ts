@@ -133,10 +133,108 @@ describe('complete', () => {
   it('marks completed-verified then clears the record', () => {
     const { repo, service } = makeService();
     const rec = service.begin(baseInput);
-    const result = service.complete(rec.sessionId, 'crc32-verified');
+    const result = service.complete(rec.sessionId, 'startup-verified:telemetry');
     expect(result).toEqual({ cleared: true, sessionId: rec.sessionId });
     expect(repo.getFirmwareInstallSession(rec.sessionId)).toBeNull();
     expect(service.listIncomplete().map((r) => r.sessionId)).not.toContain(rec.sessionId);
+  });
+
+  it('rejects flash-readback evidence: completion requires startup verification', () => {
+    const { repo, service } = makeService();
+    const rec = service.begin(baseInput);
+    service.setPhase(rec.sessionId, 'restart-requested', { verificationStatus: 'flash-readback-verified' });
+    expect(() => service.complete(rec.sessionId, 'crc32-verified')).toThrowError(
+      expect.objectContaining({ code: 'VALIDATION_ERROR' }),
+    );
+    expect(() => service.complete(rec.sessionId, 'dfu-readback-verified')).toThrow(GcsError);
+    // The session survives as restart-requested, not completed.
+    expect(repo.getFirmwareInstallSession(rec.sessionId)?.phase).toBe('restart-requested');
+  });
+
+  it('completeWithStartupVerification rejects a different controller and accepts the intended one', () => {
+    const { service } = makeService();
+    const rec = service.begin(baseInput);
+    expect(() =>
+      service.completeWithStartupVerification(rec.sessionId, { controllerSerial: 'other999' }, 'startup-verified:msp'),
+    ).toThrowError(expect.objectContaining({ code: 'CONFLICT' }));
+    expect(
+      service.completeWithStartupVerification(rec.sessionId, { controllerSerial: 'ABC123' }, 'startup-verified:msp'),
+    ).toEqual({ cleared: true, sessionId: rec.sessionId });
+  });
+});
+
+describe('dismiss', () => {
+  it('clears the record as unverified, never as completed', () => {
+    const { repo, service } = makeService();
+    const rec = service.begin(baseInput);
+    service.setPhase(rec.sessionId, 'programming');
+    const cleared = service.dismiss(rec.sessionId, { controllerSerial: 'abc123' }, 'operator inspected; reinstalling via wizard');
+    expect(cleared.phase).toBe('cleared');
+    expect(cleared.verificationStatus).toBe('operator-cleared-unverified');
+    expect(repo.getFirmwareInstallSession(rec.sessionId)?.phase).toBe('cleared');
+    expect(service.listIncomplete().map((r) => r.sessionId)).not.toContain(rec.sessionId);
+  });
+
+  it('refuses to dismiss against a different controller', () => {
+    const { service } = makeService();
+    const rec = service.begin(baseInput);
+    expect(() => service.dismiss(rec.sessionId, { controllerSerial: 'nope' })).toThrowError(
+      expect.objectContaining({ code: 'CONFLICT' }),
+    );
+  });
+});
+
+describe('assessRecovery', () => {
+  it('restart-requested with the intended controller may complete only via startup verification', () => {
+    const { service } = makeService();
+    const rec = service.begin(baseInput);
+    service.setPhase(rec.sessionId, 'restart-requested', { verificationStatus: 'flash-readback-verified' });
+    const a = service.assessRecovery(rec.sessionId, { controllerSerial: 'abc123' });
+    expect(a.identityStatus).toBe('matched');
+    expect(a.action).toBe('verify-startup');
+    expect(a.canCompleteOnStartupVerification).toBe(true);
+    expect(a.neverResumeErase).toBe(true);
+    expect(a.steps.join(' ')).toMatch(/never|fresh confirmation/i);
+  });
+
+  it('mid-programming interruption requires controlled reinstall, never resume', () => {
+    const { service } = makeService();
+    const rec = service.begin(baseInput);
+    service.setPhase(rec.sessionId, 'programming');
+    const a = service.assessRecovery(rec.sessionId, { controllerSerial: 'abc123' });
+    expect(a.action).toBe('controlled-reinstall');
+    expect(a.canCompleteOnStartupVerification).toBe(false);
+    expect(a.steps.join(' ')).toMatch(/never resumed/i);
+  });
+
+  it('prepared sessions inspect-then-fresh-install; before-erase failure records no erase', () => {
+    const { service } = makeService();
+    const rec = service.begin(baseInput);
+    expect(service.assessRecovery(rec.sessionId, { controllerSerial: 'abc123' }).action).toBe(
+      'inspect-then-fresh-install',
+    );
+  });
+
+  it('blocks a different controller and requires identity presentation when a serial is recorded', () => {
+    const { service } = makeService();
+    const rec = service.begin(baseInput);
+    const blocked = service.assessRecovery(rec.sessionId, { controllerSerial: 'other999' });
+    expect(blocked.identityStatus).toBe('mismatch');
+    expect(blocked.action).toBe('blocked-different-controller');
+    expect(blocked.canCompleteOnStartupVerification).toBe(false);
+    const unconfirmed = service.assessRecovery(rec.sessionId, {});
+    expect(unconfirmed.identityStatus).toBe('unconfirmed');
+    expect(unconfirmed.action).toBe('identity-confirmation-required');
+  });
+
+  it('records without a serial are not-recorded and still classify by phase', () => {
+    const repo = new FakeRepo();
+    const { service } = makeService(repo);
+    const rec = service.begin({ kind: 'serial', stack: 'px4', firmwareSha256: SHA });
+    service.setPhase(rec.sessionId, 'programming');
+    const a = service.assessRecovery(rec.sessionId, {});
+    expect(a.identityStatus).toBe('not-recorded');
+    expect(a.action).toBe('controlled-reinstall');
   });
 });
 
@@ -264,6 +362,21 @@ describe('detectInterrupted', () => {
     expect(repo.getFirmwareInstallSession(fresh.sessionId)?.phase).toBe('prepared');
   });
 
+  it('first scan after restart marks any active-phase leftover interrupted regardless of age, exactly once', () => {
+    const repo = new FakeRepo();
+    const t0 = 5_000_000;
+    const service = new FirmwareInstallSessionService(repo, { now: () => t0 });
+    const fresh = service.begin(baseInput);
+    service.setPhase(fresh.sessionId, 'programming');
+    const marked = service.detectInterruptedOnFirstScan(t0);
+    expect(marked.map((r) => r.sessionId)).toEqual([fresh.sessionId]);
+    expect(repo.getFirmwareInstallSession(fresh.sessionId)?.phase).toBe('interrupted');
+    // A second scan must not mark sessions begun after the restart.
+    const live = service.begin(baseInput);
+    expect(service.detectInterruptedOnFirstScan(t0)).toEqual([]);
+    expect(repo.getFirmwareInstallSession(live.sessionId)?.phase).toBe('prepared');
+  });
+
   it('leaves failed-after-erase sessions untouched', () => {
     const repo = new FakeRepo();
     const t0 = 5_000_000;
@@ -296,7 +409,7 @@ describe('persistence round-trip through real migrations + repositories', () => 
       const listed = service.listIncomplete();
       expect(listed.find((r) => r.sessionId === rec.sessionId)?.recoveryGuidance).toMatch(/INTERRUPTED/i);
 
-      expect(service.complete(rec.sessionId, 'crc32-verified')).toEqual({ cleared: true, sessionId: rec.sessionId });
+      expect(service.complete(rec.sessionId, 'startup-verified:telemetry')).toEqual({ cleared: true, sessionId: rec.sessionId });
       expect(repos.getFirmwareInstallSession(rec.sessionId)).toBeNull();
     } finally {
       storage.stop();

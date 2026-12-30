@@ -33,7 +33,9 @@ test('locatePostDfuSerialCandidates handles changed COM port numbers, serial cha
     assert.equal(changedPort.portChanged, true);
   }
 
-  // Single newly appeared VCP port when DFU serial differs from Betaflight VCP serial
+  // Single newly appeared VCP with a different serial and no topology
+  // evidence: never auto-accepted on appearance alone — operator must pick
+  // the exact port (manual selection below the automatic probe).
   const newSerial = locatePostDfuSerialCandidates(
     [
       { path: 'COM3', vendorId: '0483', productId: '5740', serialNumber: 'OTHER001' },
@@ -41,11 +43,25 @@ test('locatePostDfuSerialCandidates handles changed COM port numbers, serial cha
     ],
     ctx,
   );
-  assert.equal(newSerial.state, 'found');
-  if (newSerial.state === 'found') {
-    assert.equal(newSerial.device.path, 'COM15');
-    assert.equal(newSerial.matchMethod, 'new-vcp-port');
-    assert.equal(newSerial.portChanged, true);
+  assert.equal(newSerial.state, 'ambiguous');
+  if (newSerial.state === 'ambiguous') {
+    assert.equal(newSerial.devices.length, 1);
+    assert.equal(newSerial.devices[0]?.path, 'COM15');
+  }
+
+  // Same physical USB port topology verifies the changed serial.
+  const samePort = locatePostDfuSerialCandidates(
+    [
+      { path: 'COM3', vendorId: '0483', productId: '5740', serialNumber: 'OTHER001' },
+      { path: 'COM15', vendorId: '0483', productId: '5740', serialNumber: 'VCP_NEW_SERIAL', locationId: '1-1.2' },
+    ],
+    { ...ctx, topologyKey: '1-1.2' },
+  );
+  assert.equal(samePort.state, 'found');
+  if (samePort.state === 'found') {
+    assert.equal(samePort.device.path, 'COM15');
+    assert.equal(samePort.matchMethod, 'new-vcp-port');
+    assert.equal(samePort.portChanged, true);
   }
 
   // Multiple new serial ports -> ambiguous (blocked from auto-probing wrong board)

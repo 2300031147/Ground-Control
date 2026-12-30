@@ -2,6 +2,7 @@ import type { Fields } from '../contracts.ts';
 import React, { useState } from 'react';
 import { Fields as FieldEditor, Section, station, useTask, download } from './Tools.tsx';
 import { px4Target } from '../planning/firmwareTargets.ts';
+import { compatibleLibraryQuery, libraryPackageMetaLabel } from '../planning/firmwareLibrary.ts';
 interface FirmwareLibraryProps {
   boardId: any;
   onPackage: (image: Fields, filename: string) => void;
@@ -31,11 +32,20 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
     const libraryTarget = px4 ? target?.name : model.board;
     if (!libraryTarget) { setOfflinePkgs([]); return; }
     let stale = false;
-    station(`firmware/library/compatible?stack=${libraryStack}&target=${encodeURIComponent(libraryTarget)}`)
+    // Automatic suggestion: as soon as a controller is identified, offer the
+    // locally cached packages compatible with its board (and vehicle type),
+    // exact hardware-metadata matches ranked first by the engine.
+    const query = compatibleLibraryQuery({
+      stack: libraryStack,
+      target: libraryTarget,
+      ...(boardId > 0 ? { boardId } : {}),
+      ...(!px4 && model.family ? { vehicleType: model.family } : {}),
+    });
+    station(`firmware/library/compatible?${query}`)
       .then((res: any) => { if (!stale) setOfflinePkgs(res?.packages ?? []); })
       .catch(() => { if (!stale) setOfflinePkgs([]); });
     return () => { stale = true; };
-  }, [px4, target?.name, model.board]);
+  }, [px4, target?.name, model.board, boardId, model.family]);
   const live = React.useRef(true);
   React.useEffect(() => {
     live.current = true;
@@ -48,12 +58,13 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
       {offlinePkgs.length > 0 && (
         <div className="tool-row">
           <label>
-            Offline library package
+            Compatible locally available firmware (offline library)
             <select value={offlineId} disabled={busy} onChange={(e) => setOfflineId(e.target.value)}>
               <option value="">Select cached package</option>
               {offlinePkgs.map((p: any) => (
                 <option key={p.packageId} value={p.packageId}>
                   {p.version} · {p.fileName}
+                  {libraryPackageMetaLabel(p) ? ` · ${libraryPackageMetaLabel(p)}` : ''}
                 </option>
               ))}
             </select>
@@ -63,6 +74,8 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
             onClick={() =>
               run(async () => {
                 const data = await station('firmware/library/package', { packageId: offlineId });
+                if (data.package.boardId !== undefined && data.package.boardId !== boardId)
+                  throw Error('Cached package board ID differs from the connected controller. Refusing to use it.');
                 if (!live.current) return;
                 onPackage(
                   { base64: data.base64, boardId, sha256: data.package.sha256 },

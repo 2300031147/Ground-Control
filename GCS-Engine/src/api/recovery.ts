@@ -628,12 +628,24 @@ export class Recovery {
       });
       const matched = b?.skipMatching === true && result.crcVerified;
       if (matched && !b?.offerReinstall) {
+        // No erase was performed: clear the just-begun session record without
+        // claiming a completed install.
+        if (installSession) {
+          try {
+            g.installSessions.dismiss(installSession.sessionId, { controllerSerial: device.serialNumber }, 'Already-installed firmware matched readback; no erase performed.');
+          } catch { /* best-effort; the flash result is authoritative */ }
+        }
         this.state = 'matched';
         this.usb?.expectRestart?.(device.serialNumber);
         this.endSession();
         return { ...result, sha256: digest, alreadyInstalled: true };
       }
       if (b?.verifyInstalled) {
+        if (installSession) {
+          try {
+            g.installSessions.dismiss(installSession.sessionId, { controllerSerial: device.serialNumber }, 'Installed-firmware comparison only; no erase performed.');
+          } catch { /* best-effort; the flash result is authoritative */ }
+        }
         this.state = result.crcVerified ? 'matched' : 'mismatch';
         return { ...result, sha256: digest };
       }
@@ -642,7 +654,9 @@ export class Recovery {
         const verifiedAt = ('verifiedAt' in result && result.verifiedAt) ? result.verifiedAt : Date.now();
         this.usb?.expectRestart?.(device.serialNumber);
         this.endSession();
-        return { ...result, verifiedAt };
+        // The install session stays in restart-requested (flash readback
+        // verified) until startup verification confirms the running firmware.
+        return { ...result, verifiedAt, ...(installSession ? { installSessionId: installSession.sessionId } : {}) };
       }
       const ticket = randomUUID(),
         expires = Date.now() + 60000;

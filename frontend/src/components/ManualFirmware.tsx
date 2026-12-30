@@ -3,6 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { boards, detectTarget } from '../planning/firmwareTargets.ts';
 import { ControllerBackup, BoardSelector, BootloaderCheck, EraseReview } from './FirmwareSteps.tsx';
 import { FirmwareLibrary } from './FirmwareLibrary.tsx';
+import { IncompleteInstallSessions } from './FirmwareLibraryPanel.tsx';
 import { Section, station, useTask, useRead, base64 } from './Tools.tsx';
 import { directUsb, readyForInspection, currentReview } from '../planning/firmwareReview.ts';
 
@@ -154,6 +155,7 @@ function FirmwareSession({ controller, identity }: { controller: Vehicle | null 
   }
   return (
     <div className="tools firmware-flow">
+      <IncompleteInstallSessions />
       <header className="firmware-heading">
         <h2>Manual firmware tools</h2>
         <label>

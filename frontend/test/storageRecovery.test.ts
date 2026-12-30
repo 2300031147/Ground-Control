@@ -283,3 +283,78 @@ test('firmware wizard exposes STM32 DFU recovery entry', async (t) => {
   assert.match(html, /STM32 DFU recovery/);
   assert.match(html, /Betaflight/);
 });
+
+test('multi-region plan merges payloads sharing a sector and validates reserved alignment', async () => {
+  const detection = detectDfuStorageLayout([
+    {
+      interfaceNumber: 0,
+      alternates: [
+        { alternateSetting: 0, interfaceClass: 254, interfaceSubclass: 1, interfaceProtocol: 2, interfaceName: '@Internal Flash /0x08000000/02*128Kg' },
+      ],
+    },
+  ]);
+  const a = new Uint8Array(512).fill(0xaa) as Uint8Array<ArrayBuffer>;
+  const b = new Uint8Array(512).fill(0xbb) as Uint8Array<ArrayBuffer>;
+  const payloads: MultiRegionPayload[] = [
+    { id: 'a@0x08020100', destination: 'internal', alternate: 0, address: 0x08020100, size: a.length, bytes: a, sha256: await digest(a) },
+    { id: 'b@0x08021000', destination: 'internal', alternate: 0, address: 0x08021000, size: b.length, bytes: b, sha256: await digest(b) },
+  ];
+  const { ok, plan, errors } = buildMultiRegionPlan(detection, payloads, [
+    { destination: 'internal', startAddress: 0x08000000, endAddress: 0x08020000, label: 'Bootloader' },
+  ]);
+  assert.equal(ok, true, errors.join('; '));
+  assert.equal(plan.length, 1, 'payloads sharing a sector must merge into one programmed span');
+  assert.deepEqual(plan[0]?.payloads.map((p) => p.id), ['a@0x08020100', 'b@0x08021000']);
+
+  const badReserve = buildMultiRegionPlan(detection, payloads, [
+    { destination: 'internal', startAddress: 0x08000000, endAddress: 0x08020100, label: 'Misaligned' },
+  ]);
+  assert.equal(badReserve.ok, false);
+  assert.ok(badReserve.errors.some((e) => /sector boundary/.test(e)));
+
+  const clash = buildMultiRegionPlan(detection, [
+    payloads[0]!,
+    { id: 'clash@0x08020100', destination: 'internal', alternate: 0, address: 0x08020100, size: 512, bytes: new Uint8Array(512).fill(0xcc) as Uint8Array<ArrayBuffer>, sha256: await digest(new Uint8Array(512).fill(0xcc)) },
+  ]);
+  assert.equal(clash.ok, false);
+  assert.ok(clash.errors.some((e) => /disagree on shared flash bytes/.test(e)));
+});
+
+test('executeMultiRegionDfu preserves backup bytes outside payloads and persists backups before erase', async () => {
+  const detection = detectDfuStorageLayout([
+    {
+      interfaceNumber: 0,
+      alternates: [
+        { alternateSetting: 0, interfaceClass: 254, interfaceSubclass: 1, interfaceProtocol: 2, interfaceName: '@Internal Flash /0x08000000/02*128Kg' },
+      ],
+    },
+  ]);
+  const a = new Uint8Array(512).fill(0xaa) as Uint8Array<ArrayBuffer>;
+  const b = new Uint8Array(512).fill(0xbb) as Uint8Array<ArrayBuffer>;
+  const payloads: MultiRegionPayload[] = [
+    { id: 'a@0x08020100', destination: 'internal', alternate: 0, address: 0x08020100, size: a.length, bytes: a, sha256: await digest(a) },
+    { id: 'b@0x08021000', destination: 'internal', alternate: 0, address: 0x08021000, size: b.length, bytes: b, sha256: await digest(b) },
+  ];
+  const { ok, plan, errors } = buildMultiRegionPlan(detection, payloads);
+  assert.equal(ok, true, errors.join('; '));
+
+  const fx = makeMultiAltFixture();
+  // Pre-existing device contents in the shared sector, outside both payloads.
+  const sectorOff = 0x20000;
+  fx.intMem.fill(0x3c, sectorOff, sectorOff + 128 * 1024);
+  const res = await executeMultiRegionDfu(fx.device, plan, () => {}, {
+    onBackup: (info) => { fx.events.push(`persist-backup:0x${info.address.toString(16)}`); },
+  });
+  assert.equal(res.overallStatus, 'complete-verified', res.recoveryGuidance);
+  assert.equal(res.regions[0]?.backupPersisted, true);
+  // Backup persisted before the (single) sector erase.
+  const persistAt = fx.events.findIndex((e) => e.startsWith('persist-backup:'));
+  const eraseAt = fx.events.findIndex((e) => e.startsWith('erase:'));
+  assert.ok(persistAt >= 0 && eraseAt > persistAt, 'backup must be persisted before erase');
+  assert.equal(fx.events.filter((e) => e.startsWith('erase:')).length, 1, 'shared sector erased exactly once');
+  // Payloads written; every other byte in the sector preserved from backup.
+  assert.equal(fx.intMem[sectorOff + 0x100], 0xaa);
+  assert.equal(fx.intMem[sectorOff + 0x1000], 0xbb);
+  assert.equal(fx.intMem[sectorOff + 0x800], 0x3c);
+  assert.equal(fx.intMem[sectorOff + 0x1200], 0x3c);
+});

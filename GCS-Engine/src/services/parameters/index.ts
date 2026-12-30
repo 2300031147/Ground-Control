@@ -438,7 +438,29 @@ export class ParameterService implements ManagedService {
     };
   }
 
+  /**
+   * A backup is only a successful backup when the parameter cache holds the
+   * complete synchronized set: expected count known, every index received,
+   * counts consistent. Empty or partial caches are rejected outright so an
+   * incomplete capture can never masquerade as a restorable backup.
+   */
+  private assertCompleteSyncForBackup(vehicleKey: VehicleKey): void {
+    const session = this.vehicles.getSession(vehicleKey);
+    const entries = [...session.parameterCache.values()].sort((a, b) => a.index - b.index);
+    const expected = session.parameterCountExpected;
+    const contiguous = entries.every((p, i) => p.index === i && (p.count === 0 || p.count === entries.length));
+    if (!entries.length || expected == null || entries.length !== expected || !contiguous) {
+      const expectedText = expected == null ? 'unknown' : String(expected);
+      const missingText = expected == null ? 'unknown' : String(Math.max(0, expected - entries.length));
+      throw new GcsError(
+        'PRECONDITION_FAILED',
+        `Complete a parameter sync before creating a backup (expected ${expectedText} parameter(s), received ${entries.length}, missing approximately ${missingText} index(es))`,
+      );
+    }
+  }
+
   createBackup(vehicleKey: VehicleKey, label = 'snapshot', opts?: { deviceSerial?: string }): ParameterBackupRecord {
+    this.assertCompleteSyncForBackup(vehicleKey);
     const session = this.vehicles.getSession(vehicleKey);
     const params: Record<string, { value: number; wireType: number }> = {};
     for (const p of session.parameterCache.values()) {

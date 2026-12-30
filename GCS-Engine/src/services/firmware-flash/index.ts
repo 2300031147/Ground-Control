@@ -522,14 +522,11 @@ export class FirmwareFlashService implements ManagedService {
           : 'Write verified. Restart unconfirmed. Keep USB connected and check telemetry.',
       });
 
-      markSession('completed-verified', { verificationStatus: 'crc32-verified' });
-      if (opts.installSessions && opts.installSessionId) {
-        try {
-          opts.installSessions.complete(opts.installSessionId, 'crc32-verified');
-        } catch {
-          /* best-effort clear; a leftover completed-verified record is filtered from incomplete lists */
-        }
-      }
+      // Flash readback is verified, but the install is NOT complete yet: the
+      // session stays in restart-requested until the running firmware is
+      // confirmed after restart (telemetry/MSP startup verification, which
+      // completes the session via completeWithStartupVerification).
+      markSession('restart-requested', { verificationStatus: 'flash-readback-verified' });
       return {
         boardId,
         boardRev,
