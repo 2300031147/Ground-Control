@@ -30,6 +30,8 @@ const fpvDfuRecovery = recoverySelection.extend({
   backupHash: z.string().regex(/^[a-f0-9]{64}$/),
   state: z.enum(['blank', 'unidentified']),
   confirmModel: z.literal(true),
+  confirmRevision: z.literal(true).optional(),
+  revision: z.string().min(1).max(128).optional(),
   confirmBootloader: z.literal(true).optional(),
 }).refine(v => (v.stack === 'ardupilot') === !!v.confirmBootloader,
   'Only an explicit ArduPilot recovery may install a bootloader.');
@@ -381,7 +383,10 @@ export class Recovery {
         if ('mode' in recovery) {
           validateBootloaderRecoveryApproval(recovery);
         } else {
-          recoveryImage(recovery);
+          const img = recoveryImage(recovery);
+          if (img.requiresRevisionConfirm && recovery.confirmRevision !== true) {
+            throw new GcsError('PRECONDITION_FAILED', `Explicit hardware revision confirmation is required for ${img.model}.`);
+          }
         }
       }
       if (!this.usb || this.active) throw new GcsError('CONFLICT', 'Finish USB maintenance first.');
@@ -425,7 +430,10 @@ export class Recovery {
           if ('mode' in recovery) {
             validateBootloaderRecoveryApproval(recovery);
           } else {
-            recoveryImage(recovery);
+            const img = recoveryImage(recovery);
+            if (img.requiresRevisionConfirm && recovery.confirmRevision !== true) {
+              throw new GcsError('PRECONDITION_FAILED', `Explicit hardware revision confirmation is required for ${img.model}.`);
+            }
           }
         }
         this.requireIsolation(g);
@@ -568,7 +576,7 @@ export class Recovery {
       }
       if (!inspect) {
         this.state = 'verified';
-        const verifiedAt = result.verifiedAt ?? Date.now();
+        const verifiedAt = ('verifiedAt' in result && result.verifiedAt) ? result.verifiedAt : Date.now();
         this.usb?.expectRestart?.(device.serialNumber);
         this.endSession();
         return { ...result, verifiedAt };

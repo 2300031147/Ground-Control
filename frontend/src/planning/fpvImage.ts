@@ -136,7 +136,7 @@ function identities(text: string) {
   const targets: FpvIdentity[] = [];
   if (text.includes('Betaflight\0')) {
     const boards = [...text.matchAll(/DeviceUID\x00{1,4}([A-Z0-9][A-Z0-9_-]{2,63})\x00{1,4}([A-Z0-9]{4})\x00{1,4}Board information\x00/g)];
-    const versions = [...text.matchAll(/Firmware type\x00{1,4}(\d{1,4}\.\d{1,2}\.\d{1,3})\x00.{0,52}?Firmware revision\x00{1,4}(STM32F[47]\d\d)\x00/gs)];
+    const versions = [...text.matchAll(/Firmware type\x00{1,4}(\d{1,4}\.\d{1,2}\.\d{1,3})\x00.{0,52}?Firmware revision\x00{1,4}(STM32[FH][47]\d\d)\x00/gs)];
     if (boards.length === 1 && versions.length === 1) {
       targets.push({ stack: 'betaflight', target: boards[0]![1]!, manufacturer: boards[0]![2]!,
         version: versions[0]![1]!, mcu: versions[0]![2]! });
@@ -210,10 +210,14 @@ function parseHex(file: Uint8Array, size: number, combined: boolean) {
   if (used.subarray(reset, reset + 4).includes(0) ||
       (entry !== undefined && ![flashBase, flashBase + reset, flashBase + reset + 1].includes(entry)))
     throw Error('Application start does not match the supplied firmware.');
-  // Only permit an initial settings gap and small alignment holes.
+  // Only permit an initial settings gap (16K/32K/64K/128K sector boundary) and small alignment holes.
   for (let start = used.indexOf(0); start >= 0 && start < end;) {
     const next = used.indexOf(1, start);
-    if (next < 0 || (next - start > 32 && !(start < 16384 && [32768, 65536].includes(next))))
+    const validSettingsGap =
+      (start < 16384 && [32768, 65536].includes(next)) ||
+      (start < 32768 && [65536, 131072].includes(next)) ||
+      (start < 131072 && next === 131072);
+    if (next < 0 || (next - start > 32 && !validSettingsGap))
       throw Error('Incomplete or unsupported firmware layout.');
     start = used.indexOf(0, next);
   }

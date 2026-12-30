@@ -2,7 +2,13 @@ import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { GcsError } from '../models/index.js';
 import { download, githubFirmwareAsset } from './downloads.js';
-import { recoveryImage, recoveryImages, recoverySelection } from '../services/firmware-flash/dfu-recovery.js';
+import {
+  blockedRecoveryBoards,
+  hardwareDbSummary,
+  recoveryImage,
+  recoveryImages,
+  recoverySelection,
+} from '../services/firmware-flash/dfu-recovery.js';
 
 const repos = { betaflight: 'betaflight/betaflight', inav: 'iNavFlight/inav' } as const;
 const selection = z.strictObject({
@@ -64,7 +70,11 @@ export async function fpvFirmware(body: unknown, fetchPackage: boolean) {
   if (body && typeof body === 'object' && 'recovery' in body) {
     if (!fetchPackage) {
       z.strictObject({ recovery: z.literal(true) }).parse(body);
-      return { profiles: recoveryImages };
+      return {
+        profiles: recoveryImages,
+        blockedBoards: blockedRecoveryBoards,
+        summary: hardwareDbSummary,
+      };
     }
     const { recovery } = z.strictObject({ recovery: recoverySelection }).parse(body);
     const image = recoveryImage(recovery);

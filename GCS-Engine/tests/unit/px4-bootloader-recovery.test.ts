@@ -94,6 +94,12 @@ describe('reviewed PX4 bootloader compatibility catalog', () => {
     expect(getBootloaderRecoveryTarget('px4:matekh743-slim').bootloaderUsbIds).toEqual(['1209:1013']);
     expect(getBootloaderRecoveryTarget('px4:fmu-v5').officialSource.downloadAvailable).toBe(false);
     expect(getBootloaderRecoveryTarget('px4:fmu-v2').officialSource.downloadAvailable).toBe(false);
+    for (const id of ['px4:cuav-7-nano', 'px4:cuav-x25-evo', 'px4:cuav-x25-super', 'px4:cuav-x25-mega']) {
+      const t = getBootloaderRecoveryTarget(id);
+      expect(t.officialSource.downloadAvailable).toBe(true);
+      expect(t.bootloaderUsbIds).toEqual(['3163:004c']);
+      expect(t.requiresRevisionConfirm).toBe(true);
+    }
   });
 });
 

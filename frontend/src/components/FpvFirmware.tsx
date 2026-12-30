@@ -4,8 +4,16 @@ import { readController, reviewFpv, installFpv, type Board, type InstallConsent,
 import { maxHexBytes, type FpvIdentity, type FpvRelease } from '../planning/fpvImage.ts';
 import { FpvRecoveryPicker } from './FpvRecoveryPicker.tsx';
 import { DfuDriverBar } from './BootloaderRecovery.tsx';
-import { rebootStatus, restartNotice, type Installed } from '../planning/firmwareUpdate.ts';
-import { Section, useRead, useTask } from './Tools.tsx';
+import { rebootStatus, restartNotice, type Device, type Installed } from '../planning/firmwareUpdate.ts';
+import {
+  evaluateMspStartupOutcome,
+  expectedVariantForStack,
+  locatePostDfuSerialCandidates,
+  type EvaluatedMspStartup,
+  type MspStartupProbeResponse,
+  type PostDfuMspContext,
+} from '../planning/betaflightStartup.ts';
+import { Section, station, useRead, useTask } from './Tools.tsx';
 import { post } from './ReleasePicker.tsx';
 
 const stacks = { betaflight: 'Betaflight', inav: 'INAV' };
@@ -38,54 +46,194 @@ function CheckStartup({ installed }: { installed: Installed }) {
   );
 }
 
-function MspStartupCheck({ expected }: { expected?: { stack: 'betaflight' | 'inav'; version: string; target: string } }) {
-  const devices = useRead('recovery/devices', 2000);
+export function MspStartupCheck({ expected, restart }: { expected?: PostDfuMspContext; restart?: { bootRequested: boolean; bootAcknowledged: boolean; bootError?: string } }) {
+  const devices = useRead('recovery/devices', 1500);
   const [port, setPort] = useState('');
-  const [result, setResult] = useState<string>('');
+  const [autoState, setAutoState] = useState<'idle' | 'waiting' | 'probing' | 'done'>(expected ? 'waiting' : 'idle');
+  const [detectedPort, setDetectedPort] = useState<{ path: string; portChanged: boolean; matchMethod: string }>();
+  const [probeData, setProbeData] = useState<MspStartupProbeResponse>();
+  const [evaluated, setEvaluated] = useState<EvaluatedMspStartup>();
+  const [attempt, setAttempt] = useState(0);
+  const [statusNote, setStatusNote] = useState('');
   const { run, busy, feedback } = useTask();
-  const ports: Array<{ path: string; friendlyName?: string }> = devices.data?.devices ?? [];
+  const ports: Device[] = devices.data?.devices ?? [];
+
+  const runProbe = async (targetPort: string) => {
+    const res = await post<MspStartupProbeResponse>('firmware/fpv/msp-probe', {
+      port: targetPort,
+      ...(expected && {
+        expectedVariant: expectedVariantForStack(expected.stack),
+        expectedVersion: expected.version,
+        expectedTarget: expected.target,
+        ...(expected.manufacturer ? { expectedManufacturer: expected.manufacturer } : {}),
+      }),
+    });
+    setProbeData(res);
+    const outcome = expected
+      ? evaluateMspStartupOutcome(res, expected)
+      : res.responded
+        ? {
+            state: 'confirmed' as const,
+            headline: 'Confirmed startup',
+            detail: `Detected ${res.variant ?? '?'} ${res.version ?? '?'} · ${res.boardName || res.targetName || 'target unknown'} on ${res.port}. Serial connection released cleanly.`,
+            autoReflashAllowed: false as const,
+          }
+        : {
+            state: 'unconfirmed' as const,
+            headline: 'Startup unconfirmed',
+            detail: `No MSP response yet on ${res.port}. Wait for boot to finish and retry read-only verification. Automatic reflashing is disabled.`,
+            autoReflashAllowed: false as const,
+          };
+    setEvaluated(outcome);
+    return { res, outcome };
+  };
+
+  // Automatically detect the controller returning from DFU mode (including changed COM/tty port numbers)
+  // and run strictly read-only MSP identity verification. Never triggers automatic reflashing.
+  useEffect(() => {
+    if (!expected) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = Date.now() + 45000;
+    setAutoState('waiting');
+    setStatusNote('Waiting for controller to leave DFU mode and enumerate its USB serial port…');
+
+    async function poll() {
+      if (cancelled || !expected) return;
+      try {
+        const list = (await station('recovery/devices')) as { devices?: Device[] };
+        if (cancelled) return;
+        const match = locatePostDfuSerialCandidates(list.devices ?? [], expected);
+        if (match.state === 'ambiguous') {
+          setEvaluated({
+            state: 'unconfirmed',
+            headline: 'Startup unconfirmed',
+            detail: `${match.message} Automatic reflashing is disabled.`,
+            autoReflashAllowed: false,
+          });
+          setAutoState('done');
+          setStatusNote('');
+          return;
+        }
+        if (match.state === 'found') {
+          setDetectedPort({
+            path: match.device.path,
+            portChanged: match.portChanged,
+            matchMethod: match.matchMethod,
+          });
+          setPort(match.device.path);
+          setAutoState('probing');
+          setStatusNote(
+            `Detected ${match.device.path}${match.portChanged ? ' (port number changed after DFU)' : ''}. Reading MSP identity…`,
+          );
+          try {
+            const { res, outcome } = await runProbe(match.device.path);
+            if (cancelled) return;
+            if (res.responded || Date.now() >= deadline) {
+              setAutoState('done');
+              setStatusNote('');
+              void outcome;
+              return;
+            }
+          } catch {
+            // Port may still be settling immediately after USB CDC enumeration; retry read-only until deadline.
+          }
+        }
+      } catch {
+        // Transient listing error; keep polling until deadline.
+      }
+      if (Date.now() < deadline && !cancelled) {
+        timer = setTimeout(() => void poll(), 1100);
+      } else if (!cancelled) {
+        setAutoState('done');
+        setStatusNote('');
+        setEvaluated({
+          state: 'unconfirmed',
+          headline: 'Startup unconfirmed',
+          detail:
+            'Timed out waiting for a valid read-only MSP response after DFU exit. ' +
+            'Automatic reflashing is disabled to protect the controller. Verify USB cable, boot mode, and retry manually.',
+          autoReflashAllowed: false,
+        });
+      }
+    }
+
+    void poll();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [expected, attempt]);
+
   return (
-    <Section title="Betaflight / INAV startup verification (MSP read-only)">
-      <p>After DFU exit, probe the re-enumerated serial port with read-only MSP v1 queries to confirm firmware variant, version, and target.</p>
+    <Section title={`${expected?.stack === 'inav' ? 'INAV' : 'Betaflight'} startup verification (read-only MSP)`}>
+      {restart && <p>{restartNotice(restart)}</p>}
+      {expected && (
+        <p>
+          Expected package: <strong>{expectedVariantForStack(expected.stack)} {expected.version} · {expected.target}</strong>
+          {expected.manufacturer ? ` (${expected.manufacturer})` : ''}
+        </p>
+      )}
+      {statusNote && (
+        <p role="status">{statusNote}</p>
+      )}
+      {detectedPort && (
+        <p>
+          Serial port: <code>{detectedPort.path}</code>
+          {detectedPort.portChanged ? ' (COM/tty port number changed from pre-DFU)' : ''}
+          {detectedPort.matchMethod === 'serial-match' ? ' · matched by USB serial number' : ' · newly enumerated USB serial device'}
+        </p>
+      )}
+      {evaluated && (
+        <div role={evaluated.state === 'confirmed' ? 'status' : 'alert'}>
+          <strong>{evaluated.headline}</strong>
+          <p>{evaluated.detail}</p>
+          {probeData?.responded && (
+            <ul>
+              <li>Variant / Version: <code>{probeData.variant ?? '?'} {probeData.version ?? '?'}</code></li>
+              {probeData.apiVersion && <li>MSP API: <code>{probeData.apiVersion}</code></li>}
+              {(probeData.boardName || probeData.targetName) && (
+                <li>Target / Board: <code>{probeData.boardName || probeData.targetName}</code></li>
+              )}
+              {probeData.boardId && (
+                <li>Board ID: <code>{probeData.boardId}</code>{probeData.hardwareRevision !== undefined ? ` (rev ${probeData.hardwareRevision})` : ''}</li>
+              )}
+              {probeData.manufacturerId && <li>Manufacturer: <code>{probeData.manufacturerId}</code></li>}
+              {probeData.buildInfo && <li>Build info: <code>{probeData.buildInfo}</code></li>}
+              <li>Connection released: <strong>{probeData.connectionReleased ? 'Yes' : 'Pending'}</strong></li>
+            </ul>
+          )}
+          {evaluated.state !== 'confirmed' && (
+            <p><em>Automatic reflashing is disabled after startup timeout or mismatch. Do not reflash blindly.</em></p>
+          )}
+        </div>
+      )}
       <div className="tool-row">
-        <select value={port} disabled={busy} onChange={(e) => setPort(e.target.value)}>
+        <select value={port} disabled={busy || autoState === 'probing'} onChange={(e) => setPort(e.target.value)}>
           <option value="">Select serial port</option>
           {ports.map((p) => (
             <option key={p.path} value={p.path}>{p.path}{p.friendlyName ? ` · ${p.friendlyName}` : ''}</option>
           ))}
         </select>
         <button
-          disabled={busy || !port}
-          onClick={() =>
-            run(async () => {
-              const res = await post<{
-                responded: boolean;
-                variant?: string;
-                version?: string;
-                targetName?: string;
-                matchesExpected?: boolean;
-                mismatchReason?: string;
-              }>('firmware/fpv/msp-probe', {
-                port,
-                ...(expected && {
-                  expectedVariant: expected.stack === 'betaflight' ? 'BTFL' : 'INAV',
-                  expectedVersion: expected.version,
-                  expectedTarget: expected.target,
-                }),
-              });
-              if (!res.responded) {
-                setResult('No MSP response yet. Wait for the board to finish booting and retry.');
-                return;
-              }
-              const summary = `Detected ${res.variant ?? '?'} ${res.version ?? '?'} · ${res.targetName ?? 'target unknown'}`;
-              setResult(res.matchesExpected === false ? `${summary} — MISMATCH: ${res.mismatchReason}` : `${summary} — OK`);
-            })
-          }
+          disabled={busy || autoState === 'probing' || !port}
+          onClick={() => run(async () => { await runProbe(port); })}
         >
           Probe startup via MSP
         </button>
+        {expected && (
+          <button
+            disabled={busy || autoState === 'probing' || autoState === 'waiting'}
+            onClick={() => {
+              setEvaluated(undefined);
+              setProbeData(undefined);
+              setAttempt((n) => n + 1);
+            }}
+          >
+            Retry automatic verification
+          </button>
+        )}
       </div>
-      {result && <p role="status">{result}</p>}
       {feedback}
     </Section>
   );
@@ -222,8 +370,10 @@ function ConfirmImage({ review, back, install }: {
     const timer = setInterval(() => tick(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  const { board, plan, expires, sha256, recovery } = review;
+  const { board, plan, expires, sha256, recovery, verifiedRevision } = review;
   const combined = recovery?.stack === 'ardupilot';
+  const needsRevConfirm = !!recovery?.requiresRevisionConfirm;
+  const [revChecked, setRevChecked] = useState(false);
   const offer = plan.matching && !rewrite;
   return (
     <Section title={offer ? 'Stored image matches' : recovery ? 'Review recovery' : 'Review firmware'}>
@@ -232,7 +382,12 @@ function ConfirmImage({ review, back, install }: {
         <p>Nothing was erased. Reinstalling rewrites the matching firmware.</p>
       ) : (
         <>
-          {recovery && <p role="alert">Manually selected {recovery.model} · {recovery.cpu}. Check the printed model and chip again.</p>}
+          {recovery && (
+            <p role="alert">
+              Manually selected {recovery.brand ? `${recovery.brand} ` : ''}{recovery.model}
+              {verifiedRevision ? ` (${verifiedRevision})` : ''} · {recovery.cpu}. Check the printed model, revision, and chip again.
+            </p>
+          )}
           <p>{plan.sectors.length} flash sectors will be erased and rewritten.
             {recovery ? ' This includes the settings area. A blank backup cannot restore earlier settings.' : ' This may reset your settings.'}</p>
           <details><summary>Firmware SHA-256</summary><code>{sha256}</code></details>
@@ -245,6 +400,10 @@ function ConfirmImage({ review, back, install }: {
           {recovery && <label>Enter the exact firmware target ({recovery.target})
             <input autoComplete="off" spellCheck={false} value={typedTarget}
               onChange={e => { typeTarget(e.target.value.trim().toUpperCase()); confirm(false); }} />
+          </label>}
+          {needsRevConfirm && <label className="fw-check">
+            <input type="checkbox" checked={revChecked} onChange={e => setRevChecked(e.target.checked)} />
+            I re-verified the printed PCB model and revision{verifiedRevision ? `: ${verifiedRevision}` : ''}.
           </label>}
           {combined && <label className="fw-check">
             <input type="checkbox" checked={bootloader} onChange={e => allowBootloader(e.target.checked)} />
@@ -264,8 +423,10 @@ function ConfirmImage({ review, back, install }: {
           <button onClick={() => request(true)}>Reinstall same firmware</button>
         ) : (
           <button className="primary" disabled={!confirmed || !saved || serial !== board.serial ||
-            (!!recovery && typedTarget !== recovery.target.toUpperCase()) || (combined && !bootloader)}
-            onClick={() => saved && install({ saved, serial, confirmed, typedTarget, confirmBootloader: bootloader || undefined,
+            (!!recovery && typedTarget !== recovery.target.toUpperCase()) || (needsRevConfirm && !revChecked) || (combined && !bootloader)}
+            onClick={() => saved && install({ saved, serial, confirmed, typedTarget,
+              confirmBootloader: bootloader || undefined,
+              ...(needsRevConfirm ? { confirmRevision: true as const, revision: verifiedRevision } : {}),
               action: recovery ? 'recover' : plan.matching ? 'reinstall' : 'update' })}>
             {recovery ? 'Erase and recover' : plan.matching ? 'Erase and reinstall' : 'Erase and install'}
           </button>
@@ -280,6 +441,7 @@ export default function FpvFirmware({ back }: { back: () => void }) {
   const [board, setBoard] = useState<Board>();
   const [review, setReview] = useState<Review>();
   const [installed, setInstalled] = useState<Installed>();
+  const [mspCheck, setMspCheck] = useState<{ expected: PostDfuMspContext; restart: { bootRequested: boolean; bootAcknowledged: boolean; bootError?: string } }>();
   const [step, setStep] = useState(0);
   const [status, setStatus] = useState({ label: '', percent: 0 });
   const { run, busy, feedback } = useTask();
@@ -310,19 +472,37 @@ export default function FpvFirmware({ back }: { back: () => void }) {
       setStep(3);
       progress('Checking saved backup', 0);
       try {
+        const baselinePaths = await station('recovery/devices')
+          .then((res) => ((res as { devices?: Device[] }).devices ?? []).map((d) => d.path))
+          .catch(() => [] as string[]);
         const restart = await installFpv(review, consent, progress);
         setReview(undefined);
         setBoard(undefined);
         if (review.recovery?.stack === 'ardupilot') {
           const p = review.recovery;
+          setMspCheck(undefined);
           setInstalled({ serial: review.board.serial, started: restart.verifiedAt, restart,
             image: { boardId: p.boardId, model: p.target, family: p.family, version: p.version,
               stack: p.stack, channel: 'DFU', sha256: p.sha256, imageSize: p.end - p.offset,
               integrity: 'Combined HEX and APJ application digests verified' } });
           return;
         }
+        const img = review.plan.image;
+        if (img.stack === 'betaflight' || img.stack === 'inav') {
+          setMspCheck({
+            expected: {
+              stack: img.stack,
+              version: img.version,
+              target: img.target,
+              manufacturer: 'manufacturer' in img ? img.manufacturer : undefined,
+              dfuSerial: review.board.serial,
+              baselinePaths,
+            },
+            restart,
+          });
+        }
         return 'Full flash readback verified. ' + restartNotice(restart) +
-          ' Verify startup, firmware and settings in the flight controller’s configurator.';
+          ' Running automatic read-only MSP startup verification…';
       } catch (err) {
         setReview(undefined);
         setBoard(undefined);
@@ -345,7 +525,7 @@ export default function FpvFirmware({ back }: { back: () => void }) {
       <ol>{steps.map((name, i) => <li key={name} aria-current={step === i ? 'step' : undefined}>{i + 1} · {name}</li>)}</ol>
       {step === 0 && <Section title="Identify controller in USB DFU mode">
         <DfuDriverBar />
-        <p>Update Betaflight or INAV on supported F4, F7 and H7 boards. Recovery also offers ArduPilot with a bootloader for selected blank F405 boards.</p>
+        <p>Update Betaflight or INAV on supported F4, F7 and H7 boards. Blank or unidentified recovery automatically filters compatible ArduPilot (+ bootloader), INAV and Betaflight packages by flash layout across verified F4, F7 and H7 controllers.</p>
         <p>Disconnect other links. Connect one controller in DFU mode following the board maker’s instructions. Release BOOT after entering DFU. The app saves a private backup and requests a restart after a verified install.</p>
         <label className="fw-check"><input type="checkbox" checked={bench} disabled={busy} onChange={e => confirm(e.target.checked)} />
           Propellers removed, battery disconnected and available settings backed up
@@ -368,7 +548,7 @@ export default function FpvFirmware({ back }: { back: () => void }) {
       {step === 3 && !busy && (installed ? <CheckStartup installed={installed} /> : (
         <>
           <Section title="Readback complete">{feedback}</Section>
-          <MspStartupCheck />
+          <MspStartupCheck expected={mspCheck?.expected} restart={mspCheck?.restart} />
         </>
       ))}
       {step !== 3 && feedback}

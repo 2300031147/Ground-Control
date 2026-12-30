@@ -383,15 +383,24 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
     warn('');
     working('Installing firmware. Keep USB connected.');
     try {
-      const result = await post<{ crcVerified: boolean; boardId: number } & Partial<Restart>>('recovery/execute', {
+      const result = await post<{
+        crcVerified: boolean;
+        externalVerified?: boolean;
+        regionsVerified?: string[];
+        boardId: number;
+      } & Partial<Restart>>('recovery/execute', {
         ticket: stage.review.ticket,
         confirmErase: true,
         confirmBackup: true,
         ...(stage.action === 'reinstall' && { confirmReinstall: true }),
         auth,
       });
-      if (!result.crcVerified || result.boardId !== probe.boardId)
-        throw Error('Flash verification was not confirmed.');
+      if (
+        !result.crcVerified ||
+        result.boardId !== probe.boardId ||
+        (!!stage.review.externalSize && result.externalVerified !== true)
+      )
+        throw Error('Complete internal and external flash verification was not confirmed.');
       active.current = '';
       const { base64, ...image } = stage.image;
       finish({ serial: probe.serial, started: result.verifiedAt ?? Date.now(), image, restart: result });
@@ -460,7 +469,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
           {recovery && (
             <Section title="Recover a board that will not start">
               <p>ArduPilot, PX4 or RadioLink · Connect the serial bootloader by direct USB and select Identify controller below.</p>
-              <p>Blank board or damaged Betaflight or INAV · Disconnect all vehicle links and use the board’s DFU boot procedure. Selected blank F405 boards can also install ArduPilot.</p>
+              <p>Blank board or damaged Betaflight, INAV or ArduPilot image · Disconnect all vehicle links and use the board’s DFU boot procedure. Recovery automatically filters verified compatible packages by processor and flash layout.</p>
               <p>Missing PX4 or RadioLink bootloader · Use STM32 DFU recovery (PX4 &amp; CrossRace-Pro H743) or guided RadioLink HC32F4A0 manufacturer recovery.</p>
               <div className="tool-row">
                 <button disabled={busy || !!controller || vendor} onClick={fpv}>Recover in USB DFU mode</button>

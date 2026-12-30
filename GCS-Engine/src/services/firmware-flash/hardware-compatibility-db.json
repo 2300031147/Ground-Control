@@ -1,0 +1,4696 @@
+{
+  "schemaVersion": 1,
+  "reviewedAt": "2026-12-30",
+  "releases": {
+    "betaflight": "2026.12.2",
+    "inav": "9.1.0",
+    "ardupilot": "4.7.3",
+    "px4": "v1.18.0"
+  },
+  "processors": {
+    "STM32F405": {
+      "family": "STM32F4",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "sectorCount": 12,
+      "sectorLayout": "4×16 KiB, 1×64 KiB, 7×128 KiB",
+      "bankModes": [
+        "single"
+      ],
+      "dfuCapable": true,
+      "sramRanges": [
+        {
+          "start": 268435456,
+          "end": 268500992,
+          "label": "CCMRAM (64 KiB)"
+        },
+        {
+          "start": 536870912,
+          "end": 537001984,
+          "label": "SRAM1-2 (128 KiB)"
+        }
+      ]
+    },
+    "STM32F427": {
+      "family": "STM32F4",
+      "flashBytes": 2097152,
+      "firstSector": 16384,
+      "sectorCount": 24,
+      "sectorLayout": "Dual-bank 24 sectors (or 12 single-bank): 4×16 KiB, 1×64 KiB, 7×128 KiB per bank",
+      "bankModes": [
+        "single",
+        "dual"
+      ],
+      "dfuCapable": true,
+      "sramRanges": [
+        {
+          "start": 268435456,
+          "end": 268500992,
+          "label": "CCMRAM (64 KiB)"
+        },
+        {
+          "start": 536870912,
+          "end": 537067520,
+          "label": "SRAM1-3 (192 KiB)"
+        }
+      ]
+    },
+    "STM32F722": {
+      "family": "STM32F7",
+      "flashBytes": 524288,
+      "firstSector": 16384,
+      "sectorCount": 8,
+      "sectorLayout": "4×16 KiB, 1×64 KiB, 3×128 KiB",
+      "bankModes": [
+        "single"
+      ],
+      "dfuCapable": true,
+      "sramRanges": [
+        {
+          "start": 536870912,
+          "end": 537133056,
+          "label": "DTCM+SRAM (256 KiB)"
+        }
+      ]
+    },
+    "STM32F745": {
+      "family": "STM32F7",
+      "flashBytes": 1048576,
+      "firstSector": 32768,
+      "sectorCount": 8,
+      "sectorLayout": "4×32 KiB, 1×128 KiB, 3×256 KiB",
+      "bankModes": [
+        "single"
+      ],
+      "dfuCapable": true,
+      "sramRanges": [
+        {
+          "start": 536870912,
+          "end": 537198592,
+          "label": "DTCM+SRAM (320 KiB)"
+        }
+      ]
+    },
+    "STM32F765": {
+      "family": "STM32F7",
+      "flashBytes": 2097152,
+      "firstSector": 32768,
+      "sectorCount": 12,
+      "sectorLayout": "4×32 KiB, 1×128 KiB, 7×256 KiB (or 16-sector dual-bank)",
+      "bankModes": [
+        "single",
+        "dual"
+      ],
+      "dfuCapable": true,
+      "sramRanges": [
+        {
+          "start": 536870912,
+          "end": 537395200,
+          "label": "DTCM+SRAM1-2 (512 KiB)"
+        }
+      ]
+    },
+    "STM32F767": {
+      "family": "STM32F7",
+      "flashBytes": 2097152,
+      "firstSector": 32768,
+      "sectorCount": 12,
+      "sectorLayout": "4×32 KiB, 1×128 KiB, 7×256 KiB (or 16-sector dual-bank)",
+      "bankModes": [
+        "single",
+        "dual"
+      ],
+      "dfuCapable": true,
+      "sramRanges": [
+        {
+          "start": 536870912,
+          "end": 537395200,
+          "label": "DTCM+SRAM1-2 (512 KiB)"
+        }
+      ]
+    },
+    "STM32F777": {
+      "family": "STM32F7",
+      "flashBytes": 2097152,
+      "firstSector": 32768,
+      "sectorCount": 12,
+      "sectorLayout": "4×32 KiB, 1×128 KiB, 7×256 KiB (or 16-sector dual-bank)",
+      "bankModes": [
+        "single",
+        "dual"
+      ],
+      "dfuCapable": true,
+      "sramRanges": [
+        {
+          "start": 536870912,
+          "end": 537395200,
+          "label": "DTCM+SRAM1-2 (512 KiB)"
+        }
+      ]
+    },
+    "STM32H743": {
+      "family": "STM32H7",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "sectorCount": 16,
+      "sectorLayout": "16×128 KiB (single or dual 8+8 bank)",
+      "bankModes": [
+        "single",
+        "dual"
+      ],
+      "dfuCapable": true,
+      "sramRanges": [
+        {
+          "start": 536870912,
+          "end": 537001984,
+          "label": "DTCM (128 KiB)"
+        },
+        {
+          "start": 603979776,
+          "end": 604504064,
+          "label": "AXI SRAM (512 KiB)"
+        },
+        {
+          "start": 805306368,
+          "end": 805601280,
+          "label": "SRAM1-3 (288 KiB)"
+        },
+        {
+          "start": 939524096,
+          "end": 939589632,
+          "label": "SRAM4 (64 KiB)"
+        }
+      ]
+    },
+    "STM32H753": {
+      "family": "STM32H7",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "sectorCount": 16,
+      "sectorLayout": "16×128 KiB (single or dual 8+8 bank)",
+      "bankModes": [
+        "single",
+        "dual"
+      ],
+      "dfuCapable": true,
+      "sramRanges": [
+        {
+          "start": 536870912,
+          "end": 537001984,
+          "label": "DTCM (128 KiB)"
+        },
+        {
+          "start": 603979776,
+          "end": 604504064,
+          "label": "AXI SRAM (512 KiB)"
+        },
+        {
+          "start": 805306368,
+          "end": 805601280,
+          "label": "SRAM1-3 (288 KiB)"
+        },
+        {
+          "start": 939524096,
+          "end": 939589632,
+          "label": "SRAM4 (64 KiB)"
+        }
+      ]
+    },
+    "STM32H757": {
+      "family": "STM32H7",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "sectorCount": 16,
+      "sectorLayout": "16×128 KiB (single or dual 8+8 bank)",
+      "bankModes": [
+        "single",
+        "dual"
+      ],
+      "dfuCapable": true,
+      "sramRanges": [
+        {
+          "start": 536870912,
+          "end": 537001984,
+          "label": "DTCM (128 KiB)"
+        },
+        {
+          "start": 603979776,
+          "end": 604504064,
+          "label": "AXI SRAM (512 KiB)"
+        },
+        {
+          "start": 805306368,
+          "end": 805601280,
+          "label": "SRAM1-3 (288 KiB)"
+        },
+        {
+          "start": 939524096,
+          "end": 939589632,
+          "label": "SRAM4 (64 KiB)"
+        }
+      ]
+    },
+    "STM32H7A3": {
+      "family": "STM32H7",
+      "flashBytes": 2097152,
+      "firstSector": 8192,
+      "sectorCount": 256,
+      "sectorLayout": "256×8 KiB (unsupported by WebUSB DFU writer)",
+      "bankModes": [
+        "dual"
+      ],
+      "dfuCapable": false,
+      "blockReason": "STM32H7A3 uses 8 KiB sectors (256 sectors), which are not yet supported by Aerovhyn WebUSB DFU recovery. Use STM32CubeProgrammer or manufacturer tools."
+    },
+    "AT32F435": {
+      "family": "AT32F4",
+      "flashBytes": 1048576,
+      "firstSector": 4096,
+      "sectorLayout": "Artery AT32F435 (non-STM32)",
+      "bankModes": [
+        "single"
+      ],
+      "dfuCapable": false,
+      "blockReason": "Artery AT32F435 does not expose STM32 USB DFU (0483:DF11). Use Artery ISP/DFU utility."
+    },
+    "HC32F4A0": {
+      "family": "HC32F4A0",
+      "flashBytes": 2097152,
+      "firstSector": 8192,
+      "sectorCount": 256,
+      "sectorLayout": "256×8 KiB starting at 0x00000000 (non-STM32)",
+      "bankModes": [
+        "single"
+      ],
+      "dfuCapable": false,
+      "blockReason": "Huada HC32F4A0 does not expose STM32 USB DFU (0483:DF11). Use RadioLink Mission Planner / QGroundControl or SWD recovery."
+    }
+  },
+  "boards": [
+    {
+      "id": "cubepilot:cube-orange",
+      "manufacturer": "CubePilot",
+      "model": "CubeOrange",
+      "revisions": [
+        "CubeOrange (STM32H743, board ID 140)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "cubepilot-orange",
+      "processor": "STM32H743",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://ardupilot.org/copter/docs/common-thecubeorange-overview.html",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 140,
+        "appOffset": 131072,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 140, app offset 0x8020000)."
+      },
+      "targets": {
+        "ardupilot": {
+          "target": "CubeOrange",
+          "boardId": 140,
+          "offset": 131072,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4885288,
+              "end": 1776300,
+              "sha256": "3d342642f012c11632f64ca3e7faff9ca2cad7fe709b3f75da18025aa958a733",
+              "applicationSha256": "23dae6cef0bed9ffaec3909e960dcf2e1503fcfc7b190fc010e5d342eb1b8c67"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4875484,
+              "end": 1772736,
+              "sha256": "ed682bfa8f101452c8ff0ebcb07bba8181e99d76b8eabe38a7ca738992d5afdc",
+              "applicationSha256": "e54886f18903a80faf84a547522d586a0b41985dd28c2b10db2e967b115a63f2"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 4505300,
+              "end": 1638140,
+              "sha256": "0e33d121524f30cb9fec739778be1f00546a3da696d975f43a00c425e48dcb0e",
+              "applicationSha256": "eece8bdcc058412de0a81ffe0b2fc36b4d56f8eaf0b94290b3a2f660dc9dcae7"
+            }
+          ]
+        },
+        "px4": {
+          "target": "cubepilot_cubeorange",
+          "boardId": 140,
+          "bootloaderTarget": "cubepilot_cubeorange_bootloader"
+        }
+      },
+      "warnings": [
+        "CubeOrange (140, STM32H743) and CubeOrange+ (1063, STM32H757) are NOT interchangeable. Verify the case label."
+      ]
+    },
+    {
+      "id": "cubepilot:cube-orange-plus",
+      "manufacturer": "CubePilot",
+      "model": "CubeOrangePlus",
+      "revisions": [
+        "CubeOrange+ (STM32H757, board ID 1063)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "cubepilot-orange",
+      "processor": "STM32H757",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://ardupilot.org/copter/docs/common-thecubeorange-overview.html",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1063,
+        "appOffset": 131072,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1063, app offset 0x8020000)."
+      },
+      "targets": {
+        "ardupilot": {
+          "target": "CubeOrangePlus",
+          "boardId": 1063,
+          "offset": 131072,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 5073872,
+              "end": 1844868,
+              "sha256": "914a7d013e979bc573e68928c8bc1efc6d953ac74724382c8119baf3d16f3383",
+              "applicationSha256": "4ded8b1676e8e31b8a6b0d09699fd4c1a73dfe52068b87b91e5d6035f2c9ad20"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 5061692,
+              "end": 1840440,
+              "sha256": "61b3f68c96714cb2fb0c1fbedda5ad669814e1ed8412f3bffbede3e349c1a1be",
+              "applicationSha256": "7a7f43f5b45a4d8ae2d9772b00aa675593210c7605d3ad099744f81fcd39d548"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 4693520,
+              "end": 1706572,
+              "sha256": "c6b6e7f6c1f7429483e1265173911bf381042f5b482a29d43b1ef871b0e8ce1f",
+              "applicationSha256": "0faae4bb55dd2548b5b4e7109d12b287338a9f2406740b6ef4c413551bebd709"
+            }
+          ]
+        },
+        "px4": {
+          "target": "cubepilot_cubeorangeplus",
+          "boardId": 1063,
+          "bootloaderTarget": "cubepilot_cubeorangeplus_bootloader"
+        }
+      },
+      "warnings": [
+        "CubeOrange+ (1063, STM32H757) and CubeOrange (140, STM32H743) are NOT interchangeable. Verify the case label."
+      ]
+    },
+    {
+      "id": "cubepilot:cube-yellow",
+      "manufacturer": "CubePilot",
+      "model": "CubeYellow",
+      "revisions": [
+        "CubeYellow (STM32F777, board ID 120)"
+      ],
+      "requiresRevisionConfirm": true,
+      "processor": "STM32F777",
+      "flashBytes": 2097152,
+      "firstSector": 32768,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://docs.cubepilot.org/user-guides/autopilot/the-cube-module-overview",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 120,
+        "appOffset": 98304,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 120, app offset 0x8018000)."
+      },
+      "targets": {
+        "ardupilot": {
+          "target": "CubeYellow",
+          "boardId": 120,
+          "offset": 98304,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4606252,
+              "end": 1674844,
+              "sha256": "4cc597bbf9fd0407057e79ec8e014802b94a7de1e68daad556959d2db7bb94b9",
+              "applicationSha256": "bf0caf4da987b53c8a2f43e1c7717781f9682226d9b1df4a38d0706278e03e8b"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4595876,
+              "end": 1671072,
+              "sha256": "4ddd878a46bad428ad9a940967db7e04bb37561110ad1db4f867d7dd44985d2e",
+              "applicationSha256": "1055a8156bf99b56fde2b6364aea04d6ca8384a1226a878fbcea97b1edb2a016"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 4225252,
+              "end": 1536308,
+              "sha256": "f027006f66fb5805c2425feaec31be8cb3c63f76df96b78f9c0e1ed7424cc7dd",
+              "applicationSha256": "1294c8efa6d061145512e57a0d2204c6f720bbb5306ffcf1afc7bf8f40aefd4b"
+            }
+          ]
+        },
+        "px4": {
+          "target": "cubepilot_cubeyellow",
+          "boardId": 120
+        }
+      }
+    },
+    {
+      "id": "cubepilot:cube-black",
+      "manufacturer": "CubePilot",
+      "model": "CubeBlack",
+      "revisions": [
+        "CubeBlack / CubeBlack+ (STM32F427, board ID 9, 2 MiB)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "fmuv3-board-id-9",
+      "processor": "STM32F427",
+      "flashBytes": 2097152,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://docs.cubepilot.org/user-guides/autopilot/the-cube-module-overview",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 9,
+        "appOffset": 16384,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 9, app offset 0x8004000)."
+      },
+      "targets": {
+        "ardupilot": {
+          "target": "CubeBlack",
+          "boardId": 9,
+          "offset": 16384,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4840268,
+              "end": 1759936,
+              "sha256": "8dbcf59f7a165246a25b7841a579b3741542e5be6f98102de816abee7b374b93",
+              "applicationSha256": "99932d79f4da0fa278ed920f663bf9ccf959e7f4f77eebc0bfd99962bdbf1b83"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4842548,
+              "end": 1760764,
+              "sha256": "96be39975327f309368cc24a111858c45442d135540a47f07b0df55f17c56810",
+              "applicationSha256": "64fdf42979b4a38eff641bd9121772915408ca6a3555657d5061aecc304e2522"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 4432648,
+              "end": 1611720,
+              "sha256": "8460fb116ea4295a839bf11a1874f07c2ea820f3bb4663963421e6019eefeaf1",
+              "applicationSha256": "3fc0dcbb0b909949f19a6ae30c1ad95cd0ab3dbd0cd26f64b7bae8ff42dfa4fc"
+            }
+          ]
+        }
+      },
+      "warnings": [
+        "Board ID 9 is shared with Pixhawk 1, CubePurple, CubeSolo, and CUAV Pixhack v3. Confirm exact case marking and 2 MiB silicon."
+      ]
+    },
+    {
+      "id": "cubepilot:cube-red",
+      "manufacturer": "CubePilot",
+      "model": "CubeRed (Primary / Secondary)",
+      "revisions": [
+        "CubeRed Dual-MCU (STM32H757 Primary 1069 + Secondary 1070)"
+      ],
+      "requiresRevisionConfirm": true,
+      "processor": "STM32H757",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "blocked",
+      "blockReason": "Dual-MCU redundant architecture (Primary ID 1069 + Secondary ID 1070). Blocked from single-MCU blank DFU recovery — use CubePilot official recovery tools.",
+      "docsUrl": "https://docs.cubepilot.org/user-guides/autopilot/the-cube-module-overview",
+      "bootloader": {
+        "required": false,
+        "mechanism": "blocked",
+        "note": "Dual-MCU redundant architecture (Primary ID 1069 + Secondary ID 1070). Blocked from single-MCU blank DFU recovery — use CubePilot official recovery tools."
+      },
+      "targets": {}
+    },
+    {
+      "id": "holybro:pixhawk-6c",
+      "manufacturer": "Holybro",
+      "model": "Pixhawk 6C",
+      "revisions": [
+        "FMUv6C (v6C.x PCB, board ID 56)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "pixhawk-fmu-v6",
+      "processor": "STM32H743",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://docs.holybro.com/autopilot/pixhawk-6c/overview",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 56,
+        "appOffset": 131072,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 56, app offset 0x8020000)."
+      },
+      "targets": {
+        "ardupilot": {
+          "target": "Pixhawk6C",
+          "boardId": 56,
+          "offset": 131072,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4736420,
+              "end": 1722172,
+              "sha256": "ab1f36c8980ce4214cacc684e5601e2c41a2e60e3f25b394027fd5b8a3e145a6",
+              "applicationSha256": "79032d8075f071703e4abde7d678fdb182a778a9ee6de46740e96f2c50b3e428"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4725764,
+              "end": 1718296,
+              "sha256": "1b3b412100438db717a9602a47f467536ebbeda936497db523d9cb8560274ad8",
+              "applicationSha256": "114581cf6f57ea0d4637b0201edff871f5254e4f5cd3d2aa942fddb7a417cbcd"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 4355612,
+              "end": 1583708,
+              "sha256": "548f3a0f56b8a0a2e12eb0cba5661156cac952f9c634755d10f6f5590b103e2b",
+              "applicationSha256": "96e26d2464a52249002ab7a579ebbc830fd80a8b43c3f79b8d3dba2185c500fb"
+            }
+          ]
+        },
+        "px4": {
+          "target": "px4_fmu-v6c",
+          "boardId": 56,
+          "bootloaderTarget": "px4_fmu-v6c_bootloader"
+        }
+      },
+      "warnings": [
+        "Verify PCB is Pixhawk 6C / FMUv6C (56), not 6X (53), 6U (54), or CUAV V6X (7001)."
+      ]
+    },
+    {
+      "id": "holybro:pixhawk-6x",
+      "manufacturer": "Holybro",
+      "model": "Pixhawk 6X",
+      "revisions": [
+        "FMUv6X (v6X.x PCB, board ID 53)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "pixhawk-fmu-v6",
+      "processor": "STM32H743",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://docs.holybro.com/autopilot/pixhawk-6x/overview",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 53,
+        "appOffset": 131072,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 53, app offset 0x8020000)."
+      },
+      "targets": {
+        "ardupilot": {
+          "target": "Pixhawk6X",
+          "boardId": 53,
+          "offset": 131072,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4989876,
+              "end": 1814332,
+              "sha256": "a974d6168a1f0bbff922e90082a4fb72ebf499a1903cc711508a236481e045ff",
+              "applicationSha256": "6102aa9ff588660081bf611deaec22a4b92d2808f1c00c000bb43c92036f010d"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4977020,
+              "end": 1809656,
+              "sha256": "d0356e66663ecd94f3b4ede2957eefc9ae671432d694d9d2e7ef27ef9ee3e180",
+              "applicationSha256": "32a1b52263501be529b6294b1858d38ec7bbcb9167dd11b2d1f9c0d65e599f16"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 4607880,
+              "end": 1675436,
+              "sha256": "60ee9a683cedeec01716dc374040ae08ee47ef5a5a619707fc2449746da63c73",
+              "applicationSha256": "8e3afe0882b209152c17492f8ea8baf6babed6274ccba2d954398b0d1437f745"
+            }
+          ]
+        },
+        "px4": {
+          "target": "px4_fmu-v6x",
+          "boardId": 53,
+          "bootloaderTarget": "px4_fmu-v6x_bootloader"
+        }
+      },
+      "warnings": [
+        "Verify PCB is standard Holybro/PX4 FMUv6X (53), not ARK FMUv6X (57), CUAV V6X (7001), or Pixhawk 6C (56)."
+      ]
+    },
+    {
+      "id": "holybro:pixhawk-5x",
+      "manufacturer": "Holybro",
+      "model": "Pixhawk 5X",
+      "revisions": [
+        "FMUv5X (board ID 51)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "pixhawk-fmu-v5",
+      "processor": "STM32F767",
+      "flashBytes": 2097152,
+      "firstSector": 32768,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://docs.holybro.com/autopilot/pixhawk-5x/overview",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 51,
+        "appOffset": 32768,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 51, app offset 0x8008000)."
+      },
+      "targets": {
+        "ardupilot": {
+          "target": "Pixhawk5X",
+          "boardId": 51,
+          "offset": 32768,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4420848,
+              "end": 1607428,
+              "sha256": "38a62cd6f27ad2350597debf11502dd8eb124437581b7525ff6359ef9b1f7cdc",
+              "applicationSha256": "21277aeb3c344465eb998083d7762331f88fd4eb613950de15d17bf1bcc0ecf6"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4410120,
+              "end": 1603528,
+              "sha256": "8fe46eb47bcadc6ab314868eff4d70ed02e2808d4214a33899139499de6a26d8",
+              "applicationSha256": "98fe068b83edc3ac0ad777bc1f912d85b8666b67d418282f1607c8ff53f39aa5"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 4039484,
+              "end": 1468764,
+              "sha256": "e9657e1dd7e89d155ba41916765ebe0728d1b15b8863067a7fac852d77121c1d",
+              "applicationSha256": "f191b11fbde1bd9c40f1304812677b27a61d95a1bfaa3c947160ca7d2f0a9fbb"
+            }
+          ]
+        },
+        "px4": {
+          "target": "px4_fmu-v5x",
+          "boardId": 51
+        }
+      },
+      "warnings": [
+        "Verify PCB is FMUv5X (51), not FMUv5 / Pixhawk 4 (50) or CUAV V5+ (50)."
+      ]
+    },
+    {
+      "id": "holybro:pixhawk-4",
+      "manufacturer": "Holybro",
+      "model": "Pixhawk 4",
+      "revisions": [
+        "FMUv5 (rev 1–5, board ID 50)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "pixhawk-fmu-v5",
+      "processor": "STM32F767",
+      "flashBytes": 2097152,
+      "firstSector": 32768,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://docs.holybro.com/autopilot/pixhawk-4/overview",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 50,
+        "appOffset": 32768,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 50, app offset 0x8008000)."
+      },
+      "targets": {
+        "ardupilot": {
+          "target": "Pixhawk4",
+          "boardId": 50,
+          "offset": 32768,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4392748,
+              "end": 1597212,
+              "sha256": "ff89cd70d5e971a72cb84b267d0b30965d97b944d7261d600b6dc490c5c31c22",
+              "applicationSha256": "7a820fa227a225eacfc0fb0cc0a6b9c10788e91a2458cd1495f75b1cabfa0a7c"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4382328,
+              "end": 1593424,
+              "sha256": "11854f45acd74e8190b4bd5b267286ec161b28017a78068122739931c66e36db",
+              "applicationSha256": "1e429a899ec41f14a9cd6903b83ef33e2b571bc947eed983586a92b53b8760b3"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 4011808,
+              "end": 1458700,
+              "sha256": "fccec8a767d1c58fbe0fac979d7e6d828b0bb18dc524b49380938fdb3199d542",
+              "applicationSha256": "c4c67ff19eece4936af09721c6ce1dd4e23f4d8bffaf3ff06803e68e29a2e876"
+            }
+          ]
+        },
+        "px4": {
+          "target": "px4_fmu-v5",
+          "boardId": 50
+        }
+      },
+      "warnings": [
+        "Pixhawk 4 and CUAV V5+ share board ID 50. Verify exact hardware model and PCB marking."
+      ]
+    },
+    {
+      "id": "holybro:durandal-v1",
+      "manufacturer": "Holybro",
+      "model": "Durandal V1",
+      "revisions": [
+        "Durandal V1 (board ID 139)"
+      ],
+      "requiresRevisionConfirm": false,
+      "processor": "STM32H743",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://docs.holybro.com/autopilot/durandal/overview",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 139,
+        "appOffset": 131072,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 139, app offset 0x8020000)."
+      },
+      "targets": {
+        "ardupilot": {
+          "target": "Durandal",
+          "boardId": 139,
+          "offset": 131072,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4752348,
+              "end": 1727964,
+              "sha256": "887bdc3748f25d6b39f7d1f61fede5c1c8e022fb8063127b3a0bd90af4930ef4",
+              "applicationSha256": "74d7658773c64a30d26f8eded4c3ca931c78435ced0b63eec5dbdf05f4844674"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4742000,
+              "end": 1724200,
+              "sha256": "a6707b735cc51eff788f37bcbc8f8588a72cf53e2051b13a7b441b1b73f6f2f0",
+              "applicationSha256": "40aeb1ecf4cdcb1c94cd3383a686d6600cc232d52400d22cf14d5dc387e5857f"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 4371804,
+              "end": 1589596,
+              "sha256": "3f869fc450cff21d049d46b43e9d0643be97e28df4c02a34157461a5fb81aae3",
+              "applicationSha256": "933582451888521fe16744e0fb1affbc5f510262f7944edb8d2c319889156f83"
+            }
+          ]
+        },
+        "px4": {
+          "target": "holybro_durandal-v1",
+          "boardId": 139,
+          "bootloaderTarget": "holybro_durandal-v1_bootloader"
+        }
+      }
+    },
+    {
+      "id": "holybro:kakute-h7",
+      "manufacturer": "Holybro",
+      "model": "Kakute H7",
+      "revisions": [
+        "Kakute H7 v1 (board ID 1048)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "holybro-kakute-h7",
+      "processor": "STM32H743",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://docs.holybro.com/autopilot/kakute-h7/overview",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1048,
+        "appOffset": 131072,
+        "reservedTailBytes": 262144,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1048, app offset 0x8020000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "KAKUTEH7",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_KAKUTEH7.hex",
+          "bytes": 1845025,
+          "sha256": "2b59890feabffd13f4116fc52ed010eeaa5c896b328eb78a8a9ea186e1e4c1f6"
+        },
+        "ardupilot": {
+          "target": "KakuteH7",
+          "boardId": 1048,
+          "offset": 131072,
+          "reservedTailBytes": 262144,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4319280,
+              "end": 1570500,
+              "sha256": "08f96487e272dfa4e9eead98aa75a8e4347226e85b04b30636e76859f98c6f0b",
+              "applicationSha256": "8f22d94052c915ac7385bc1a32505a68c883348f16e63d0ff42af90e05a8ede8"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4298916,
+              "end": 1563096,
+              "sha256": "02a9fd14882d64dbff0add3870ecc7dbfa98f1eaefbe5af8c894e28ddd7670f3",
+              "applicationSha256": "f8137744cbb5fcdab2893dbb5448e4370ff05dfe531c5ca30dba2227dee92bf1"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 3936580,
+              "end": 1431348,
+              "sha256": "5572957eab36415249bcaed8a06b43f59b21bb99c5d5f6d0d771c7c88ce406de",
+              "applicationSha256": "01bd8133879d911e26c186fdfcd9002f9b70db22efc052d50bc190d1c5ad8add"
+            }
+          ]
+        },
+        "px4": {
+          "target": "holybro_kakuteh7",
+          "boardId": 1048,
+          "bootloaderTarget": "holybro_kakuteh7_bootloader"
+        }
+      },
+      "warnings": [
+        "Verify exact PCB silkscreen: Kakute H7 v1 vs v2 vs Mini vs Wing vs Dual IMU."
+      ]
+    },
+    {
+      "id": "holybro:kakute-h7-v2",
+      "manufacturer": "Holybro",
+      "model": "Kakute H7 v2",
+      "revisions": [
+        "Kakute H7 v2 (AP ID 1048, PX4 ID 1053)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "holybro-kakute-h7",
+      "processor": "STM32H743",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://docs.holybro.com/autopilot/kakute-h7-v2/overview",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1048,
+        "appOffset": 131072,
+        "reservedTailBytes": 262144,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1048, app offset 0x8020000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "KAKUTEH7V2",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_KAKUTEH7V2.hex",
+          "bytes": 1837060,
+          "sha256": "8a9bd057b9a98852ec9b27fd8ce91059686b59e7a79e8157e417f31cc15c4c9c"
+        },
+        "ardupilot": {
+          "target": "KakuteH7v2",
+          "boardId": 1048,
+          "offset": 131072,
+          "reservedTailBytes": 262144,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4263664,
+              "end": 1550276,
+              "sha256": "314e424d470c45dd9cbd1b736cca95f3c8f3812042c2dc3f91daa4f9e1655d59",
+              "applicationSha256": "a4dc03320ab39dfb5f05027bda44b57e76d709bffb4d05e3cb53979eb1ba1ff7"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4245120,
+              "end": 1543536,
+              "sha256": "1cb2f9354db13571fdeee637b554788974085faefdd1085c29e1f3c6d651caa3",
+              "applicationSha256": "2c4ddd32b5e1ade8e4a46a7324577fdf6d814d416c4ec019d3f55ee50daeb1e3"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 3881772,
+              "end": 1411420,
+              "sha256": "ea66116d1767dabdae6a89a27af8d7dbfec44ffea9655eaa19fcb1983645408f",
+              "applicationSha256": "3d52c7e65347eda5eb8cec56ddf4d31ab80d60b2741480423ae6ab952db11b64"
+            }
+          ]
+        },
+        "px4": {
+          "target": "holybro_kakuteh7v2",
+          "boardId": 1053,
+          "bootloaderTarget": "holybro_kakuteh7v2_bootloader"
+        }
+      },
+      "warnings": [
+        "Note: ArduPilot assigns board ID 1048 while PX4 assigns 1053. Verify PCB silkscreen says H7 v2."
+      ]
+    },
+    {
+      "id": "holybro:kakute-h7-mini",
+      "manufacturer": "Holybro",
+      "model": "Kakute H7 Mini",
+      "revisions": [
+        "Kakute H7 Mini v1.3 / v1.5 (board ID 1058)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "holybro-kakute-h7",
+      "processor": "STM32H743",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://docs.holybro.com/autopilot/kakute-h7-mini/overview",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1058,
+        "appOffset": 131072,
+        "reservedTailBytes": 262144,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1058, app offset 0x8020000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "KAKUTEH7MINI",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_KAKUTEH7MINI.hex",
+          "bytes": 1844056,
+          "sha256": "12908d9f55ef24feb8c3b80465ed0167c79e08ba90cbd80b27742569c8b266f7"
+        },
+        "ardupilot": {
+          "target": "KakuteH7Mini",
+          "boardId": 1058,
+          "offset": 131072,
+          "reservedTailBytes": 262144,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4303572,
+              "end": 1564788,
+              "sha256": "dfafa13354172d5e88fc1cfb13fa96542025e3b2875ab075a0dfe04378a3ab94",
+              "applicationSha256": "f70f42e6699a24165d97079efd251b48a82f6273e9db354ebcc0e6c44fba41ec"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4282504,
+              "end": 1557128,
+              "sha256": "cd4fae2b5611275a550a1c5fe739d82c820355ac3e2edf0d20cfed9c89e2a7f6",
+              "applicationSha256": "e553981caea057774758fd1075bf30d963d0760fa6b0358ce6fad2e5b848597c"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 3920916,
+              "end": 1425652,
+              "sha256": "c7b34551f1725b007937947a9e80b8f4c7b798953419b1bf7e166b83eefe8caa",
+              "applicationSha256": "f119a5244bb44258150bcdd09e646eacb744f9146ce06552f623cda6c552aae4"
+            }
+          ]
+        },
+        "px4": {
+          "target": "holybro_kakuteh7mini",
+          "boardId": 1058,
+          "bootloaderTarget": "holybro_kakuteh7mini_bootloader"
+        }
+      },
+      "warnings": [
+        "Verify PCB silkscreen says Kakute H7 Mini (1058) and confirm flash vs NAND variant."
+      ]
+    },
+    {
+      "id": "holybro:kakute-h7-wing",
+      "manufacturer": "Holybro",
+      "model": "Kakute H7 Wing",
+      "revisions": [
+        "Kakute H7 Wing (board ID 1105)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "holybro-kakute-h7",
+      "processor": "STM32H743",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://docs.holybro.com/autopilot/kakute-h7-wing/overview",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1105,
+        "appOffset": 131072,
+        "reservedTailBytes": 262144,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1105, app offset 0x8020000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "KAKUTEH7WING",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_KAKUTEH7WING.hex",
+          "bytes": 1858470,
+          "sha256": "a5471c177b34efa7dbc40399e2c96c0b71f5ba7265ec1c813d8780422462912c"
+        },
+        "ardupilot": {
+          "target": "KakuteH7-Wing",
+          "boardId": 1105,
+          "offset": 131072,
+          "reservedTailBytes": 262144,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4586584,
+              "end": 1667692,
+              "sha256": "ee2316e13a7c16b98e070ab5532975ca305275ea6dbb7c1a37034996039568aa",
+              "applicationSha256": "f0b1c0daf820ba34e0163cafe7175a6de4ad4e49123f73625d6cc12da1cb0f10"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4574932,
+              "end": 1663456,
+              "sha256": "8942d4539a0e88fc83447469f99efc2b525d4d03216f23900eae1a8441f01d34",
+              "applicationSha256": "3ef1e00254fb9434de89eff9b3823220290f4b19ec70fdac3eb4d5c8b40c1f71"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 4205320,
+              "end": 1529060,
+              "sha256": "3455c78db236445548f21a2f8a3c38e6e50906a1100426c659a88b58e85e60d7",
+              "applicationSha256": "0478e95169e46ea3884f4938e9e2e47574fb0010583dbcc628a74196b2451035"
+            }
+          ]
+        },
+        "px4": {
+          "target": "holybro_kakuteh7-wing",
+          "boardId": 1105,
+          "bootloaderTarget": "holybro_kakuteh7-wing_bootloader"
+        }
+      }
+    },
+    {
+      "id": "holybro:kakute-f7",
+      "manufacturer": "Holybro",
+      "model": "Kakute F7",
+      "revisions": [
+        "Kakute F7 v1 / v1.5 (board ID 123)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "holybro-kakute-f7",
+      "processor": "STM32F745",
+      "flashBytes": 1048576,
+      "firstSector": 32768,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://docs.holybro.com/autopilot/kakute-f7/overview",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 123,
+        "appOffset": 98304,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 123, app offset 0x8018000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "KAKUTEF7",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_KAKUTEF7.hex",
+          "bytes": 1787224,
+          "sha256": "2e6a9d30bee125b57f3c41593378beebaf9b3760bf276e0371996e257461629c"
+        },
+        "ardupilot": {
+          "target": "KakuteF7",
+          "boardId": 123,
+          "offset": 98304,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2676544,
+              "end": 973196,
+              "sha256": "0f87893b3b8f42f98df42a78a759d6e1e54a8dbadb0e5aca8ca913534e8decfe",
+              "applicationSha256": "a81f14fb5f6afb58b63e6344cdebf1d7802277534a0280b0e675fdb02444cbc4"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2821452,
+              "end": 1025884,
+              "sha256": "34e3f72c02d4af66a96d4f33e408d5db8d6d2a5b3ab0823343c5e9a277ff7202",
+              "applicationSha256": "e22c5356c2dcbe81ba018a010b06fd29e84d3032c0b7c5ae940639d422224169"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2428008,
+              "end": 882824,
+              "sha256": "77b052ff280f5743e12ffc548be92da3d967397ff471a39c475aebefe0902e6a",
+              "applicationSha256": "0b02cc3527a871292c00401be815a8a1bf5f9cc8dea5b0919149c230c0f1765c"
+            }
+          ]
+        },
+        "px4": {
+          "target": "holybro_kakutef7",
+          "boardId": 123
+        }
+      }
+    },
+    {
+      "id": "holybro:kakute-f7-hdv",
+      "manufacturer": "Holybro",
+      "model": "Kakute F7 HDV",
+      "revisions": [
+        "Kakute F7 HDV (STM32F745)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "holybro-kakute-f7",
+      "processor": "STM32F745",
+      "flashBytes": 1048576,
+      "firstSector": 32768,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://docs.holybro.com/autopilot/kakute-f7/overview",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "KAKUTEF7HDV",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_KAKUTEF7HDV.hex",
+          "bytes": 1782012,
+          "sha256": "b5e5f89859dcdb7de552fa79c2d860e6a2ce1bcee71d901262a3e1cf488aba1f"
+        }
+      }
+    },
+    {
+      "id": "holybro:kakute-f7-mini",
+      "manufacturer": "Holybro",
+      "model": "Kakute F7 Mini",
+      "revisions": [
+        "Kakute F7 Mini (STM32F745)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "holybro-kakute-f7",
+      "processor": "STM32F745",
+      "flashBytes": 1048576,
+      "firstSector": 32768,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://docs.holybro.com/autopilot/kakute-f7/overview",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "KAKUTEF7MINI",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_KAKUTEF7MINI.hex",
+          "bytes": 1779124,
+          "sha256": "e5675cfd9f705c8dcbbfaf0ed87caab57be71682d460575ea77faaad49d52398"
+        }
+      }
+    },
+    {
+      "id": "holybro:kakute-f4",
+      "manufacturer": "Holybro",
+      "model": "Kakute F4",
+      "revisions": [
+        "Kakute F4 v1 / v2 (board ID 122)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "holybro-kakute-f4",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://docs.holybro.com/autopilot/kakute-f4/overview",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 122,
+        "appOffset": 65536,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 122, app offset 0x8010000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "KAKUTEF4",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_KAKUTEF4.hex",
+          "bytes": 1695391,
+          "sha256": "cef123131b88dec837f79e90276279b0053c169a86182cccabb86c6cb3be321a"
+        },
+        "ardupilot": {
+          "target": "KakuteF4",
+          "boardId": 122,
+          "offset": 65536,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2536132,
+              "end": 922136,
+              "sha256": "af477541847c2e64a38577dd3f17bf39697eb35311466ee16bd4b67d57832dd6",
+              "applicationSha256": "d0ccbdd3d2dbade86f9cde4e4b7943fcadd01cdaedef7d22e2b58e0438d98dd8"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2673104,
+              "end": 971944,
+              "sha256": "5769c0aca658817251265439dfd34cf71cd2cafc1b77da587ce6d7c45e0b1c50",
+              "applicationSha256": "a5d0e4c0333b76d4cea5668bd86b40b8738143f42cb8a9cf217057e5209ebd44"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2285220,
+              "end": 830908,
+              "sha256": "95f0255bf161ee208fbe5e7f85023e2bae758ecb720f808d837177bea471dd88",
+              "applicationSha256": "dcb5a1bc93f51f46c206b11cbf353234484542381d7d67a1a67b4b3d09903d84"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "holybro:kakute-f4-v2",
+      "manufacturer": "Holybro",
+      "model": "Kakute F4 V2",
+      "revisions": [
+        "Kakute F4 V2 / V2.3 / V2.4 (STM32F405)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "holybro-kakute-f4",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://docs.holybro.com/autopilot/kakute-f4/overview",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "KAKUTEF4V2",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_KAKUTEF4V2.hex",
+          "bytes": 1742681,
+          "sha256": "32131ecf192e8fccedef717eb8c5276d6a9e6b6ebeb6f7a2593887d6707a3b76"
+        }
+      }
+    },
+    {
+      "id": "holybro:kakute-f4-wing",
+      "manufacturer": "Holybro",
+      "model": "Kakute F4 Wing",
+      "revisions": [
+        "Kakute F4 Wing (STM32F405)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "holybro-kakute-f4",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://docs.holybro.com/autopilot/kakute-f4/overview",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "KAKUTEF4WING",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_KAKUTEF4WING.hex",
+          "bytes": 1732471,
+          "sha256": "3a4f59699f91d3988bd253b33d675cfd4e6c5106a918905df42121de88d133f5"
+        }
+      }
+    },
+    {
+      "id": "cuav:v6x",
+      "manufacturer": "CUAV",
+      "model": "CUAV V6X",
+      "revisions": [
+        "CUAV V6X v1 / v2 (board ID 7001)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "cuav-h7",
+      "processor": "STM32H743",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://doc.cuav.net/flight-controller/pixhawk-v6x/en/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 7001,
+        "appOffset": 131072,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 7001, app offset 0x8020000)."
+      },
+      "targets": {
+        "ardupilot": {
+          "target": "CUAV-V6X-v2",
+          "boardId": 7001,
+          "offset": 131072,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4960732,
+              "end": 1803732,
+              "sha256": "9cf568253db5f0dde3f83df8c7933134980cd24ad2e5e6c0140a7d716b8036c7",
+              "applicationSha256": "8465af6d9fd1c6e871c096533396b01044d6cdd0ae8c9cec284fbc9efb1a71ea"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4947892,
+              "end": 1799064,
+              "sha256": "51a969e8e4baee9aa0ffa00952813d79fcbfc241f02d239cfd719823ac20d01e",
+              "applicationSha256": "9bb48b1e8ef597f3dd90b10d9e6ad0f1becd2240cc33075683808f639b6d5fb8"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 4578752,
+              "end": 1664844,
+              "sha256": "c99d2acf876166e027f8f20ea4a29c1560cd27221afc2a23cb362d1b03f07bc7",
+              "applicationSha256": "99603cc32dd83484d342fa7c1384c7c713dcef470553c9dca7f494ddc45449d1"
+            }
+          ]
+        },
+        "px4": {
+          "target": "cuav_fmu-v6x",
+          "boardId": 7001,
+          "bootloaderTarget": "cuav_fmu-v6x_bootloader"
+        }
+      },
+      "warnings": [
+        "CUAV V6X (7001) shares bootloader USB ID 3163:004C with Nora, X7, 7-Nano, and X25 series. Verify exact case label."
+      ]
+    },
+    {
+      "id": "cuav:nora",
+      "manufacturer": "CUAV",
+      "model": "CUAV Nora",
+      "revisions": [
+        "CUAV Nora (board ID 1009)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "cuav-h7",
+      "processor": "STM32H743",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://doc.cuav.net/flight-controller/nora/en/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1009,
+        "appOffset": 131072,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1009, app offset 0x8020000)."
+      },
+      "targets": {
+        "ardupilot": {
+          "target": "CUAV-Nora",
+          "boardId": 1009,
+          "offset": 131072,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4556296,
+              "end": 1656676,
+              "sha256": "f148e8f6ee3616ee15e035936d72b7c01928d81938a43da951d2c91afea69439",
+              "applicationSha256": "5c9fd99ee8e67d100d0a83e32f34893c01432107919f4c6459f39bd6fc2993d3"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4544116,
+              "end": 1652248,
+              "sha256": "4eb2146529acd092c867318dedb1d8db9254ded9f66528d7ea0f48e3faf7c5ba",
+              "applicationSha256": "382f45f41575a7670e2c864b65339674d46cda9c2941b8432aef4a570f600478"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 4174916,
+              "end": 1518004,
+              "sha256": "30e510e474fe8bda88048f3d69aa109ea5b8642ad9cca7e4d5f13cf67d02daab",
+              "applicationSha256": "15df7879efe7187c1cef1208d88f1645c614e4f5f0bd1743cddbdbcf485928ea"
+            }
+          ]
+        },
+        "px4": {
+          "target": "cuav_nora",
+          "boardId": 1009,
+          "bootloaderTarget": "cuav_nora_bootloader"
+        }
+      }
+    },
+    {
+      "id": "cuav:x7",
+      "manufacturer": "CUAV",
+      "model": "CUAV X7 / X7 Pro",
+      "revisions": [
+        "CUAV X7 / X7 Pro (board ID 1010)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "cuav-h7",
+      "processor": "STM32H743",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://doc.cuav.net/flight-controller/x7/en/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1010,
+        "appOffset": 131072,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1010, app offset 0x8020000)."
+      },
+      "targets": {
+        "ardupilot": {
+          "target": "CUAV-X7",
+          "boardId": 1010,
+          "offset": 131072,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4589224,
+              "end": 1668652,
+              "sha256": "924096ade402f1c6c6227f26d2138fc9f24fb2713858cd7a1808f0bc7c8466d3",
+              "applicationSha256": "e884db1ac827b50b33325cd121e8f574ad360339e24744a57e4860f79061362a"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4577044,
+              "end": 1664224,
+              "sha256": "e5941d5b8115942d9f25562c6946a599a6009b024e9e583066565b0e22e548ba",
+              "applicationSha256": "439ff98cb8de61666abd438f2efa27782194fffe897e47379744942513ed9dec"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 4208312,
+              "end": 1530148,
+              "sha256": "34d49f0784e3e70c8ff36b24a1102ad65bc08d96ca13bdb62c4fd74cb91a2f70",
+              "applicationSha256": "9a557898659b06d5df08f33a8c792258453dc76fb7e92182ad7e8f33c3bba6f1"
+            }
+          ]
+        },
+        "px4": {
+          "target": "cuav_x7pro",
+          "boardId": 1010,
+          "bootloaderTarget": "cuav_x7pro_bootloader"
+        }
+      }
+    },
+    {
+      "id": "cuav:7-nano",
+      "manufacturer": "CUAV",
+      "model": "CUAV 7-Nano",
+      "revisions": [
+        "CUAV 7-Nano (board ID 7000)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "cuav-h7",
+      "processor": "STM32H743",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://doc.cuav.net/flight-controller/7-nano/en/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 7000,
+        "appOffset": 131072,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 7000, app offset 0x8020000)."
+      },
+      "targets": {
+        "ardupilot": {
+          "target": "CUAV-7-Nano",
+          "boardId": 7000,
+          "offset": 131072,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4744456,
+              "end": 1725092,
+              "sha256": "00b9492bc6c539c347b5301e3b6576813350f4dedc712e71e45215e477eedb79",
+              "applicationSha256": "d47734a4850376d0f2efa5df6ace012b08a96da54dc4a41003880ec499dd57b6"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4729944,
+              "end": 1719816,
+              "sha256": "ebfb269d731dbe160facf887f8c7c17c5702636d18a1f1ee680efe576d85f60c",
+              "applicationSha256": "812d7b3ce84c4d623ffbd08a710e6f75aaf920fc06cb88777829dbdef0b9f4e4"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 4362504,
+              "end": 1586212,
+              "sha256": "44763d86b09d76d42b087e24a743658cde930ecf6030762076bdaaaddcfab52f",
+              "applicationSha256": "d443a273a3ebfe0609c2f225c77a4208d9446c5b875af73d84ab01c420b4b413"
+            }
+          ]
+        },
+        "px4": {
+          "target": "cuav_7-nano",
+          "boardId": 7000,
+          "bootloaderTarget": "cuav_7-nano_bootloader"
+        }
+      }
+    },
+    {
+      "id": "cuav:v5-plus",
+      "manufacturer": "CUAV",
+      "model": "CUAV V5+",
+      "revisions": [
+        "CUAV V5+ (board ID 50)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "pixhawk-fmu-v5",
+      "processor": "STM32F767",
+      "flashBytes": 2097152,
+      "firstSector": 32768,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://doc.cuav.net/flight-controller/v5-autopilot/en/v5+.html",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 50,
+        "appOffset": 32768,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 50, app offset 0x8008000)."
+      },
+      "targets": {
+        "ardupilot": {
+          "target": "CUAVv5",
+          "boardId": 50,
+          "offset": 32768,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4399552,
+              "end": 1599684,
+              "sha256": "9ca026dff09cc18ff59a27bbbd47c66e6fcccff6439ea6065403547a430d00ac",
+              "applicationSha256": "a19b281d7660526ef1a2789c2be228d1becdc59f363c97409b2aefbde2848259"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4388752,
+              "end": 1595760,
+              "sha256": "7de4ab666065242d465be25ba1654b3f07de811bbc0b336022478f2302bed1c2",
+              "applicationSha256": "6ff2334ebb8b270a385caf1f74697090eab1c79a82c976d4fc038f0ff5a70fac"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 4018232,
+              "end": 1461036,
+              "sha256": "7f86ad067bb2bc66e2047a5f5f9f386cfeb154c977ea122fee8a17065aa1293a",
+              "applicationSha256": "caf5e919cc123e107caa62c7a08a2d1580b9ca1b0d430b4151b0a11ba7d29ad5"
+            }
+          ]
+        }
+      },
+      "warnings": [
+        "CUAV V5+ and Pixhawk 4 share board ID 50. Verify exact case label."
+      ]
+    },
+    {
+      "id": "matek:f405-minite",
+      "manufacturer": "Matek",
+      "model": "Matek F405-miniTE",
+      "revisions": [
+        "F405-miniTE (rev 1.x, STM32F405)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "matek-f405-te",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.mateksys.com/?portfolio=f405-minite",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1054,
+        "appOffset": 65536,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1054, app offset 0x8010000)."
+      },
+      "targets": {
+        "betaflight": {
+          "target": "MATEKF405TE",
+          "mcu": "STM32F405",
+          "manufacturer": "MTKS",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32F405_MATEKF405TE.hex",
+          "bytes": 1545803,
+          "sha256": "1a9f3900b6cce3b4bcbea9efb8dc9856dd9d8562c585c178eeb695fecaa4219e"
+        },
+        "inav": {
+          "target": "MATEKF405TE",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MATEKF405TE.hex",
+          "bytes": 1756048,
+          "sha256": "644c4d077a6e189d460e9192a5dcea40c8f8f03d82072810c4c292386bce32fe"
+        },
+        "ardupilot": {
+          "target": "MatekF405-TE",
+          "boardId": 1054,
+          "offset": 65536,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2559768,
+              "end": 930732,
+              "sha256": "c3ebdd35eccbcd30b8afcb435bf51290763dfaaac842b4aec4ea888020050f12",
+              "applicationSha256": "4e4e8953017fb006aa6a0d4469eae8d21e18aa354289c27416c7c762df539ddf"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2701916,
+              "end": 982420,
+              "sha256": "e2a181b0eba6051371ac53b19c596bc86c976f3fe11084788fc92a8263f2b765",
+              "applicationSha256": "8e4aa59ed1b831b0cd884570952002103beb7cdb42d2a0187f9fc5de7725ef5b"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2309500,
+              "end": 839736,
+              "sha256": "ed87670f8e06a6a29d4df13bde359d539ab56096714a65602f97af984b846ea5",
+              "applicationSha256": "0787273fc535caac74cd61e58fc28bc4eec33ba86f0081d5a71938f9789378c7"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "matek:f405-hdte",
+      "manufacturer": "Matek",
+      "model": "Matek F405-HDTE",
+      "revisions": [
+        "F405-HDTE (STM32F405)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "matek-f405-te",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.mateksys.com/?portfolio=f405-hdte",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1054,
+        "appOffset": 65536,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1054, app offset 0x8010000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MATEKF405TE",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MATEKF405TE.hex",
+          "bytes": 1756048,
+          "sha256": "644c4d077a6e189d460e9192a5dcea40c8f8f03d82072810c4c292386bce32fe"
+        },
+        "ardupilot": {
+          "target": "MatekF405-TE",
+          "boardId": 1054,
+          "offset": 65536,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2559768,
+              "end": 930732,
+              "sha256": "c3ebdd35eccbcd30b8afcb435bf51290763dfaaac842b4aec4ea888020050f12",
+              "applicationSha256": "4e4e8953017fb006aa6a0d4469eae8d21e18aa354289c27416c7c762df539ddf"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2701916,
+              "end": 982420,
+              "sha256": "e2a181b0eba6051371ac53b19c596bc86c976f3fe11084788fc92a8263f2b765",
+              "applicationSha256": "8e4aa59ed1b831b0cd884570952002103beb7cdb42d2a0187f9fc5de7725ef5b"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2309500,
+              "end": 839736,
+              "sha256": "ed87670f8e06a6a29d4df13bde359d539ab56096714a65602f97af984b846ea5",
+              "applicationSha256": "0787273fc535caac74cd61e58fc28bc4eec33ba86f0081d5a71938f9789378c7"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "matek:f405-wmn",
+      "manufacturer": "Matek",
+      "model": "Matek F405-WMN",
+      "revisions": [
+        "F405-WMN (STM32F405)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "matek-f405-te",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.mateksys.com/?portfolio=f405-wmn",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1054,
+        "appOffset": 65536,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1054, app offset 0x8010000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MATEKF405TE",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MATEKF405TE.hex",
+          "bytes": 1756048,
+          "sha256": "644c4d077a6e189d460e9192a5dcea40c8f8f03d82072810c4c292386bce32fe"
+        },
+        "ardupilot": {
+          "target": "MatekF405-TE",
+          "boardId": 1054,
+          "offset": 65536,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2559768,
+              "end": 930732,
+              "sha256": "c3ebdd35eccbcd30b8afcb435bf51290763dfaaac842b4aec4ea888020050f12",
+              "applicationSha256": "4e4e8953017fb006aa6a0d4469eae8d21e18aa354289c27416c7c762df539ddf"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2701916,
+              "end": 982420,
+              "sha256": "e2a181b0eba6051371ac53b19c596bc86c976f3fe11084788fc92a8263f2b765",
+              "applicationSha256": "8e4aa59ed1b831b0cd884570952002103beb7cdb42d2a0187f9fc5de7725ef5b"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2309500,
+              "end": 839736,
+              "sha256": "ed87670f8e06a6a29d4df13bde359d539ab56096714a65602f97af984b846ea5",
+              "applicationSha256": "0787273fc535caac74cd61e58fc28bc4eec33ba86f0081d5a71938f9789378c7"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "matek:f405-te",
+      "manufacturer": "Matek",
+      "model": "Matek F405-TE",
+      "revisions": [
+        "F405-TE (SD card variant, STM32F405)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "matek-f405-te",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.mateksys.com/?portfolio=f405-te",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1054,
+        "appOffset": 65536,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1054, app offset 0x8010000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MATEKF405TE_SD",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MATEKF405TE_SD.hex",
+          "bytes": 1766083,
+          "sha256": "256ea73efe56b48a60f72eb64480db608d6bb319c9418f3c0f061c2d58dce368"
+        },
+        "ardupilot": {
+          "target": "MatekF405-TE",
+          "boardId": 1054,
+          "offset": 65536,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2559768,
+              "end": 930732,
+              "sha256": "c3ebdd35eccbcd30b8afcb435bf51290763dfaaac842b4aec4ea888020050f12",
+              "applicationSha256": "4e4e8953017fb006aa6a0d4469eae8d21e18aa354289c27416c7c762df539ddf"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2701916,
+              "end": 982420,
+              "sha256": "e2a181b0eba6051371ac53b19c596bc86c976f3fe11084788fc92a8263f2b765",
+              "applicationSha256": "8e4aa59ed1b831b0cd884570952002103beb7cdb42d2a0187f9fc5de7725ef5b"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2309500,
+              "end": 839736,
+              "sha256": "ed87670f8e06a6a29d4df13bde359d539ab56096714a65602f97af984b846ea5",
+              "applicationSha256": "0787273fc535caac74cd61e58fc28bc4eec33ba86f0081d5a71938f9789378c7"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "matek:f405-wte",
+      "manufacturer": "Matek",
+      "model": "Matek F405-WTE",
+      "revisions": [
+        "F405-WTE (SD card variant, STM32F405)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "matek-f405-te",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.mateksys.com/?portfolio=f405-wte",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1054,
+        "appOffset": 65536,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1054, app offset 0x8010000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MATEKF405TE_SD",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MATEKF405TE_SD.hex",
+          "bytes": 1766083,
+          "sha256": "256ea73efe56b48a60f72eb64480db608d6bb319c9418f3c0f061c2d58dce368"
+        },
+        "ardupilot": {
+          "target": "MatekF405-TE",
+          "boardId": 1054,
+          "offset": 65536,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2559768,
+              "end": 930732,
+              "sha256": "c3ebdd35eccbcd30b8afcb435bf51290763dfaaac842b4aec4ea888020050f12",
+              "applicationSha256": "4e4e8953017fb006aa6a0d4469eae8d21e18aa354289c27416c7c762df539ddf"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2701916,
+              "end": 982420,
+              "sha256": "e2a181b0eba6051371ac53b19c596bc86c976f3fe11084788fc92a8263f2b765",
+              "applicationSha256": "8e4aa59ed1b831b0cd884570952002103beb7cdb42d2a0187f9fc5de7725ef5b"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2309500,
+              "end": 839736,
+              "sha256": "ed87670f8e06a6a29d4df13bde359d539ab56096714a65602f97af984b846ea5",
+              "applicationSha256": "0787273fc535caac74cd61e58fc28bc4eec33ba86f0081d5a71938f9789378c7"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "matek:f405-vtol",
+      "manufacturer": "Matek",
+      "model": "Matek F405-VTOL",
+      "revisions": [
+        "F405-VTOL (SD card variant, STM32F405)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "matek-f405-te",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.mateksys.com/?portfolio=f405-vtol",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1054,
+        "appOffset": 65536,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1054, app offset 0x8010000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MATEKF405TE_SD",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MATEKF405TE_SD.hex",
+          "bytes": 1766083,
+          "sha256": "256ea73efe56b48a60f72eb64480db608d6bb319c9418f3c0f061c2d58dce368"
+        },
+        "ardupilot": {
+          "target": "MatekF405-TE",
+          "boardId": 1054,
+          "offset": 65536,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2559768,
+              "end": 930732,
+              "sha256": "c3ebdd35eccbcd30b8afcb435bf51290763dfaaac842b4aec4ea888020050f12",
+              "applicationSha256": "4e4e8953017fb006aa6a0d4469eae8d21e18aa354289c27416c7c762df539ddf"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2701916,
+              "end": 982420,
+              "sha256": "e2a181b0eba6051371ac53b19c596bc86c976f3fe11084788fc92a8263f2b765",
+              "applicationSha256": "8e4aa59ed1b831b0cd884570952002103beb7cdb42d2a0187f9fc5de7725ef5b"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2309500,
+              "end": 839736,
+              "sha256": "ed87670f8e06a6a29d4df13bde359d539ab56096714a65602f97af984b846ea5",
+              "applicationSha256": "0787273fc535caac74cd61e58fc28bc4eec33ba86f0081d5a71938f9789378c7"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "matek:f405-std",
+      "manufacturer": "Matek",
+      "model": "Matek F405-STD / CTR",
+      "revisions": [
+        "F405-STD / F405-CTR (board ID 125)"
+      ],
+      "requiresRevisionConfirm": true,
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.mateksys.com/?portfolio=f405-std",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 125,
+        "appOffset": 65536,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 125, app offset 0x8010000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MATEKF405",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MATEKF405.hex",
+          "bytes": 1757494,
+          "sha256": "e0cab3e31f05eb6e53d4f75fd3369bc90b02297baecb4182532b34bc28972017"
+        },
+        "ardupilot": {
+          "target": "MatekF405-STD",
+          "boardId": 125,
+          "offset": 65536,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2579128,
+              "end": 937772,
+              "sha256": "df6c713409aaf9520b7e5178c9aa2bb47f4812dbe2fa411f5982ebf372a98d8d",
+              "applicationSha256": "89c299783e0ea07ee51cd38266de350283d29e09aaca9b5b008c463efd0e9611"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2724036,
+              "end": 990460,
+              "sha256": "ed3083accc42d2898744b3789c8df68c2ab2303a1df265c178533f8f6a09b5c0",
+              "applicationSha256": "9b876723d2a4c49a1c63fecf673868a10f4ffe68a6149a0a27aefd50812480ac"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2330576,
+              "end": 847400,
+              "sha256": "a61b12826e74cd9c6646a947120d56b4f612262c6f358a811e332150eb8eb45a",
+              "applicationSha256": "7395c6e558c713feac6a4b4c59b503126aa3789c96ac24316d7524c795255ba0"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "matek:f405-wing",
+      "manufacturer": "Matek",
+      "model": "Matek F405-Wing",
+      "revisions": [
+        "F405-Wing / F405-Wing-V2 (board ID 127)"
+      ],
+      "requiresRevisionConfirm": true,
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.mateksys.com/?portfolio=f405-wing",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 127,
+        "appOffset": 65536,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 127, app offset 0x8010000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MATEKF405SE",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MATEKF405SE.hex",
+          "bytes": 1762219,
+          "sha256": "fb08217cd1c574c42b05381f61a9de6a03543922c43c3fdb45ab5a55c7a833d5"
+        },
+        "ardupilot": {
+          "target": "MatekF405-Wing",
+          "boardId": 127,
+          "offset": 65536,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2597900,
+              "end": 944596,
+              "sha256": "448cba582c16115cebd97d184a7820595d24f63814e3147b8b9322d6163e1ff3",
+              "applicationSha256": "5ad14987ac1f364cfed8dbbb432c1488c19308dd1936ada09ec6aa492e34756a"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2749584,
+              "end": 999748,
+              "sha256": "c67c73e2524ab4dea46a6506d5c40bb28d4d891be67643c66aff528080f47f30",
+              "applicationSha256": "1339c5e83b3344f3c8ed7ae1fdf26305c3a907081b8239722c668edf1014b4d2"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2354924,
+              "end": 856248,
+              "sha256": "4f156b639f70b36c1ad3151a5634580d800798cce978eef8a21008ef53baef4f",
+              "applicationSha256": "72fe9c675a3f4b7cd37012dc43f7b7ee46762dd0a48b9aa788e5376606d91d0b"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "matek:f405-can",
+      "manufacturer": "Matek",
+      "model": "Matek F405-CAN",
+      "revisions": [
+        "F405-CAN (board ID 1014)"
+      ],
+      "requiresRevisionConfirm": true,
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.mateksys.com/?portfolio=f405-can",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1014,
+        "appOffset": 65536,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1014, app offset 0x8010000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MATEKF405CAN",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MATEKF405CAN.hex",
+          "bytes": 1748671,
+          "sha256": "c2934a246c0099e68dec7ff2520d033cb195d75026a3bcb9f2293610900c630d"
+        },
+        "ardupilot": {
+          "target": "MatekF405-CAN",
+          "boardId": 1014,
+          "offset": 65536,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2693160,
+              "end": 979236,
+              "sha256": "e157728b4473a58a351e148b66f215e2e9535565d14f01ce374e04aa328dda04",
+              "applicationSha256": "8137b2fe3c8b92bd392ae0f5fc41e30eed45e431864b46e09d6e52b4c15f9896"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2824664,
+              "end": 1027052,
+              "sha256": "82a35ce3810d5bd90e6a094d700fcbebbaf33066fff05c11cd7c42b7ca6bdb13",
+              "applicationSha256": "8ca02a87575adebcff63b8cb978e14db783547d429a3b23174400340a67e9751"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2457436,
+              "end": 893524,
+              "sha256": "5eca7a986e59311e882e1ae151bef5e063bf48f8b17b6f7658b09e0bddcc6960",
+              "applicationSha256": "75150dbc76fd6a0cd08e16d2c8f69e28961a9e775d537efde68d8045d8871911"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "matek:f722",
+      "manufacturer": "Matek",
+      "model": "Matek F722-STD / SE",
+      "revisions": [
+        "F722-STD",
+        "F722-SE"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "matek-f722",
+      "processor": "STM32F722",
+      "flashBytes": 524288,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.mateksys.com/?portfolio=f722-se",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MATEKF722SE",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MATEKF722SE.hex",
+          "bytes": 1323797,
+          "sha256": "d252bcd7a1e719392610066851a0dbda5a6edbf52394914b61f6162bb7350624"
+        }
+      }
+    },
+    {
+      "id": "matek:f722-wpx",
+      "manufacturer": "Matek",
+      "model": "Matek F722-WPX",
+      "revisions": [
+        "F722-WPX (STM32F722)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "matek-f722",
+      "processor": "STM32F722",
+      "flashBytes": 524288,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.mateksys.com/?portfolio=f722-wpx",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MATEKF722WPX",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MATEKF722WPX.hex",
+          "bytes": 1318601,
+          "sha256": "ebaa33898112ff7c9e2c29d2d6a887a2cbb7732d3ae2dbd021e93fbe1f2ada90"
+        }
+      }
+    },
+    {
+      "id": "matek:f765-wing",
+      "manufacturer": "Matek",
+      "model": "Matek F765-Wing",
+      "revisions": [
+        "F765-Wing / V2 (board ID 143)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "matek-f765",
+      "processor": "STM32F765",
+      "flashBytes": 2097152,
+      "firstSector": 32768,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.mateksys.com/?portfolio=f765-wing",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 143,
+        "appOffset": 98304,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 143, app offset 0x8018000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MATEKF765",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MATEKF765.hex",
+          "bytes": 1816164,
+          "sha256": "1395a5c0b5370a60b846bc7b986925fabe801c05e7a724ab5c2e598683e438f7"
+        },
+        "ardupilot": {
+          "target": "MatekF765-Wing",
+          "boardId": 143,
+          "offset": 98304,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4157772,
+              "end": 1511772,
+              "sha256": "cd70db7566b836050485ddcb076d40d720b15b6be0f7a0750669f693421d014e",
+              "applicationSha256": "e0d0e78a8b76c47be2e7f617be3d348114a4c9dd4b2416688e7d346104092647"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4138608,
+              "end": 1504808,
+              "sha256": "27d7aadaefe814a781af48f3fc68d30e83157bcb2326ee93ff419276089f80e0",
+              "applicationSha256": "4416f89a2ba6b79afee0cc9afb6d244412257610d6a90a822af7506cf628f69c"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 3776272,
+              "end": 1373060,
+              "sha256": "560d55f7fcf050e95acf42eb6d27a4e6423afce3473e4d566488445310654813",
+              "applicationSha256": "78ce8afcf3b1d3ebab4ee81d7a790ab5d89be1eeacc1c4cd485c1f5be0507166"
+            }
+          ]
+        }
+      },
+      "warnings": [
+        "F765-Wing and F765-SE share board ID 143. Confirm exact PCB marking."
+      ]
+    },
+    {
+      "id": "matek:f765-se",
+      "manufacturer": "Matek",
+      "model": "Matek F765-SE / WSE",
+      "revisions": [
+        "F765-SE",
+        "F765-WSE (board ID 143)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "matek-f765",
+      "processor": "STM32F765",
+      "flashBytes": 2097152,
+      "firstSector": 32768,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.mateksys.com/?portfolio=f765-wse",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 143,
+        "appOffset": 98304,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 143, app offset 0x8018000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MATEKF765SE",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MATEKF765SE.hex",
+          "bytes": 1819396,
+          "sha256": "bceac6bab8723999ed176e6b139921a39429140cf6c567efb294b7f7d2f41274"
+        },
+        "ardupilot": {
+          "target": "MatekF765-SE",
+          "boardId": 143,
+          "offset": 98304,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4411272,
+              "end": 1603948,
+              "sha256": "f2c744b7fdceffd734298b05c47a384bee7c591b81396385b6bb46bcfc93d240",
+              "applicationSha256": "892463184091bef60682c3ef38abe933757f004e2ac050aa5ecabbb1a44e376f"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4396628,
+              "end": 1598624,
+              "sha256": "e9ce40dd81379b11632cd698ac616f278bc4ca083edebd2f8bb17214ec17e6f7",
+              "applicationSha256": "68a7293f75406716a419253423f95f85286d673c6ce64db740294a1b95e54d2b"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 4029496,
+              "end": 1465132,
+              "sha256": "0260b4af4cd8bb107cf8c684042c571d285f2c0020a3bf3a6a70569e3e9ce14d",
+              "applicationSha256": "505a1c7024bd8b698dc2d68647651f0926587843878d1922908419a35094f552"
+            }
+          ]
+        }
+      },
+      "warnings": [
+        "F765-SE and F765-Wing share board ID 143. Confirm exact PCB marking."
+      ]
+    },
+    {
+      "id": "matek:h743",
+      "manufacturer": "Matek",
+      "model": "Matek H743-Wing / Slim / Mini",
+      "revisions": [
+        "H743-Wing (V1–V3)",
+        "H743-Slim (V1–V4)",
+        "H743-Mini (V1–V3)",
+        "H743-WLITE"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "matek-h743",
+      "processor": "STM32H743",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.mateksys.com/?portfolio=h743-wing-v3",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1013,
+        "appOffset": 131072,
+        "reservedTailBytes": 262144,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1013, app offset 0x8020000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MATEKH743",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MATEKH743.hex",
+          "bytes": 1867600,
+          "sha256": "5ef718a2bab674339415082bbf0bb8b8dff1ef5322435ebac5f05876f74f9825"
+        },
+        "ardupilot": {
+          "target": "MatekH743",
+          "boardId": 1013,
+          "offset": 131072,
+          "reservedTailBytes": 262144,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4625200,
+              "end": 1681732,
+              "sha256": "4b500d38f15ca16483fba1d1d35345d2f01495a85c0e945bb093223a4acde44c",
+              "applicationSha256": "ceee356f9f79c40d5d8bcc8ae5e5b85d73ed286c2ad6a206e9e72cc63609a020"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4612904,
+              "end": 1677264,
+              "sha256": "7941e2acbc30f524ae26d41cc5ad3b310000cf8df93e53189cc8934c5be257b1",
+              "applicationSha256": "4d3617b3a47a6fec3f81ec57b9c12e53d85d8ed9e4ca8f0c69c00088ab8a721e"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 4243864,
+              "end": 1543076,
+              "sha256": "99b7a22507116fec7050f8afd8932526b5b67ab09724f10d500427c7371d7f57",
+              "applicationSha256": "dcc660de5cb5e7e0c57266e863059be894dc95e28752e0b219237b45dd93fb29"
+            }
+          ]
+        },
+        "px4": {
+          "target": "matek_h743",
+          "boardId": 1013,
+          "bootloaderTarget": "matek_h743_bootloader"
+        }
+      },
+      "warnings": [
+        "All Matek H743 variants share board ID 1013. Verify exact PCB silkscreen and revision (especially V1–V4 IMU differences)."
+      ]
+    },
+    {
+      "id": "matek:h7a3",
+      "manufacturer": "Matek",
+      "model": "Matek H7A3 / H7A3-Wing",
+      "revisions": [
+        "H7A3",
+        "H7A3-Wing"
+      ],
+      "requiresRevisionConfirm": true,
+      "processor": "STM32H7A3",
+      "flashBytes": 2097152,
+      "firstSector": 8192,
+      "recoveryStatus": "blocked",
+      "blockReason": "STM32H7A3 uses 256×8 KiB flash sectors, not yet supported by Aerovhyn WebUSB DFU recovery. Use STM32CubeProgrammer or manufacturer recovery instructions.",
+      "docsUrl": "https://www.mateksys.com/?portfolio=h7a3-wing",
+      "bootloader": {
+        "required": false,
+        "mechanism": "blocked",
+        "note": "STM32H7A3 uses 256×8 KiB flash sectors, not yet supported by Aerovhyn WebUSB DFU recovery. Use STM32CubeProgrammer or manufacturer recovery instructions."
+      },
+      "targets": {}
+    },
+    {
+      "id": "speedybee:f405-v3",
+      "manufacturer": "SpeedyBee",
+      "model": "SpeedyBee F405 V3 30x30",
+      "revisions": [
+        "F405 V3 (30x30, board ID 1082)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "speedybee-f405",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.speedybee.com/speedybee-f405-v3-30x30-flight-controller/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1082,
+        "appOffset": 49152,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1082, app offset 0x800C000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "SPEEDYBEEF405V3",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_SPEEDYBEEF405V3.hex",
+          "bytes": 1738816,
+          "sha256": "d1be28e2a6413ba46392c8834db23eb57645e6943d176bd3bb9d60acfb44ec25"
+        },
+        "ardupilot": {
+          "target": "speedybeef4v3",
+          "boardId": 1082,
+          "offset": 49152,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2528484,
+              "end": 919356,
+              "sha256": "33f0a5cb74df1bbc30a4b9cf4ef5b25fa9c16f7aad98e26a4e0fab10262edc2c",
+              "applicationSha256": "5f75116141c1c949790e5fe45448cec1a20b29904d92d3e58e4a969b0d8e885d"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2672848,
+              "end": 971852,
+              "sha256": "81321f91112c5a7d9144349bcadd23cace6fdac22e4531aa7ffbe5c91f73204c",
+              "applicationSha256": "a7908da09a1263dc75a0004a10043b15fe9e5e846279d90caae8322e6f1ee467"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2275884,
+              "end": 827512,
+              "sha256": "def87aa2a9566e07405562006812bf58b1473d4c6a1814c1d73995f16a96bf72",
+              "applicationSha256": "e6a69c60b40bdefbb1353d4ad16915768e11d67afa58a88314119d733ff48e08"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "speedybee:f405-v4",
+      "manufacturer": "SpeedyBee",
+      "model": "SpeedyBee F405 V4 30x30",
+      "revisions": [
+        "F405 V4 (30x30, board ID 1136)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "speedybee-f405",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.speedybee.com/speedybee-f405-v4-bls-55a-30x30-fc-esc-stack/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1136,
+        "appOffset": 49152,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1136, app offset 0x800C000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "SPEEDYBEEF405V4",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_SPEEDYBEEF405V4.hex",
+          "bytes": 1758727,
+          "sha256": "ad19c350ad03f123117e4b0b8db69d1e0ef873f347d223851296501fe1f9af69"
+        },
+        "ardupilot": {
+          "target": "speedybeef4v4",
+          "boardId": 1136,
+          "offset": 49152,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2575416,
+              "end": 936420,
+              "sha256": "b819aca4d93b82c360b8f586ec93c3ca635235124e459ff4984372d32dd56c8f",
+              "applicationSha256": "0c92aee7bd4acc2fa9dc0948e45f86cfa1628007f0c2e6f1b6c691a00a27d9e2"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2719328,
+              "end": 988748,
+              "sha256": "1f879bfc79c64b7dc6fcfb4260e67e4b32c175724b278dea25857a07fb778a3d",
+              "applicationSha256": "52c41b54d9722c6c6e108d015b5a6f42d105ace404f69b77afb6bc029b4cafa8"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2322524,
+              "end": 844472,
+              "sha256": "af6f140d092372853028aadbdde9879584b07e729d6f5185e25b5382e907cac3",
+              "applicationSha256": "a27831099433760da8b1ae846aa3101668c0192accc239795b3a9ac25c5ded16"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "speedybee:f405-v5",
+      "manufacturer": "SpeedyBee",
+      "model": "SpeedyBee F405 V5 30x30",
+      "revisions": [
+        "F405 V5 (30x30, board ID 5272)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "speedybee-f405",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.speedybee.com/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 5272,
+        "appOffset": 49152,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 5272, app offset 0x800C000)."
+      },
+      "targets": {
+        "ardupilot": {
+          "target": "speedybeef4v5",
+          "boardId": 5272,
+          "offset": 49152,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2488788,
+              "end": 904928,
+              "sha256": "34634abc642ff2ce4fcd57e2baf1869f359905d8f40d9e4fb83c21e02694e0af",
+              "applicationSha256": "29a3653c01513d50859e8b5036a415704eb24ddfa5b28ed6c79637c38668bc73"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2625336,
+              "end": 954576,
+              "sha256": "2b94afce0edfd44f1ee5dcbf2b8777639d7ca71ce62fb1185eac54dd1c42e287",
+              "applicationSha256": "a3d5aa8e452841951b459aef420520744587da551eb58594b9cce18fd8c5dba6"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2238052,
+              "end": 813756,
+              "sha256": "0c9a18dccdf7ce62d6b4756e8a65fda3be24d89e6bc48247086857780951d25c",
+              "applicationSha256": "f9e7500b012a1f9e0ac1ad29b79d549332cbfa4af86642fadfc207db514501cb"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "speedybee:f405-mini",
+      "manufacturer": "SpeedyBee",
+      "model": "SpeedyBee F405 Mini 20x20",
+      "revisions": [
+        "F405 Mini (20x20, board ID 1135)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "speedybee-f405",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.speedybee.com/speedybee-f405-mini-bls-35a-20x20-stack/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1135,
+        "appOffset": 49152,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1135, app offset 0x800C000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "SPEEDYBEEF405MINI",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_SPEEDYBEEF405MINI.hex",
+          "bytes": 1737352,
+          "sha256": "110e34d2324f4b9bf4f6aad3d6040ca39bcb1a9c3f3519ed8f1865551f71862a"
+        },
+        "ardupilot": {
+          "target": "SpeedyBeeF405Mini",
+          "boardId": 1135,
+          "offset": 49152,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2490048,
+              "end": 905384,
+              "sha256": "507bef9260caa386fd4be937c956f628a06eccfe41cfc98caf5202a9ac697881",
+              "applicationSha256": "78a1e3982c1ead087186c26635058331c332d7134b3edf35764f5469ae5aed89"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2626392,
+              "end": 954960,
+              "sha256": "61ce58ae5d29d20a7562d2797680a4c3aa3ff903d6312b9f53dcec9b6fc484d3",
+              "applicationSha256": "23ac62c29748ba0eca26dee921415b9652e010197061a20f2ca006b6c8f97937"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2239092,
+              "end": 814132,
+              "sha256": "47ec93dab7551de75afdb279e8f9162afc210d466170f9f92e71376e05d7aad0",
+              "applicationSha256": "d78d500ecfc8123d2aa979fd777349a5fb21ad67f956d5762c21773c0c1710ce"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "speedybee:f405-wing",
+      "manufacturer": "SpeedyBee",
+      "model": "SpeedyBee F405 Wing",
+      "revisions": [
+        "F405 Wing (board ID 1106)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "speedybee-f405-wing",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.speedybee.com/speedybee-f405-wing-app-fixed-wing-flight-controller/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1106,
+        "appOffset": 65536,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1106, app offset 0x8010000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "SPEEDYBEEF405WING",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_SPEEDYBEEF405WING.hex",
+          "bytes": 1759823,
+          "sha256": "05740e09635f8a957928ee53b2e0cc919d1b8a1843c56339ddc15803c9c10874"
+        },
+        "ardupilot": {
+          "target": "SpeedyBeeF405WING",
+          "boardId": 1106,
+          "offset": 65536,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2631400,
+              "end": 956780,
+              "sha256": "8f8929c80c9724b51acfe7fde5071ea7fab91fe8b8aae937db10da2a03f1e8ec",
+              "applicationSha256": "c4451deacd7805e93d174276f2a5cadcc87cdb89cfbdc544aad7f83e459867cf"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2774400,
+              "end": 1008772,
+              "sha256": "e76e124b6f5c369db98eac0e7d683ddff4a7d1e1a389e249ad045ca0a7df414b",
+              "applicationSha256": "7900c23289740afef4143c078a612b71dac28c580bc0aded4467bad349ca4e6f"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2377512,
+              "end": 864464,
+              "sha256": "596a2a8428ff68ce5f52b389924c0ceb8c39543ba681f530cc065c0f72256578",
+              "applicationSha256": "ce1dcc625516c605dcc4f34730856d5daeaf7bbac1560029d9b6ec340f23ff39"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "speedybee:f405-wing-v2",
+      "manufacturer": "SpeedyBee",
+      "model": "SpeedyBee F405 Wing V2",
+      "revisions": [
+        "F405 Wing V2 (STM32F405)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "speedybee-f405-wing",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.speedybee.com/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "SPEEDYBEEF405WINGV2",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_SPEEDYBEEF405WINGV2.hex",
+          "bytes": 1751506,
+          "sha256": "2644d50e0c0b79feed4a914060a0039401de83686fbcbeb0afaba16b9d2f6eed"
+        }
+      }
+    },
+    {
+      "id": "speedybee:f405-aio",
+      "manufacturer": "SpeedyBee",
+      "model": "SpeedyBee F405 AIO",
+      "revisions": [
+        "F405 AIO (board ID 5271)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "speedybee-f405",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.speedybee.com/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 5271,
+        "appOffset": 49152,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 5271, app offset 0x800C000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "SPEEDYBEEF405AIO",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_SPEEDYBEEF405AIO.hex",
+          "bytes": 1748581,
+          "sha256": "ed5e5b3f573f75d7596184f8f4bb733c03290fefb637dda701a2534648795c5b"
+        },
+        "ardupilot": {
+          "target": "SpeedyBeeF405AIO",
+          "boardId": 5271,
+          "offset": 49152,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2488040,
+              "end": 904656,
+              "sha256": "28a3b36cf5f806caa7f427cba7a4683dab509ae715863b2199d7366d98ececbb",
+              "applicationSha256": "24680f4bef949dc39d5d7ca8044549a609bfce13386d5ee6520b4b4c4eed3ecb"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2624588,
+              "end": 954304,
+              "sha256": "7363ace9ed4f3e8b85aafbeb35099b32d3da83a4d90b56b3905e99e0ee374a73",
+              "applicationSha256": "ca95c29da1c75ed74ac7641b542ede952abdc46547b5919a4befa9e10f8f03f0"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2237304,
+              "end": 813484,
+              "sha256": "6f73f61765591e62a91f7d768291593e42e6f810039bb678c5acaa601d47c187",
+              "applicationSha256": "07a108907ce3480fe8aa58ba5f5ff9e0222b28d4a8d846d4db5d753e81f38082"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "speedybee:f7-v3",
+      "manufacturer": "SpeedyBee",
+      "model": "SpeedyBee F7 V3 30x30",
+      "revisions": [
+        "F7 V3 (STM32F722)"
+      ],
+      "requiresRevisionConfirm": true,
+      "processor": "STM32F722",
+      "flashBytes": 524288,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.speedybee.com/speedybee-f7-v3-bl32-50a-30x30-stack/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "SPEEDYBEEF7V3",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_SPEEDYBEEF7V3.hex",
+          "bytes": 1319988,
+          "sha256": "714ca6e6fc5db4d8534492354bdb82489d846df96eb8c16c33ab8bac67efafd8"
+        }
+      }
+    },
+    {
+      "id": "speedybee:f7-mini",
+      "manufacturer": "SpeedyBee",
+      "model": "SpeedyBee F7 Mini 20x20",
+      "revisions": [
+        "F7 Mini v1 (STM32F722)",
+        "F7 Mini v2 (STM32F722)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "speedybee-f7-mini",
+      "processor": "STM32F722",
+      "flashBytes": 524288,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.speedybee.com/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "SPEEDYBEEF7MINI",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_SPEEDYBEEF7MINI.hex",
+          "bytes": 1315062,
+          "sha256": "8afca0621af9917f804944aaae7c488f60d754d27473d8394e6197a10a887cd3"
+        }
+      }
+    },
+    {
+      "id": "speedybee:f7-mini-v2",
+      "manufacturer": "SpeedyBee",
+      "model": "SpeedyBee F7 Mini V2 20x20",
+      "revisions": [
+        "F7 Mini V2 (STM32F722)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "speedybee-f7-mini",
+      "processor": "STM32F722",
+      "flashBytes": 524288,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.speedybee.com/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "SPEEDYBEEF7MINIV2",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_SPEEDYBEEF7MINIV2.hex",
+          "bytes": 1315729,
+          "sha256": "8e2691ed648e8bb5add3c454d008422d3a1415e4da158ac3b89496bb54c5e2f5"
+        }
+      }
+    },
+    {
+      "id": "speedybee:f745-aio",
+      "manufacturer": "SpeedyBee",
+      "model": "SpeedyBee F745 AIO",
+      "revisions": [
+        "F745 35A AIO (STM32F745)"
+      ],
+      "requiresRevisionConfirm": true,
+      "processor": "STM32F745",
+      "flashBytes": 1048576,
+      "firstSector": 32768,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.speedybee.com/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "SPEEDYBEEF745AIO",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_SPEEDYBEEF745AIO.hex",
+          "bytes": 1780373,
+          "sha256": "287e56a66eafe46579b233de1d978e4a59cf9070b7ba0995c6e6274abcb08d22"
+        }
+      }
+    },
+    {
+      "id": "iflight:blitz-f7-v12",
+      "manufacturer": "iFlight",
+      "model": "iFlight BLITZ F7 V1.2",
+      "revisions": [
+        "BLITZ F7 V1.2 (STM32F722)"
+      ],
+      "requiresRevisionConfirm": true,
+      "processor": "STM32F722",
+      "flashBytes": 524288,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://shop.iflight.com/index.php?product_id=2148&route=product/product",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "betaflight": {
+          "target": "IFLIGHT_BLITZ_F722",
+          "mcu": "STM32F722",
+          "manufacturer": "IFRC",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32F722_IFLIGHT_BLITZ_F722.hex",
+          "bytes": 1123883,
+          "sha256": "973f6056d4722f6886646a226876448780b579151bcaeca520b7450e1079c247"
+        },
+        "inav": {
+          "target": "IFLIGHT_BLITZ_F722",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_IFLIGHT_BLITZ_F722.hex",
+          "bytes": 1317140,
+          "sha256": "2a143facbbf55c5cdafa82543760602998f72430e9b282d085eb7f49970e6f74"
+        }
+      }
+    },
+    {
+      "id": "iflight:blitz-f7-pro",
+      "manufacturer": "iFlight",
+      "model": "iFlight BLITZ F7 Pro",
+      "revisions": [
+        "BLITZ F7 Pro (STM32F722)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "iflight-f722",
+      "processor": "STM32F722",
+      "flashBytes": 524288,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://shop.iflight.com/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "IFLIGHT_BLITZ_F7_PRO",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_IFLIGHT_BLITZ_F7_PRO.hex",
+          "bytes": 1311372,
+          "sha256": "8ef2f140907e044cf2bb45d8b4670db9ba80848d999429f721f28840682c3bc0"
+        }
+      }
+    },
+    {
+      "id": "iflight:blitz-f745",
+      "manufacturer": "iFlight",
+      "model": "iFlight BLITZ F745",
+      "revisions": [
+        "BLITZ F745 (STM32F745, board ID 1164)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "iflight-f745",
+      "processor": "STM32F745",
+      "flashBytes": 1048576,
+      "firstSector": 32768,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://shop.iflight.com/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1164,
+        "appOffset": 98304,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1164, app offset 0x8018000)."
+      },
+      "targets": {
+        "ardupilot": {
+          "target": "BlitzF745",
+          "boardId": 1164,
+          "offset": 98304,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2694364,
+              "end": 979676,
+              "sha256": "24ab67da7227696405dfada3a9ae1c31d8a1886ef15f73804f1c8f7c8a9c1b06",
+              "applicationSha256": "b5a9ffa366f3f2c475e707816c62d6ac3097a2545217a2b7feebaf32758588e1"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2830736,
+              "end": 1029260,
+              "sha256": "71cace49379e95ae88a3e4cc3b652e905d47b2510717b67b552ce27066053ca0",
+              "applicationSha256": "78372fefe316049beb546bc61a60d8acf58a4a1beb60325feb4f51a17d8a1ee8"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2443424,
+              "end": 888432,
+              "sha256": "f80ae1cacea121d808254f72ad65533f601c1a0f99399c198cb0a57e0107f594",
+              "applicationSha256": "35a01a182fcd754991867649754fcdb52c1d7bd10211632add61de366000ca00"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "iflight:blitz-f745-aio",
+      "manufacturer": "iFlight",
+      "model": "iFlight BLITZ F745 AIO",
+      "revisions": [
+        "BLITZ F745 AIO (board ID 1117)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "iflight-f745",
+      "processor": "STM32F745",
+      "flashBytes": 1048576,
+      "firstSector": 32768,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://shop.iflight.com/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1117,
+        "appOffset": 98304,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1117, app offset 0x8018000)."
+      },
+      "targets": {
+        "ardupilot": {
+          "target": "BlitzF745AIO",
+          "boardId": 1117,
+          "offset": 98304,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2651456,
+              "end": 964072,
+              "sha256": "a991883f2b3aa909432fe07d55546b4f4cc2514c2eccd0abecaf515cad5ecf43",
+              "applicationSha256": "47d46ddd38558bc91423fa08425d2377841a21d43baea4d91b6ca4252e1fd200"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2787564,
+              "end": 1013560,
+              "sha256": "ac995d7740cdebb38e9306f3ca1323cd343e428f57cab16a713c2836e3f33719",
+              "applicationSha256": "1e0f95e80afce6cc54f10dac3eb747a5230adb5af2699f8c9391bd63abd09012"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2399752,
+              "end": 872548,
+              "sha256": "994ce5ca1ac28e532e4973dc8a3a2f4de0387a331e56b51b0fbcb384361c9f97",
+              "applicationSha256": "b5e474678f5dd7e82d90e353c38b7847aaa2a5b46c1bdb722919be3ab669e14b"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "iflight:blitz-h7-pro",
+      "manufacturer": "iFlight",
+      "model": "iFlight BLITZ H7 Pro",
+      "revisions": [
+        "BLITZ H7 Pro (board ID 1162)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "iflight-h743",
+      "processor": "STM32H743",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://shop.iflight.com/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1162,
+        "appOffset": 393216,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1162, app offset 0x8060000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "IFLIGHT_BLITZ_H7_PRO",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_IFLIGHT_BLITZ_H7_PRO.hex",
+          "bytes": 1864209,
+          "sha256": "89335e853aad429285b00b5c188212d9852e06bab6c037186645e9628ddb856e"
+        },
+        "ardupilot": {
+          "target": "BlitzH743Pro",
+          "boardId": 1162,
+          "offset": 393216,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 5276348,
+              "end": 1918492,
+              "sha256": "4405b13b9fb97ea53ab26295f2334d953a07bb1608593dd7db811d3e0c8f260c",
+              "applicationSha256": "92869dca1cdd0eb08f0b568a5c6c3478ba558955fe191df5dacc51f3afbbe9a0"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 5261704,
+              "end": 1913168,
+              "sha256": "b9c802167a6cc5226221d952aba1c3d899c3203d042c85d86bbdd91a09065aff",
+              "applicationSha256": "4f95c7d042bf8a11370b0e3940ec8e840661d908fe3cc09817c0fb9c9e0cc447"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 4894556,
+              "end": 1779668,
+              "sha256": "e40ddd210ddaa14a5061eedef3e85c70999d38abe6893a24114abbc87317a7d2",
+              "applicationSha256": "25e476cb453276dcdae168afc70e766be6a546497c218ac13cdc10c459b689ad"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "iflight:blitz-wing-h743",
+      "manufacturer": "iFlight",
+      "model": "iFlight BLITZ Wing H743",
+      "revisions": [
+        "BLITZ Wing H743 (board ID 1168)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "iflight-h743",
+      "processor": "STM32H743",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://shop.iflight.com/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1168,
+        "appOffset": 393216,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1168, app offset 0x8060000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "IFLIGHT_BLITZ_H7_WING",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_IFLIGHT_BLITZ_H7_WING.hex",
+          "bytes": 1864209,
+          "sha256": "808ef5e859bfda032301db72d8b71425d5143802b39a7edeb9ce281556cbbad2"
+        },
+        "ardupilot": {
+          "target": "BlitzWingH743",
+          "boardId": 1168,
+          "offset": 393216,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 5276464,
+              "end": 1918532,
+              "sha256": "7ef311a8965cf1f31f788a364853e8c2cc8725cb1057c19e3bbd5048b3836dd5",
+              "applicationSha256": "276038257bf1e93504e1dd23f38cb3d350cefdf95459ad71aac4ee7f0922a734"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 5261820,
+              "end": 1913208,
+              "sha256": "a261329c03ccb0bd0970a85879c00d57cb72292cd1def78bd522ad7faf597fc6",
+              "applicationSha256": "e9d78473918a9003abc5f849a148ba1a1437cc50adfae370dd485f4cec01a2f6"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 4894660,
+              "end": 1779708,
+              "sha256": "1503965fa1fc8b2b76642409915ac13aad3f50596f0c84d0eb2b3eb76faeed37",
+              "applicationSha256": "f3e88c7ca5e40135403060d8c3d774f90dcfdac5ff3e41a936d48a7406f6fb1b"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "iflight:2raw-h743",
+      "manufacturer": "iFlight",
+      "model": "iFlight 2RAW H743",
+      "revisions": [
+        "2RAW H743 (STM32H743)"
+      ],
+      "requiresRevisionConfirm": true,
+      "processor": "STM32H743",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://shop.iflight.com/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "IFLIGHT_2RAW_H743",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_IFLIGHT_2RAW_H743.hex",
+          "bytes": 1815963,
+          "sha256": "cc6a41f43c83c02a1465ff218726626ceee3d28da47f89fc9e0c0b44ab8c0de3"
+        }
+      },
+      "warnings": [
+        "INAV 9.1.0 recovery only; ArduPilot IFLIGHT_2RAW_H7 bootloader marker differs from target name and is excluded until upstream verification."
+      ]
+    },
+    {
+      "id": "iflight:succex-f4",
+      "manufacturer": "iFlight",
+      "model": "iFlight SucceX-E F4",
+      "revisions": [
+        "SucceX-E F4 (STM32F405, board ID 1011)"
+      ],
+      "requiresRevisionConfirm": true,
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://ardupilot.org/copter/docs/common-iflight-succex-f4.html",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1011,
+        "appOffset": 65536,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1011, app offset 0x8010000)."
+      },
+      "targets": {
+        "ardupilot": {
+          "target": "SuccexF4",
+          "boardId": 1011,
+          "offset": 65536,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2499420,
+              "end": 908792,
+              "sha256": "8a487bc8a818851b30d704f1f1f3332bc0c548f5dc68f698d58e46d66e19ed5a",
+              "applicationSha256": "5c988ce37a7adf5a8633ddb708670f8ea9a31b2cb80fdb12c50b34d56cd254ae"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2644608,
+              "end": 961584,
+              "sha256": "6f6278ee404d8e1e045d8ae09ce685ad70fc46b8f6b2dcc3c27a5ea78c9415b0",
+              "applicationSha256": "8adf0bfa74c0bf42ab5843e233cf00d26dee981c4395a9d33f75e98a7758e0bf"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2259772,
+              "end": 821652,
+              "sha256": "d532a39af5d511612125bcb0ad56f535e05a7c957386e18a6054120d268cba5f",
+              "applicationSha256": "8f029c702ce3d254005620c99b2c6cdd86d06c52541180a9b5b472fc3ea049dd"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "iflight:blitz-atf435",
+      "manufacturer": "iFlight",
+      "model": "iFlight BLITZ ATF435",
+      "revisions": [
+        "BLITZ ATF435 (Artery AT32F435)"
+      ],
+      "requiresRevisionConfirm": true,
+      "processor": "AT32F435",
+      "flashBytes": 1048576,
+      "firstSector": 4096,
+      "recoveryStatus": "blocked",
+      "blockReason": "Uses Artery AT32F435 silicon rather than STM32. STM32 WebUSB DFU (0483:DF11) is incompatible — use Artery DFU/ISP tools.",
+      "docsUrl": "https://shop.iflight.com/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "blocked",
+        "note": "Uses Artery AT32F435 silicon rather than STM32. STM32 WebUSB DFU (0483:DF11) is incompatible — use Artery DFU/ISP tools."
+      },
+      "targets": {}
+    },
+    {
+      "id": "foxeer:f405-v2",
+      "manufacturer": "Foxeer",
+      "model": "Foxeer F405 V2",
+      "revisions": [
+        "Foxeer F405 V2 (board ID 1157)"
+      ],
+      "requiresRevisionConfirm": true,
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.foxeer.com/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1157,
+        "appOffset": 49152,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1157, app offset 0x800C000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "FOXEERF405V2",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_FOXEERF405V2.hex",
+          "bytes": 1743832,
+          "sha256": "f3fd41ca9329a47c21b8641f222d0056b64b4a413df9c03a0a9baba538a82d39"
+        },
+        "ardupilot": {
+          "target": "FoxeerF405v2",
+          "boardId": 1157,
+          "offset": 49152,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2492776,
+              "end": 906376,
+              "sha256": "2df15d221386033f6ea3c05f65a12c843f24620512035f27a9537714df1e5cd6",
+              "applicationSha256": "1620fb8f9d16240f68ed65f3fd7a3833cccaa272986a837b65dc51060204058d"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2629236,
+              "end": 955992,
+              "sha256": "3f8d2a9921ffcb435f29241ad089cdbb940bf4a036aa33cc345a113c06debd89",
+              "applicationSha256": "97f5cfec09163b3bcbfa93b2f570090e1d014d5484e81cea155d3e1dca040e51"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2241352,
+              "end": 814956,
+              "sha256": "0f8230699b819e741e1b2e3f6e8537254d2bdad4e5eb866d240575d49e2ccba3",
+              "applicationSha256": "dcd7cec0bbed8f3fd63dc2c7159bd01f60c51bf3a3c11b1a7415dc328a4b73df"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "foxeer:f722-v2",
+      "manufacturer": "Foxeer",
+      "model": "Foxeer F722 V2",
+      "revisions": [
+        "Foxeer F722 V2 (STM32F722)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "foxeer-f722",
+      "processor": "STM32F722",
+      "flashBytes": 524288,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.foxeer.com/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "FOXEERF722V2",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_FOXEERF722V2.hex",
+          "bytes": 1305215,
+          "sha256": "97a2a6e792f40ccc5a50aad0ce3c1c4374b020cd12fee061b5abd8913e0776ea"
+        }
+      }
+    },
+    {
+      "id": "foxeer:f722-v4",
+      "manufacturer": "Foxeer",
+      "model": "Foxeer F722 V4",
+      "revisions": [
+        "Foxeer F722 V4 (STM32F722)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "foxeer-f722",
+      "processor": "STM32F722",
+      "flashBytes": 524288,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.foxeer.com/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "FOXEERF722V4",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_FOXEERF722V4.hex",
+          "bytes": 1317500,
+          "sha256": "e1e27081f2d4816bcc9e87e1a93ce1663a29943b59489a8bc1b5d49eb6e50070"
+        }
+      }
+    },
+    {
+      "id": "foxeer:f722-dual",
+      "manufacturer": "Foxeer",
+      "model": "Foxeer F722 Dual",
+      "revisions": [
+        "Foxeer F722 Dual (STM32F722)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "foxeer-f722",
+      "processor": "STM32F722",
+      "flashBytes": 524288,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.foxeer.com/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "FOXEERF722DUAL",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_FOXEERF722DUAL.hex",
+          "bytes": 1305943,
+          "sha256": "f83e67d06609a60d8f6598270f45f11cc549bc0f13c198bedeb2a16acc78c50c"
+        }
+      }
+    },
+    {
+      "id": "foxeer:f745-aio",
+      "manufacturer": "Foxeer",
+      "model": "Foxeer Reaper F745 AIO",
+      "revisions": [
+        "Reaper F745 AIO V1/V2 (STM32F745)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "foxeer-f745",
+      "processor": "STM32F745",
+      "flashBytes": 1048576,
+      "firstSector": 32768,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.foxeer.com/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "FOXEERF745AIO",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_FOXEERF745AIO.hex",
+          "bytes": 1766720,
+          "sha256": "2bcb1b542472dde17fbcc998cd98e1616108bc43c050768b34aa7e7cd3351264"
+        }
+      }
+    },
+    {
+      "id": "foxeer:f745-aio-v3",
+      "manufacturer": "Foxeer",
+      "model": "Foxeer Reaper F745 AIO V3",
+      "revisions": [
+        "Reaper F745 AIO V3 (STM32F745)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "foxeer-f745",
+      "processor": "STM32F745",
+      "flashBytes": 1048576,
+      "firstSector": 32768,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.foxeer.com/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "FOXEERF745AIO_V3",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_FOXEERF745AIO_V3.hex",
+          "bytes": 1769285,
+          "sha256": "86a231eb1d1cbaabcfbb842e808809962002288c58be8f7fd645c7e483246ca9"
+        }
+      }
+    },
+    {
+      "id": "foxeer:h743-v1",
+      "manufacturer": "Foxeer",
+      "model": "Foxeer H743 V1",
+      "revisions": [
+        "Foxeer H743 V1 (board ID 1089)"
+      ],
+      "requiresRevisionConfirm": true,
+      "processor": "STM32H743",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.foxeer.com/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1089,
+        "appOffset": 393216,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1089, app offset 0x8060000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "FOXEERH743",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_FOXEERH743.hex",
+          "bytes": 1835194,
+          "sha256": "e6532a988594465188ccae5164332107e84dfd00895e6cce1171b4fe4f69917b"
+        },
+        "ardupilot": {
+          "target": "FoxeerH743v1",
+          "boardId": 1089,
+          "offset": 393216,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4488748,
+              "end": 1632120,
+              "sha256": "1f6ca6c40afa491de93723d80c381b7de2d06436ff745a09a9f7513febe73fa8",
+              "applicationSha256": "404104ffcacb8a16b600d588b7f112cf2ebaa2480bb096a068d1438c01fae203"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4465684,
+              "end": 1623732,
+              "sha256": "0f031e3cac75d3ac1b6cf61ebeed8c5b7f6bf6648a4f0fe7a2922f3229788a1b",
+              "applicationSha256": "46e8beff4ebaf0a4064396270bfb8deb5b750ab3fa13fa866790471ff5a89934"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 4133960,
+              "end": 1503120,
+              "sha256": "0cb10a20565b5cb03165a31ea3fde3940ebf5ff478acbc8d367e1d76dcadf5da",
+              "applicationSha256": "5ab6a20c3dfd6b10c620256ae21f49036b715c5e75331297bc1ca0ab31c8f8c4"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "hglrc:f405-v2",
+      "manufacturer": "HGLRC",
+      "model": "HGLRC Zeus / Specter F405 V2",
+      "revisions": [
+        "F405 V2 (STM32F405)"
+      ],
+      "requiresRevisionConfirm": true,
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.hglrc.com/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "HGLRCF405V2",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_HGLRCF405V2.hex",
+          "bytes": 1735756,
+          "sha256": "e0cccad022ca2a36976f49f9eae23dd7beb419f11f0527017dbaabb103c8e71a"
+        }
+      }
+    },
+    {
+      "id": "hglrc:f722",
+      "manufacturer": "HGLRC",
+      "model": "HGLRC Zeus / Specter F722",
+      "revisions": [
+        "F722 (STM32F722)"
+      ],
+      "requiresRevisionConfirm": true,
+      "processor": "STM32F722",
+      "flashBytes": 524288,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.hglrc.com/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "HGLRCF722",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_HGLRCF722.hex",
+          "bytes": 1312812,
+          "sha256": "2bb686b3f9aaf47f066f507ca90c22efc56af85653a566f416f1a994df1b17bc"
+        }
+      }
+    },
+    {
+      "id": "flywoo:f405-pro",
+      "manufacturer": "Flywoo",
+      "model": "Flywoo Goku F405 Pro",
+      "revisions": [
+        "Goku F405 Pro (board ID 1137)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "flywoo-f405",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://flywoo.net/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1137,
+        "appOffset": 49152,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1137, app offset 0x800C000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "FLYWOOF405PRO",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_FLYWOOF405PRO.hex",
+          "bytes": 1750161,
+          "sha256": "67af3793f6fdbdd4270e2ac7885385dea3f31bdc3da7a879d3d4f3222cc798ed"
+        },
+        "ardupilot": {
+          "target": "FlywooF405Pro",
+          "boardId": 1137,
+          "offset": 49152,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2500652,
+              "end": 909240,
+              "sha256": "a0f1d7edf27131bd6ea92dea75ec9baa72c7fde910a61096e6c57cf89c63717d",
+              "applicationSha256": "adc9cc08586bc856d2c67b8186ecca88e33161483c28e11757f9a11904fc65cf"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2636996,
+              "end": 958816,
+              "sha256": "55387cda1024327a7d702ea447738964c7737b8763a95e500349bb3223cd0bcf",
+              "applicationSha256": "46c5cce6afe608f936e98f668da05d0045dc99439e0f07b0590a334747a12a3f"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2249712,
+              "end": 817996,
+              "sha256": "5862c6014208354ff482d11ae2b30ecf9fa7159b672ca3be8783b96e1b2e0075",
+              "applicationSha256": "97d953e575b66b1dd286da43341504418cfddfb35fc8a116f83c759266161106"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "flywoo:f405-hd",
+      "manufacturer": "Flywoo",
+      "model": "Flywoo Goku F405 HD",
+      "revisions": [
+        "Goku F405 HD (STM32F405)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "flywoo-f405",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://flywoo.net/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "FLYWOOF405HD",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_FLYWOOF405HD.hex",
+          "bytes": 1740563,
+          "sha256": "600dd03d8000782f5624118f586ee9d0b215ffeefef4807aaac564d82ae979fb"
+        }
+      }
+    },
+    {
+      "id": "flywoo:f722-pro",
+      "manufacturer": "Flywoo",
+      "model": "Flywoo Goku F722 Pro",
+      "revisions": [
+        "Goku F722 Pro (STM32F722)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "flywoo-f722",
+      "processor": "STM32F722",
+      "flashBytes": 524288,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://flywoo.net/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "FLYWOOF722PRO",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_FLYWOOF722PRO.hex",
+          "bytes": 1320605,
+          "sha256": "c88e3054e2b313ed7785b08e6e51b65b052fc99cb588411ccf3248fdc62170c3"
+        }
+      }
+    },
+    {
+      "id": "flywoo:f7-dual",
+      "manufacturer": "Flywoo",
+      "model": "Flywoo Goku F7 Dual",
+      "revisions": [
+        "Goku F7 Dual (STM32F722)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "flywoo-f722",
+      "processor": "STM32F722",
+      "flashBytes": 524288,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://flywoo.net/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "FLYWOOF7DUAL",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_FLYWOOF7DUAL.hex",
+          "bytes": 1308955,
+          "sha256": "2fb53681d390871726dc5eb4939186c4b64448cd541b5170ef617c8b27602037"
+        }
+      }
+    },
+    {
+      "id": "flywoo:f745",
+      "manufacturer": "Flywoo",
+      "model": "Flywoo Goku F745",
+      "revisions": [
+        "Goku F745 (board ID 1027)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "flywoo-f745",
+      "processor": "STM32F745",
+      "flashBytes": 1048576,
+      "firstSector": 32768,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://flywoo.net/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1027,
+        "appOffset": 98304,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1027, app offset 0x8018000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "FLYWOOF745",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_FLYWOOF745.hex",
+          "bytes": 1793288,
+          "sha256": "7e5023797f5f35e14fba35d0ffcc16b895ac43877bc71e3c30f317dc9d02fc16"
+        },
+        "ardupilot": {
+          "target": "FlywooF745",
+          "boardId": 1027,
+          "offset": 98304,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2604552,
+              "end": 947016,
+              "sha256": "2726b363975a38387ea660687da1b1bd430997d5d96b08979614be3dbf1fddfe",
+              "applicationSha256": "45de94694f6bda01dfee18dc12a4b411669e518a73c44d1ced5c3ee59f41b801"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2741848,
+              "end": 996936,
+              "sha256": "8688fc25951ea07d5757d340070c56f2d5666814d3492c80ac827993f7af7968",
+              "applicationSha256": "50de9d41790ef138330e23e9f79a052321c53d64c52d864eae369aeaaa7af5a3"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2352804,
+              "end": 855476,
+              "sha256": "88a7aae56e8e09e3d4211e90422f02a89db2434cd43464a019df0f33f0e5b7fc",
+              "applicationSha256": "6fbadcb7647dab913f6364db9b92579e4b1c92c6993d207ee78d07f67739da78"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "flywoo:f745-nano",
+      "manufacturer": "Flywoo",
+      "model": "Flywoo Goku F745 Nano",
+      "revisions": [
+        "Goku F745 Nano (board ID 1042)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "flywoo-f745",
+      "processor": "STM32F745",
+      "flashBytes": 1048576,
+      "firstSector": 32768,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://flywoo.net/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1042,
+        "appOffset": 98304,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1042, app offset 0x8018000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "FLYWOOF745NANO",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_FLYWOOF745NANO.hex",
+          "bytes": 1793341,
+          "sha256": "eeff73c64c88fe10d3c8f5d86b07e4b11c8700f24e3e0a35a9f0762a970a5348"
+        },
+        "ardupilot": {
+          "target": "FlywooF745Nano",
+          "boardId": 1042,
+          "offset": 98304,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2605712,
+              "end": 947440,
+              "sha256": "95da3632655398de3a3e8bbefaf22791cf67ced1cd2989115873888ec745a130",
+              "applicationSha256": "a0418f8909cb6125ea1fbb56ca9294ad2802581c5d5fb7100bbe1c63a5c0c02c"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2743008,
+              "end": 997360,
+              "sha256": "8e962955332a376c46bc7080757bedc96c1f6ada09b6a259452dda0b7870b377",
+              "applicationSha256": "3786a74f441ec6f4849a1eff1f9a68f477197feedbab3ef75e8776a96452e0e9"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2353964,
+              "end": 855900,
+              "sha256": "11474814452aab3b95cd890776226935593ef15bad90cbd76561e70471d3dc24",
+              "applicationSha256": "e3c3eac9792c1f74a9ac0099e681d4907f8a82ffaf38a9f53ba49582321e4592"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "flywoo:h743-pro",
+      "manufacturer": "Flywoo",
+      "model": "Flywoo Goku H743 Pro",
+      "revisions": [
+        "Goku H743 Pro (board ID 1181)"
+      ],
+      "requiresRevisionConfirm": true,
+      "processor": "STM32H743",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://flywoo.net/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1181,
+        "appOffset": 393216,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1181, app offset 0x8060000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "FLYWOOH743PRO",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_FLYWOOH743PRO.hex",
+          "bytes": 1853671,
+          "sha256": "f21f9e89a26766d587b9899b5f71ae3a5fa4f0837d4d9f7fa7c92a3f70e01496"
+        },
+        "ardupilot": {
+          "target": "FlywooH743Pro",
+          "boardId": 1181,
+          "offset": 393216,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 4994540,
+              "end": 1816028,
+              "sha256": "6c33d75ae255e1e3f055ab7accc5732dc10cc59ee83d7cde72da27eec0fb5b19",
+              "applicationSha256": "45d3b19d10ebbffb3e1f66f8dc5cea1ced5a6e5b03993ffc2d90c207345cdf00"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 4974968,
+              "end": 1808912,
+              "sha256": "d9f484f3d73c8554d1f682944a3a1a06cfaa86ed06fbbab08e8cfe708ebfdf5d",
+              "applicationSha256": "50bf199321848a3c8604d3922a9a52cd989df12ae48ac81c83650872211f313d"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 4612632,
+              "end": 1677164,
+              "sha256": "f2258f368546c2d5747c8338e0e30f09feef537bc866621c32a56af7a106a4b6",
+              "applicationSha256": "85bf13c81b80a0bdca902d69cd50dc5ba33c2ae08e30e22ad286c4c3f46bc680"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "diatone:mamba-f405-v2",
+      "manufacturer": "Diatone",
+      "model": "Diatone Mamba F405 Mk2",
+      "revisions": [
+        "Mamba F405 Mk2 / v2 (board ID 1019)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "diatone-mamba-f405",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.diatone.us/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1019,
+        "appOffset": 65536,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1019, app offset 0x8010000)."
+      },
+      "targets": {
+        "ardupilot": {
+          "target": "MambaF405v2",
+          "boardId": 1019,
+          "offset": 65536,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2552032,
+              "end": 927920,
+              "sha256": "15bae8e5d12fbffe59fb096f016eb28fc617be86a664f09b4d5599678db9c0f3",
+              "applicationSha256": "42ae24f97d785f0251a864a4414b4aeb6801f083551b596427310693491cf328"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2696732,
+              "end": 980536,
+              "sha256": "058c8a86d58745e6b0686c2f2c7ffe4f76b3a3d81795260dc34941005d59c25e",
+              "applicationSha256": "ef9e341c20bdd3f2e9f237378f80e4d5400fc92975eba99773f1eaebbd7e783e"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2309184,
+              "end": 839620,
+              "sha256": "da5fe7e831c43335a6762d36abcee4217aab84701d60361311f2a0c5716964d3",
+              "applicationSha256": "5d639776e119a5c234b5503d3e65dcbee5d071d298d3a105a4f27cf8a75e7508"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "diatone:mamba-f405-us-i2c",
+      "manufacturer": "Diatone",
+      "model": "Diatone Mamba F405 US / I2C",
+      "revisions": [
+        "Mamba F405 US-I2C (board ID 1038)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "diatone-mamba-f405",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.diatone.us/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1038,
+        "appOffset": 49152,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1038, app offset 0x800C000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MAMBAF405US_I2C",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MAMBAF405US_I2C.hex",
+          "bytes": 1736219,
+          "sha256": "41d90dbdc042313688b615020ceced190409d5e90063b8bb23db4e950beb231e"
+        },
+        "ardupilot": {
+          "target": "MambaF405US-I2C",
+          "boardId": 1038,
+          "offset": 49152,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2456316,
+              "end": 893120,
+              "sha256": "d7e47deb5654992b7e8dc09e1d50d31444e51c744135a0c65f8322c35a52102e",
+              "applicationSha256": "97f18eec875a326e94ac37ea4f71bec562247dd4cc3abecaf2854888939e56c1"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2593304,
+              "end": 942928,
+              "sha256": "61e92e1486603db16ad1039faef0ad5cc5b06d16e66cfee9fbdb40c9608b1f54",
+              "applicationSha256": "5c9980978673cd75abbcd22016d15085bb98f13099f4efcc743f84285e60891c"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2205432,
+              "end": 801892,
+              "sha256": "b8df78eaba3591c6323139fc4b105b6a690c090f345f6e5f6abf4004276c4be7",
+              "applicationSha256": "5cfbe03b598422f929e47d0a7e8d0dc7a607d10133b93b5b5e99cb3bc56f85cb"
+            }
+          ]
+        }
+      },
+      "warnings": [
+        "Mamba F405 US-I2C and F405 2022 share ArduPilot board ID 1038. Confirm exact PCB marking."
+      ]
+    },
+    {
+      "id": "diatone:mamba-f405-2022",
+      "manufacturer": "Diatone",
+      "model": "Diatone Mamba F405 2022A",
+      "revisions": [
+        "Mamba F405 2022A (board ID 1038)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "diatone-mamba-f405",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.diatone.us/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1038,
+        "appOffset": 49152,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1038, app offset 0x800C000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MAMBAF405_2022A",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MAMBAF405_2022A.hex",
+          "bytes": 1747628,
+          "sha256": "beaee0ecf312b27704736712872947edaef8115b8902ba2a808b8323cdef7347"
+        },
+        "ardupilot": {
+          "target": "MambaF405-2022",
+          "boardId": 1038,
+          "offset": 49152,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 2483552,
+              "end": 903024,
+              "sha256": "acf8592f904f5b318ae08265dcdfaa2b0a2088d843156e5ca5a32b3b8130fe8a",
+              "applicationSha256": "b2b68d4d1255700691f1437fb8887c1f0d2a0f0932ff7efe065bc0053ca411f4"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 2628240,
+              "end": 955632,
+              "sha256": "33586ed838f7315b85b0472a9580bc500f7729e8693312455c5e9f8e2dc6eb2c",
+              "applicationSha256": "2690d23d97f05837a2d6c1488e16be11bb1751567987a4d31e1cce141e1e2859"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 2240104,
+              "end": 814500,
+              "sha256": "4ad7a89436fe9174fd5a549e98ec45482a6ed4d9243515501144713b4ce650db",
+              "applicationSha256": "263b19c894f11c27ed467ee577883160eface106b5d7d4e96069e65ef396dfe0"
+            }
+          ]
+        }
+      },
+      "warnings": [
+        "Confirm PCB revision is 2022A (not 2022B or US-I2C; ArduPilot board ID 1038 is shared)."
+      ]
+    },
+    {
+      "id": "diatone:mamba-f405-2022b",
+      "manufacturer": "Diatone",
+      "model": "Diatone Mamba F405 2022B",
+      "revisions": [
+        "Mamba F405 2022B (STM32F405)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "diatone-mamba-f405",
+      "processor": "STM32F405",
+      "flashBytes": 1048576,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.diatone.us/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MAMBAF405_2022B",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MAMBAF405_2022B.hex",
+          "bytes": 1753335,
+          "sha256": "47c492d3540cc43728c8fb9be04a7a5f20c8bd0b036b07c76e98d519884afb86"
+        }
+      }
+    },
+    {
+      "id": "diatone:mamba-f722",
+      "manufacturer": "Diatone",
+      "model": "Diatone Mamba F722",
+      "revisions": [
+        "Mamba F722 / APP / Mini (STM32F722)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "diatone-mamba-f722",
+      "processor": "STM32F722",
+      "flashBytes": 524288,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.diatone.us/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MAMBAF722",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MAMBAF722.hex",
+          "bytes": 1314260,
+          "sha256": "f3d24e92b2db76942da313add53dd5cf2875dbdf32b16b10f5c55d3153425098"
+        }
+      }
+    },
+    {
+      "id": "diatone:mamba-f722-2022a",
+      "manufacturer": "Diatone",
+      "model": "Diatone Mamba F722 2022A",
+      "revisions": [
+        "Mamba F722 2022A (STM32F722)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "diatone-mamba-f722",
+      "processor": "STM32F722",
+      "flashBytes": 524288,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.diatone.us/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MAMBAF722_2022A",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MAMBAF722_2022A.hex",
+          "bytes": 1320155,
+          "sha256": "2eb207ba3bd562e26a73896fd059f37360638559617e84ec63ef73497b34b12b"
+        }
+      }
+    },
+    {
+      "id": "diatone:mamba-f722-2022b",
+      "manufacturer": "Diatone",
+      "model": "Diatone Mamba F722 2022B",
+      "revisions": [
+        "Mamba F722 2022B (STM32F722)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "diatone-mamba-f722",
+      "processor": "STM32F722",
+      "flashBytes": 524288,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.diatone.us/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MAMBAF722_2022B",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MAMBAF722_2022B.hex",
+          "bytes": 1325764,
+          "sha256": "be3d040f4451b0081290cfc04290eacd43acc01b7623edb778d16d963f5d9b14"
+        }
+      }
+    },
+    {
+      "id": "diatone:mamba-f722-wing",
+      "manufacturer": "Diatone",
+      "model": "Diatone Mamba F722 Wing",
+      "revisions": [
+        "Mamba F722 Wing (STM32F722)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "diatone-mamba-f722",
+      "processor": "STM32F722",
+      "flashBytes": 524288,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.diatone.us/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MAMBAF722_WING",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MAMBAF722_WING.hex",
+          "bytes": 1317341,
+          "sha256": "e3f2c4e8ca6e640ef893aa5f2dc17b96d80221fac2cf0be5121fc395e3909b1c"
+        }
+      }
+    },
+    {
+      "id": "diatone:mamba-h743-v4",
+      "manufacturer": "Diatone",
+      "model": "Diatone Mamba H743 v4",
+      "revisions": [
+        "Mamba H743 v4 (board ID 1073)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "diatone-mamba-h743",
+      "processor": "STM32H743",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.diatone.us/",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 1073,
+        "appOffset": 393216,
+        "note": "ArduPilot combined HEX includes USB bootloader (board ID 1073, app offset 0x8060000)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MAMBAH743",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MAMBAH743.hex",
+          "bytes": 1843413,
+          "sha256": "d39e144ea9569b75e29e6538483325827a301886c3d0b62750d3fd3125c163b2"
+        },
+        "ardupilot": {
+          "target": "MambaH743v4",
+          "boardId": 1073,
+          "offset": 393216,
+          "families": [
+            {
+              "family": "Copter",
+              "version": "4.7.3",
+              "file": "arducopter_with_bl.hex",
+              "bytes": 5460972,
+              "end": 1985620,
+              "sha256": "27471951264d6c84fab97d5f37b5ed77429a6fce36310d3d523c7e9a46693cf7",
+              "applicationSha256": "7e889a39c2ec193977436fda3462d7adc444c33b200c788ee182ba25001ecb1f"
+            },
+            {
+              "family": "Plane",
+              "version": "4.7.3",
+              "file": "arduplane_with_bl.hex",
+              "bytes": 5446872,
+              "end": 1980496,
+              "sha256": "9d5e3dfe4b423e1b80ffe6f63702a684200589a7ee1042ecf9ceee1a244b26cb",
+              "applicationSha256": "10d3e297052f89b257065cbbac7d33a3060cefc6bca3b53cf68483f0778212cb"
+            },
+            {
+              "family": "Rover",
+              "version": "4.7.3",
+              "file": "ardurover_with_bl.hex",
+              "bytes": 5047648,
+              "end": 1835332,
+              "sha256": "e0e4dab4f69c892b841ac13777a1d84435f98273af247ed57063c06ec8db7aa0",
+              "applicationSha256": "5447517607486cfb55206e5ee87f0ea6f4d8b509a8894e346b14bf8dd845eced"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "diatone:mamba-h743-2022b",
+      "manufacturer": "Diatone",
+      "model": "Diatone Mamba H743 2022B",
+      "revisions": [
+        "Mamba H743 2022B (STM32H743)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "diatone-mamba-h743",
+      "processor": "STM32H743",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://www.diatone.us/",
+      "bootloader": {
+        "required": false,
+        "mechanism": "dfu-direct-app",
+        "note": "INAV/Betaflight writes directly to internal flash at 0x08000000 via STM32 ROM DFU (0483:DF11)."
+      },
+      "targets": {
+        "inav": {
+          "target": "MAMBAH743_2022B",
+          "version": "9.1.0",
+          "file": "inav_9.1.0_MAMBAH743_2022B.hex",
+          "bytes": 1849081,
+          "sha256": "fcadd7fd2dcdc3b14c1162be49fd58ef63b381abe5912e784c7b413dc753f731"
+        }
+      }
+    }
+  ]
+}

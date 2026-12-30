@@ -1,0 +1,842 @@
+import { DfuTransport, digest, pointer, type Restart } from './dfuse.ts';
+import type { Fields } from '../contracts.ts';
+
+export const STM32_INTERNAL_BASE = 0x08000000;
+export const STM32_QSPI_BASE = 0x90000000;
+export const STM32_OSPI_BASE = 0x70000000;
+const MAX_EXTERNAL_BYTES = 256 * 1024 * 1024;
+const MAX_HEX_BYTES = 16 * 1024 * 1024;
+
+export type StorageKind =
+  | 'internal-single-bank'
+  | 'internal-dual-bank'
+  | 'external-qspi-dfu'
+  | 'external-ospi-dfu'
+  | 'external-spi-dfu'
+  | 'blocked-system';
+
+export type BankTopology =
+  | 'single-bank'
+  | 'dual-bank-f4-2m'
+  | 'dual-bank-f7-2m'
+  | 'dual-bank-h7-2m'
+  | 'external-linear'
+  | 'system-blocked';
+
+export interface DfuStorageSector {
+  address: number;
+  bytes: number;
+  perm: string;
+}
+
+export interface DfuStorageRegion {
+  interfaceNumber: number;
+  alternate: number;
+  name: string;
+  rawDescriptor: string;
+  kind: StorageKind;
+  bankTopology: BankTopology;
+  baseAddress: number;
+  size: number;
+  sectors: DfuStorageSector[];
+  readable: boolean;
+  erasable: boolean;
+  writable: boolean;
+  protectedFlags: string[];
+  bankSummary?: {
+    bankCount: 1 | 2;
+    bank1Range: [number, number];
+    bank2Range?: [number, number];
+    bank1Sectors: number;
+    bank2Sectors?: number;
+  };
+  blockReason?: string;
+}
+
+export interface DfuStorageDetection {
+  internal: DfuStorageRegion[];
+  external: DfuStorageRegion[];
+  blocked: DfuStorageRegion[];
+  hasDualBank: boolean;
+  hasExternalFlash: boolean;
+  summary: string;
+}
+
+export interface ReservedRange {
+  destination: 'internal' | 'external';
+  startAddress: number;
+  endAddress: number;
+  label: string;
+}
+
+export interface MultiRegionPayload {
+  id: string;
+  destination: 'internal' | 'external';
+  alternate?: number;
+  address: number;
+  size: number;
+  bytes: Uint8Array<ArrayBuffer>;
+  sha256: string;
+}
+
+export interface PlannedRegion {
+  region: DfuStorageRegion;
+  payload: MultiRegionPayload;
+  adapter: DfuStorageAdapter;
+  affectedSectors: DfuStorageSector[];
+  expectedBytes: Uint8Array<ArrayBuffer>;
+}
+
+export type RegionStateStatus = 'pending' | 'backed-up' | 'erased' | 'written' | 'verified' | 'failed';
+
+export interface RegionOutcome {
+  regionId: string;
+  regionName: string;
+  destination: 'internal' | 'external';
+  address: number;
+  size: number;
+  status: RegionStateStatus;
+  backupHash?: string;
+  verifiedHash?: string;
+  error?: string;
+}
+
+export interface MultiRegionExecutionResult {
+  overallStatus: 'complete-verified' | 'failed-before-erase' | 'partial-interrupted';
+  regions: RegionOutcome[];
+  restart?: Restart;
+  recoveryGuidance: string;
+}
+
+export interface DfuStorageAdapter {
+  readonly kind: StorageKind;
+  readonly label: string;
+  readonly programOrder: number; // lower executes first (external before internal)
+  validate(
+    region: DfuStorageRegion,
+    payload: MultiRegionPayload,
+    reserved: ReservedRange[],
+  ): { ok: boolean; errors: string[]; affectedSectors: DfuStorageSector[] };
+}
+
+const DFU_PERM: Record<string, { r: boolean; e: boolean; w: boolean; label: string }> = {
+  a: { r: true, e: false, w: false, label: 'read-only' },
+  b: { r: false, e: true, w: false, label: 'erase-only' },
+  c: { r: false, e: false, w: true, label: 'write-only' },
+  d: { r: true, e: true, w: false, label: 'read+erase only' },
+  e: { r: true, e: false, w: true, label: 'read+write only' },
+  f: { r: false, e: true, w: true, label: 'erase+write only (possible RDP)' },
+  g: { r: true, e: true, w: true, label: 'read+erase+write' },
+};
+
+function isSystemName(name: string, baseAddress: number): boolean {
+  if (/option\s*bytes|otp|device\s*feature|system\s*memory|config|uid/i.test(name)) return true;
+  return baseAddress >= 0x1ff00000 && baseAddress < 0x20000000;
+}
+
+function classifyInternal(
+  baseAddress: number,
+  sectors: DfuStorageSector[],
+  totalSize: number,
+  groupSpec: string,
+): { kind: StorageKind; bankTopology: BankTopology; bankSummary: DfuStorageRegion['bankSummary'] } {
+  const unit = sectors[0]?.bytes ?? 0;
+  const f4Dual =
+    unit === 16384 &&
+    sectors.length === 24 &&
+    totalSize === 2 * 1024 * 1024 &&
+    sectors.every((s, i) => s.bytes === unit * (i % 12 < 4 ? 1 : i % 12 === 4 ? 4 : 8));
+  if (f4Dual) {
+    return {
+      kind: 'internal-dual-bank',
+      bankTopology: 'dual-bank-f4-2m',
+      bankSummary: {
+        bankCount: 2,
+        bank1Range: [baseAddress, baseAddress + 1024 * 1024],
+        bank2Range: [baseAddress + 1024 * 1024, baseAddress + 2 * 1024 * 1024],
+        bank1Sectors: 12,
+        bank2Sectors: 12,
+      },
+    };
+  }
+  const f7Dual =
+    unit === 32768 &&
+    sectors.length === 16 &&
+    totalSize === 2 * 1024 * 1024 &&
+    sectors.every((s, i) => s.bytes === unit * (i % 8 < 4 ? 1 : i % 8 === 4 ? 4 : 8));
+  if (f7Dual) {
+    return {
+      kind: 'internal-dual-bank',
+      bankTopology: 'dual-bank-f7-2m',
+      bankSummary: {
+        bankCount: 2,
+        bank1Range: [baseAddress, baseAddress + 1024 * 1024],
+        bank2Range: [baseAddress + 1024 * 1024, baseAddress + 2 * 1024 * 1024],
+        bank1Sectors: 8,
+        bank2Sectors: 8,
+      },
+    };
+  }
+  const h7Dual =
+    unit === 131072 &&
+    sectors.length === 16 &&
+    totalSize === 2 * 1024 * 1024 &&
+    groupSpec.includes(',') &&
+    sectors.every((s) => s.bytes === 131072);
+  if (h7Dual) {
+    return {
+      kind: 'internal-dual-bank',
+      bankTopology: 'dual-bank-h7-2m',
+      bankSummary: {
+        bankCount: 2,
+        bank1Range: [baseAddress, baseAddress + 1024 * 1024],
+        bank2Range: [baseAddress + 1024 * 1024, baseAddress + 2 * 1024 * 1024],
+        bank1Sectors: 8,
+        bank2Sectors: 8,
+      },
+    };
+  }
+  return {
+    kind: 'internal-single-bank',
+    bankTopology: 'single-bank',
+    bankSummary: {
+      bankCount: 1,
+      bank1Range: [baseAddress, baseAddress + totalSize],
+      bank1Sectors: sectors.length,
+    },
+  };
+}
+
+export function parseDfuAlternateDescriptor(
+  interfaceNumber: number,
+  alternate: number,
+  rawDescriptor: string,
+): DfuStorageRegion {
+  const trimmed = rawDescriptor?.trim() ?? '';
+  const match = /^@([^/]+?)\s*\/(0x[\da-f]+)\/(.+)$/i.exec(trimmed);
+  if (!match) {
+    return {
+      interfaceNumber,
+      alternate,
+      name: trimmed || `Alternate ${alternate}`,
+      rawDescriptor: trimmed,
+      kind: 'blocked-system',
+      bankTopology: 'system-blocked',
+      baseAddress: 0,
+      size: 0,
+      sectors: [],
+      readable: false,
+      erasable: false,
+      writable: false,
+      protectedFlags: ['malformed descriptor'],
+      blockReason: `Unrecognized DFU descriptor: ${trimmed || '(empty)'}`,
+    };
+  }
+  const name = match[1]!.trim();
+  const baseAddress = Number.parseInt(match[2]!, 16);
+  const groupSpec = match[3]!.trim();
+  const sectors: DfuStorageSector[] = [];
+  const protectedFlags: string[] = [];
+  let cursor = baseAddress;
+  let allR = true;
+  let allE = true;
+  let allW = true;
+
+  for (const raw of groupSpec.split(',')) {
+    const part = /^\s*(\d{1,5})\*(\d{1,4})(B|K|M)([a-g])\s*$/i.exec(raw);
+    if (!part) {
+      return {
+        interfaceNumber,
+        alternate,
+        name,
+        rawDescriptor: trimmed,
+        kind: 'blocked-system',
+        bankTopology: 'system-blocked',
+        baseAddress,
+        size: 0,
+        sectors: [],
+        readable: false,
+        erasable: false,
+        writable: false,
+        protectedFlags: [`invalid group: ${raw.trim()}`],
+        blockReason: `Unsupported sector syntax in ${name}: ${raw.trim()}`,
+      };
+    }
+    const count = Number(part[1]);
+    const scale = part[3]!.toUpperCase() === 'M' ? 1024 * 1024 : part[3]!.toUpperCase() === 'K' ? 1024 : 1;
+    const bytes = Number(part[2]) * scale;
+    const perm = part[4]!.toLowerCase();
+    const info = DFU_PERM[perm]!;
+    if (!info.r) allR = false;
+    if (!info.e) allE = false;
+    if (!info.w) allW = false;
+    if (perm !== 'g') protectedFlags.push(`${count}*${part[2]}${part[3]}${perm} (${info.label})`);
+    for (let i = 0; i < count; i++) {
+      sectors.push({ address: cursor, bytes, perm });
+      cursor += bytes;
+    }
+  }
+  const size = cursor - baseAddress;
+  if (isSystemName(name, baseAddress)) {
+    return {
+      interfaceNumber,
+      alternate,
+      name,
+      rawDescriptor: trimmed,
+      kind: 'blocked-system',
+      bankTopology: 'system-blocked',
+      baseAddress,
+      size,
+      sectors,
+      readable: allR,
+      erasable: false,
+      writable: false,
+      protectedFlags,
+      blockReason: `${name} is a protected system region and cannot be erased or written during recovery.`,
+    };
+  }
+  if (/^internal\s*flash/i.test(name) && baseAddress === STM32_INTERNAL_BASE) {
+    const cls = classifyInternal(baseAddress, sectors, size, groupSpec);
+    return {
+      interfaceNumber,
+      alternate,
+      name,
+      rawDescriptor: trimmed,
+      kind: cls.kind,
+      bankTopology: cls.bankTopology,
+      baseAddress,
+      size,
+      sectors,
+      readable: allR,
+      erasable: allE,
+      writable: allW,
+      protectedFlags,
+      bankSummary: cls.bankSummary,
+      ...(protectedFlags.length ? { blockReason: `Protection active (${protectedFlags.join('; ')}).` } : {}),
+    };
+  }
+  if (
+    /(external|quad\s*spi|qspi|octo\s*spi|ospi|spi|nor)\s*flash/i.test(name) ||
+    baseAddress === STM32_QSPI_BASE ||
+    baseAddress === STM32_OSPI_BASE
+  ) {
+    const kind: StorageKind = /octo\s*spi|ospi/i.test(name) || baseAddress === STM32_OSPI_BASE
+      ? 'external-ospi-dfu'
+      : /quad\s*spi|qspi/i.test(name) || baseAddress === STM32_QSPI_BASE
+        ? 'external-qspi-dfu'
+        : 'external-spi-dfu';
+    return {
+      interfaceNumber,
+      alternate,
+      name,
+      rawDescriptor: trimmed,
+      kind,
+      bankTopology: 'external-linear',
+      baseAddress,
+      size,
+      sectors,
+      readable: allR,
+      erasable: allE,
+      writable: allW,
+      protectedFlags,
+      ...(protectedFlags.length ? { blockReason: `External protection active (${protectedFlags.join('; ')}).` } : {}),
+    };
+  }
+  return {
+    interfaceNumber,
+    alternate,
+    name,
+    rawDescriptor: trimmed,
+    kind: 'blocked-system',
+    bankTopology: 'system-blocked',
+    baseAddress,
+    size,
+    sectors,
+    readable: allR,
+    erasable: false,
+    writable: false,
+    protectedFlags,
+    blockReason: `Unrecognized storage region "${name}" at 0x${baseAddress.toString(16)}.`,
+  };
+}
+
+export function detectDfuStorageLayout(
+  interfaces: Array<{
+    interfaceNumber: number;
+    alternates: Array<{
+      alternateSetting: number;
+      interfaceClass: number;
+      interfaceSubclass: number;
+      interfaceProtocol: number;
+      interfaceName?: string;
+    }>;
+  }>,
+): DfuStorageDetection {
+  const internal: DfuStorageRegion[] = [];
+  const external: DfuStorageRegion[] = [];
+  const blocked: DfuStorageRegion[] = [];
+  for (const iface of interfaces) {
+    for (const alt of iface.alternates) {
+      if (alt.interfaceClass !== 254 || alt.interfaceSubclass !== 1 || alt.interfaceProtocol !== 2) continue;
+      const parsed = parseDfuAlternateDescriptor(iface.interfaceNumber, alt.alternateSetting, alt.interfaceName ?? '');
+      if (parsed.kind === 'blocked-system' || parsed.blockReason) blocked.push(parsed);
+      else if (parsed.kind === 'internal-single-bank' || parsed.kind === 'internal-dual-bank') internal.push(parsed);
+      else external.push(parsed);
+    }
+  }
+  const hasDualBank = internal.some((r) => r.kind === 'internal-dual-bank');
+  const hasExternalFlash = external.length > 0;
+  const parts: string[] = [];
+  if (internal.length) parts.push(`Internal ${internal[0]!.size / 1024} KiB (${internal[0]!.bankTopology})`);
+  if (external.length) parts.push(`External: ${external.map((r) => `${r.name} ${r.size / 1024} KiB`).join(', ')}`);
+  if (blocked.length) parts.push(`${blocked.length} protected/system region(s) blocked`);
+  return {
+    internal,
+    external,
+    blocked,
+    hasDualBank,
+    hasExternalFlash,
+    summary: parts.length ? parts.join(' · ') : 'No supported DFU storage regions detected.',
+  };
+}
+
+function validateBounds(
+  region: DfuStorageRegion,
+  payload: MultiRegionPayload,
+  reserved: ReservedRange[],
+  expectedDest: 'internal' | 'external',
+) {
+  const errors: string[] = [];
+  if (payload.destination !== expectedDest) {
+    errors.push(`Destination mismatch (${payload.destination} vs ${expectedDest}).`);
+  }
+  if (!region.readable || !region.erasable || !region.writable || region.protectedFlags.length > 0) {
+    errors.push(region.blockReason ?? `${region.name} is not readable/erasable/writable.`);
+  }
+  const end = payload.address + payload.size;
+  if (payload.size <= 0 || payload.bytes.length !== payload.size) {
+    errors.push(`Invalid payload length for ${region.name}.`);
+  }
+  if (payload.address < region.baseAddress || end > region.baseAddress + region.size) {
+    errors.push(
+      `Payload 0x${payload.address.toString(16)}–0x${(end - 1).toString(16)} exceeds ${region.name} capacity (${region.size} bytes).`,
+    );
+  }
+  const affectedSectors = region.sectors.filter((s) => s.address < end && s.address + s.bytes > payload.address);
+  if (!affectedSectors.length && !errors.length) {
+    errors.push(`Payload maps to no erase sectors in ${region.name}.`);
+  }
+  for (const r of reserved) {
+    if (r.destination !== expectedDest) continue;
+    if (affectedSectors.some((s) => s.address < r.endAddress && s.address + s.bytes > r.startAddress)) {
+      errors.push(`Erase/write overlaps reserved region "${r.label}" (0x${r.startAddress.toString(16)}–0x${(r.endAddress - 1).toString(16)}).`);
+    }
+  }
+  return { errors, affectedSectors };
+}
+
+export class InternalSingleBankDfuAdapter implements DfuStorageAdapter {
+  readonly kind = 'internal-single-bank' as const;
+  readonly label = 'Internal single-bank flash';
+  readonly programOrder = 20;
+  validate(region: DfuStorageRegion, payload: MultiRegionPayload, reserved: ReservedRange[]) {
+    const { errors, affectedSectors } = validateBounds(region, payload, reserved, 'internal');
+    if (region.kind !== this.kind) errors.push(`Expected single-bank internal flash, got ${region.kind}.`);
+    return { ok: errors.length === 0, errors, affectedSectors };
+  }
+}
+
+export class InternalDualBankDfuAdapter implements DfuStorageAdapter {
+  readonly kind = 'internal-dual-bank' as const;
+  readonly label = 'Internal dual-bank flash';
+  readonly programOrder = 20;
+  validate(region: DfuStorageRegion, payload: MultiRegionPayload, reserved: ReservedRange[]) {
+    const { errors, affectedSectors } = validateBounds(region, payload, reserved, 'internal');
+    if (region.kind !== this.kind || region.bankSummary?.bankCount !== 2) {
+      errors.push(`Expected dual-bank internal flash, got ${region.kind}.`);
+    }
+    return { ok: errors.length === 0, errors, affectedSectors };
+  }
+}
+
+export class ExternalFlashDfuAdapter implements DfuStorageAdapter {
+  readonly kind: 'external-qspi-dfu' | 'external-ospi-dfu' | 'external-spi-dfu';
+  readonly label: string;
+  readonly programOrder = 10;
+  constructor(kind: 'external-qspi-dfu' | 'external-ospi-dfu' | 'external-spi-dfu') {
+    this.kind = kind;
+    this.label =
+      kind === 'external-ospi-dfu'
+        ? 'External OSPI DFU flash'
+        : kind === 'external-qspi-dfu'
+          ? 'External QSPI DFU flash'
+          : 'External SPI/NOR DFU flash';
+  }
+  validate(region: DfuStorageRegion, payload: MultiRegionPayload, reserved: ReservedRange[]) {
+    const { errors, affectedSectors } = validateBounds(region, payload, reserved, 'external');
+    if (region.kind !== this.kind) errors.push(`Expected ${this.kind}, got ${region.kind}.`);
+    if (region.size > MAX_EXTERNAL_BYTES) errors.push(`External flash exceeds ${MAX_EXTERNAL_BYTES} byte safety cap.`);
+    if (affectedSectors.length > 0 && payload.address !== affectedSectors[0]!.address) {
+      errors.push(
+        `External payload start 0x${payload.address.toString(16)} must align to sector start 0x${affectedSectors[0]!.address.toString(16)}.`,
+      );
+    }
+    return { ok: errors.length === 0, errors, affectedSectors };
+  }
+}
+
+export function selectDfuStorageAdapter(region: DfuStorageRegion): DfuStorageAdapter {
+  if (region.kind === 'internal-single-bank') return new InternalSingleBankDfuAdapter();
+  if (region.kind === 'internal-dual-bank') return new InternalDualBankDfuAdapter();
+  if (region.kind === 'external-qspi-dfu' || region.kind === 'external-ospi-dfu' || region.kind === 'external-spi-dfu') {
+    return new ExternalFlashDfuAdapter(region.kind);
+  }
+  throw Error(region.blockReason ?? `Unsupported DFU region: ${region.name}`);
+}
+
+function destinationForAddress(addr: number): 'internal' | 'external' {
+  if (addr >= 0x1ff00000 && addr < 0x20000000) throw Error(`Option bytes / OTP address 0x${addr.toString(16)} is blocked.`);
+  if (addr >= STM32_INTERNAL_BASE && addr < STM32_INTERNAL_BASE + 16 * 1024 * 1024) return 'internal';
+  if (
+    (addr >= STM32_QSPI_BASE && addr < STM32_QSPI_BASE + MAX_EXTERNAL_BYTES) ||
+    (addr >= STM32_OSPI_BASE && addr < STM32_OSPI_BASE + MAX_EXTERNAL_BYTES) ||
+    (addr >= 0x60000000 && addr < 0x70000000)
+  ) {
+    return 'external';
+  }
+  throw Error(`Unsupported memory address 0x${addr.toString(16)}.`);
+}
+
+export async function parseMultiRegionHex(file: Uint8Array): Promise<MultiRegionPayload[]> {
+  if (!file.length || file.length > MAX_HEX_BYTES || file.some((b) => b > 127)) {
+    throw Error('Expected an ASCII Intel HEX file up to 16 MB.');
+  }
+  let base = 0;
+  let done = false;
+  const segments: Array<{ addr: number; data: Uint8Array }> = [];
+  const text = new TextDecoder('ascii').decode(file).trimEnd();
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (done || !/^:(?:[\da-f]{2}){5,260}$/i.test(line)) throw Error('Invalid Intel HEX record.');
+    const rec = new Uint8Array((line.length - 1) / 2);
+    let sum = 0;
+    for (let i = 0; i < rec.length; i++) {
+      rec[i] = Number.parseInt(line.slice(1 + 2 * i, 3 + 2 * i), 16);
+      sum += rec[i]!;
+    }
+    const len = rec[0]!;
+    const view = new DataView(rec.buffer);
+    const addr16 = view.getUint16(1);
+    const type = rec[3]!;
+    if (len + 5 !== rec.length || sum % 256 || (type !== 0 && addr16 !== 0)) {
+      throw Error('Invalid Intel HEX checksum, length, or address.');
+    }
+    if (type === 4 && len === 2) base = view.getUint16(4) * 65536;
+    else if (type === 1 && len === 0) done = true;
+    else if (type === 0 && len > 0 && addr16 + len <= 65536) {
+      const addr = (base + addr16) >>> 0;
+      destinationForAddress(addr);
+      destinationForAddress(addr + len - 1);
+      segments.push({ addr, data: rec.slice(4, 4 + len) });
+    } else if (type !== 5) {
+      throw Error(`Unsupported Intel HEX record type ${type}.`);
+    }
+  }
+  if (!done || !segments.length) throw Error('Intel HEX is empty or missing EOF record.');
+
+  const buckets = new Map<'internal' | 'external', Array<{ addr: number; data: Uint8Array }>>();
+  for (const seg of segments) {
+    const dest = destinationForAddress(seg.addr);
+    const list = buckets.get(dest) ?? [];
+    list.push(seg);
+    buckets.set(dest, list);
+  }
+  const out: MultiRegionPayload[] = [];
+  for (const [destination, list] of buckets) {
+    list.sort((a, b) => a.addr - b.addr);
+    for (let i = 1; i < list.length; i++) {
+      if (list[i - 1]!.addr + list[i - 1]!.data.length > list[i]!.addr) {
+        throw Error(`Overlapping Intel HEX records in ${destination} region.`);
+      }
+    }
+    const start = list[0]!.addr;
+    const end = list.at(-1)!.addr + list.at(-1)!.data.length;
+    const bytes = new Uint8Array(end - start).fill(0xff) as Uint8Array<ArrayBuffer>;
+    for (const seg of list) bytes.set(seg.data, seg.addr - start);
+    out.push({
+      id: `${destination}@0x${start.toString(16)}`,
+      destination,
+      address: start,
+      size: bytes.length,
+      bytes,
+      sha256: await digest(bytes),
+    });
+  }
+  return out;
+}
+
+export async function parseMultiRegionDfuSe(file: Uint8Array): Promise<MultiRegionPayload[]> {
+  const end = file.length - 16;
+  if (end <= 11 || new TextDecoder('ascii').decode(file.subarray(0, 5)) !== 'DfuSe') {
+    throw Error('Expected a valid DfuSe (.dfu) file.');
+  }
+  if (new TextDecoder('ascii').decode(file.subarray(end + 8, end + 11)) !== 'UFD' || file[end + 11] !== 16) {
+    throw Error('Invalid DfuSe suffix.');
+  }
+  const view = new DataView(file.buffer, file.byteOffset, file.byteLength);
+  if (file[5] !== 1 || view.getUint32(6, true) !== end || file[10]! === 0) {
+    throw Error('Invalid DfuSe prefix.');
+  }
+  const out: MultiRegionPayload[] = [];
+  let pos = 11;
+  for (let n = 0; n < file[10]!; n++) {
+    if (pos + 274 > end || new TextDecoder('ascii').decode(file.subarray(pos, pos + 6)) !== 'Target') {
+      throw Error('Invalid DfuSe target header.');
+    }
+    const alternate = file[pos + 6]!;
+    const targetSize = view.getUint32(pos + 266, true);
+    const count = view.getUint32(pos + 270, true);
+    pos += 274;
+    const limit = pos + targetSize;
+    if (limit > end || count === 0) throw Error('Invalid DfuSe target element count/size.');
+    for (let i = 0; i < count; i++) {
+      if (pos + 8 > limit) throw Error('Truncated DfuSe element.');
+      const address = view.getUint32(pos, true);
+      const size = view.getUint32(pos + 4, true);
+      pos += 8;
+      if (size === 0 || pos + size > limit) throw Error('Invalid DfuSe element bounds.');
+      const destination = destinationForAddress(address);
+      destinationForAddress(address + size - 1);
+      if (out.some((o) => o.alternate === alternate && address < o.address + o.size && o.address < address + size)) {
+        throw Error('Overlapping DfuSe regions.');
+      }
+      const bytes = file.slice(pos, pos + size) as Uint8Array<ArrayBuffer>;
+      out.push({
+        id: `${destination}-alt${alternate}@0x${address.toString(16)}`,
+        destination,
+        alternate,
+        address,
+        size,
+        bytes,
+        sha256: await digest(bytes),
+      });
+      pos += size;
+    }
+    if (pos !== limit) throw Error('DfuSe target size mismatch.');
+  }
+  if (pos !== end) throw Error('Unexpected DfuSe trailing bytes.');
+  return out;
+}
+
+export function buildMultiRegionPlan(
+  detection: DfuStorageDetection,
+  payloads: MultiRegionPayload[],
+  reserved: ReservedRange[] = [],
+): { ok: boolean; plan: PlannedRegion[]; errors: string[] } {
+  const errors: string[] = [];
+  const plan: PlannedRegion[] = [];
+  const writable = [...detection.internal, ...detection.external];
+
+  for (const payload of payloads) {
+    const region = writable.find((r) => {
+      if (payload.alternate !== undefined && r.alternate !== payload.alternate) return false;
+      const isInt = r.kind === 'internal-single-bank' || r.kind === 'internal-dual-bank';
+      if ((payload.destination === 'internal') !== isInt) return false;
+      return payload.address >= r.baseAddress && payload.address < r.baseAddress + r.size;
+    });
+    if (!region) {
+      const blocked = detection.blocked.find(
+        (b) => payload.address >= b.baseAddress && payload.address < b.baseAddress + b.size,
+      );
+      errors.push(
+        blocked
+          ? `Region ${payload.id} targets blocked storage "${blocked.name}": ${blocked.blockReason}`
+          : `No matching ${payload.destination} storage region detected for ${payload.id}.`,
+      );
+      continue;
+    }
+    const adapter = selectDfuStorageAdapter(region);
+    const check = adapter.validate(region, payload, reserved);
+    if (!check.ok) {
+      errors.push(...check.errors.map((e) => `[${region.name}] ${e}`));
+      continue;
+    }
+    const spanStart = check.affectedSectors[0]!.address;
+    const spanEnd = check.affectedSectors.at(-1)!.address + check.affectedSectors.at(-1)!.bytes;
+    const expectedBytes = new Uint8Array(spanEnd - spanStart).fill(0xff) as Uint8Array<ArrayBuffer>;
+    expectedBytes.set(payload.bytes, payload.address - spanStart);
+    plan.push({ region, payload, adapter, affectedSectors: check.affectedSectors, expectedBytes });
+  }
+
+  // Manufacturer-documented sequence: external flash FIRST, internal flash LAST.
+  plan.sort((a, b) => a.adapter.programOrder - b.adapter.programOrder || a.payload.address - b.payload.address);
+  return { ok: errors.length === 0, plan, errors };
+}
+
+function buildRecoveryGuidance(outcomes: RegionOutcome[]): {
+  overallStatus: MultiRegionExecutionResult['overallStatus'];
+  recoveryGuidance: string;
+} {
+  if (outcomes.length > 0 && outcomes.every((o) => o.status === 'verified')) {
+    return {
+      overallStatus: 'complete-verified',
+      recoveryGuidance: 'All programmed regions passed full readback verification.',
+    };
+  }
+  const modified = outcomes.some((o) => ['erased', 'written', 'verified', 'failed'].includes(o.status));
+  const anyFailureAfterErase = outcomes.some((o) => o.status === 'erased' || o.status === 'written' || o.status === 'failed');
+  if (!modified || !anyFailureAfterErase) {
+    return {
+      overallStatus: 'failed-before-erase',
+      recoveryGuidance: 'No region was erased. Resolve the reported issue and retry safely.',
+    };
+  }
+  const extTouched = outcomes.some((o) => o.destination === 'external' && o.status !== 'pending' && o.status !== 'backed-up');
+  const intTouched = outcomes.some((o) => o.destination === 'internal' && o.status !== 'pending' && o.status !== 'backed-up');
+  const failed = outcomes.filter((o) => o.status === 'failed').map((o) => `${o.regionName}: ${o.error || 'failed'}`);
+  return {
+    overallStatus: 'partial-interrupted',
+    recoveryGuidance:
+      'PARTIAL / INTERRUPTED INSTALLATION — DO NOT REBOOT OR DISCONNECT. ' +
+      (extTouched && intTouched
+        ? 'Both external and internal regions were modified. Keep DFU mode active and re-flash the complete multi-region package before restarting.'
+        : extTouched
+          ? 'External flash was modified before internal flash completed. Keep DFU mode active and re-flash the full package so both regions match.'
+          : 'Internal flash write or verification failed. Keep DFU mode active and retry recovery with stable USB power.') +
+      (failed.length ? ` Failed: ${failed.join('; ')}.` : ''),
+  };
+}
+
+/**
+ * Executes a validated multi-region DFU recovery sequence across separate alternates:
+ * 1. Pre-backup EVERY affected region before ANY erase.
+ * 2. Erase, write, and verify external flash regions FIRST.
+ * 3. Erase, write (block 0 last for internal reset vector safety), internal flash LAST.
+ * 4. Independently re-verify ALL programmed regions via full readback SHA-256.
+ * 5. ONLY if every single region verified, call startVerified to exit DFU.
+ * Any error marks partial-interrupted, blocks restart, and returns recovery guidance.
+ */
+export async function executeMultiRegionDfu(
+  device: Fields,
+  plan: PlannedRegion[],
+  onProgress: (label: string, percent: number) => void = () => {},
+): Promise<MultiRegionExecutionResult> {
+  const outcomes: RegionOutcome[] = plan.map((p) => ({
+    regionId: p.payload.id,
+    regionName: p.region.name,
+    destination: p.payload.destination,
+    address: p.affectedSectors[0]!.address,
+    size: p.expectedBytes.length,
+    status: 'pending',
+  }));
+  const backups = new Map<string, Uint8Array>();
+
+  try {
+    // Phase 1: Backup ALL affected regions before ANY erase occurs.
+    for (let i = 0; i < plan.length; i++) {
+      const item = plan[i]!;
+      const outcome = outcomes[i]!;
+      await device.selectAlternateInterface(item.region.interfaceNumber, item.region.alternate);
+      const io = new DfuTransport(device, item.region.interfaceNumber);
+      onProgress(`Backing up ${item.region.name}`, Math.round((i * 100) / plan.length));
+      const snap = await io.backup({ address: outcome.address, size: outcome.size });
+      backups.set(item.payload.id, snap);
+      outcome.backupHash = await digest(snap);
+      outcome.status = 'backed-up';
+    }
+
+    // Phase 2: Program in adapter order (external BEFORE internal).
+    for (let i = 0; i < plan.length; i++) {
+      const item = plan[i]!;
+      const outcome = outcomes[i]!;
+      await device.selectAlternateInterface(item.region.interfaceNumber, item.region.alternate);
+      const io = new DfuTransport(device, item.region.interfaceNumber);
+      const startAddr = outcome.address;
+      const isInternal = item.payload.destination === 'internal';
+      try {
+        await io.idle();
+        outcome.status = 'erased';
+        for (const sector of item.affectedSectors) {
+          onProgress(`Erasing ${item.region.name} @ 0x${sector.address.toString(16)}`, 20);
+          await io.command(pointer(0x41, sector.address));
+          for (let off = 0; off < sector.bytes; off += 1024) {
+            const absOff = sector.address - startAddr + off;
+            if (isInternal && absOff === 0) continue; // commit internal block 0 last!
+            const block = item.expectedBytes.subarray(absOff, absOff + 1024);
+            if (block.some((b) => b !== 0xff)) {
+              await io.command(pointer(0x21, sector.address + off));
+              await io.command(block, 2);
+            }
+          }
+        }
+        if (isInternal) {
+          await io.abort();
+          await io.command(pointer(0x21, startAddr));
+          await io.command(item.expectedBytes.subarray(0, 1024), 2);
+        }
+        await io.abort();
+        outcome.status = 'written';
+      } catch (err) {
+        outcome.status = 'failed';
+        outcome.error = err instanceof Error ? err.message : 'Write failed';
+        throw err;
+      }
+    }
+
+    // Phase 3: Independent readback verification of EVERY programmed region before restart!
+    for (let i = 0; i < plan.length; i++) {
+      const item = plan[i]!;
+      const outcome = outcomes[i]!;
+      await device.selectAlternateInterface(item.region.interfaceNumber, item.region.alternate);
+      const io = new DfuTransport(device, item.region.interfaceNumber);
+      onProgress(`Verifying ${item.region.name}`, 85);
+      try {
+        const readback = await io.backup({ address: outcome.address, size: outcome.size });
+        const [wantHash, gotHash] = await Promise.all([digest(item.expectedBytes), digest(readback)]);
+        if (wantHash !== gotHash) {
+          throw Error(`Readback SHA-256 mismatch on ${item.region.name}`);
+        }
+        outcome.verifiedHash = gotHash;
+        outcome.status = 'verified';
+      } catch (err) {
+        outcome.status = 'failed';
+        outcome.error = err instanceof Error ? err.message : 'Verification failed';
+        throw err;
+      }
+    }
+
+    // Phase 4: ONLY after 100% of regions verified, request automatic restart from internal region (if present).
+    const internalItem = plan.find((p) => p.payload.destination === 'internal');
+    let restart: Restart | undefined;
+    if (internalItem) {
+      await device.selectAlternateInterface(internalItem.region.interfaceNumber, internalItem.region.alternate);
+      const io = new DfuTransport(device, internalItem.region.interfaceNumber);
+      onProgress('All regions verified. Requesting restart…', 100);
+      restart = await io.startVerified(internalItem.affectedSectors[0]!.address, internalItem.expectedBytes);
+    }
+
+    return {
+      overallStatus: 'complete-verified',
+      regions: outcomes,
+      restart,
+      recoveryGuidance: 'All programmed internal and external regions passed full readback verification.',
+    };
+  } catch (err) {
+    // Ensure any still-pending error is recorded cleanly without falsely reporting success.
+    const msg = err instanceof Error ? err.message : 'Transfer failed';
+    if (!outcomes.some((o) => o.status === 'failed')) {
+      const firstUnverified = outcomes.find((o) => o.status !== 'verified') ?? outcomes[0];
+      if (firstUnverified) {
+        firstUnverified.status = 'failed';
+        firstUnverified.error = msg;
+      }
+    }
+    const { overallStatus, recoveryGuidance } = buildRecoveryGuidance(outcomes);
+    return {
+      overallStatus,
+      regions: outcomes,
+      recoveryGuidance,
+    };
+  }
+}

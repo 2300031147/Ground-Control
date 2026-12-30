@@ -1,6 +1,19 @@
 import type { Fields } from '../contracts.ts';
 import React, { useState } from 'react';
 import { DfuTransport, applicationPlan, digest } from '../planning/dfuse.ts';
+import {
+  buildMultiRegionPlan,
+  detectDfuStorageLayout,
+  executeMultiRegionDfu,
+  parseMultiRegionDfuSe,
+  parseMultiRegionHex,
+  STM32_INTERNAL_BASE,
+  type DfuStorageDetection,
+  type MultiRegionExecutionResult,
+  type MultiRegionPayload,
+  type PlannedRegion,
+  type ReservedRange,
+} from '../planning/storageRecovery.ts';
 import { station, useTask, base64 } from './Tools.tsx';
 import { saveBytes } from '../api/browserFiles.ts';
 import { restartNotice } from '../planning/firmwareUpdate.ts';
@@ -40,6 +53,25 @@ async function connect(device: Fields, fn: any) {
     await device.close().catch(() => {});
   }
 }
+
+async function connectMultiRegion(device: Fields, fn: (detection: DfuStorageDetection) => Promise<any>) {
+  if (!device.serialNumber) throw Error('No stable USB serial number.');
+  await device.open();
+  try {
+    if (!device.configuration) await device.selectConfiguration(1);
+    const detection = detectDfuStorageLayout(device.configuration.interfaces ?? []);
+    const primary = detection.internal[0] ?? detection.external[0];
+    if (!primary) throw Error('No readable, erasable, writable STM32 DFU storage region detected.');
+    await device.claimInterface(primary.interfaceNumber);
+    await device.selectAlternateInterface(primary.interfaceNumber, primary.alternate);
+    return await fn(detection);
+  } finally {
+    await device.close().catch(() => {});
+  }
+}
+
+const fmtHex = (n: number) => '0x' + n.toString(16).toUpperCase().padStart(8, '0');
+
 export default function DfuRecovery() {
   const [file, pick] = useState<File | null>(null),
     [hash, setHash] = useState(''),
@@ -47,6 +79,19 @@ export default function DfuRecovery() {
     [backup, setBackup] = useState<Fields | null | undefined>(null);
   const [progress, update] = useState(''),
     [confirmed, confirmBench] = useState(false);
+  const [multiFile, setMultiFile] = useState<File | null>(null);
+  const [multiHash, setMultiHash] = useState('');
+  const [multiState, setMultiState] = useState<{
+    device: Fields;
+    serial: string;
+    detection: DfuStorageDetection;
+    payloads: MultiRegionPayload[];
+    plan: PlannedRegion[];
+    errors: string[];
+  } | null>(null);
+  const [multiConfirm, setMultiConfirm] = useState(false);
+  const [multiResult, setMultiResult] = useState<MultiRegionExecutionResult | null>(null);
+  const [reserveBootloaderKb, setReserveBootloaderKb] = useState(128);
   const { run, busy, feedback } = useTask();
   function clear() {
     setStage(null);
@@ -124,23 +169,87 @@ export default function DfuRecovery() {
         throw e;
       }
     });
+
+  const inspectMulti = () =>
+    run(async () => {
+      setMultiState(null);
+      setMultiResult(null);
+      setMultiConfirm(false);
+      if (!multiFile || !/^[0-9a-f]{64}$/i.test(multiHash)) {
+        throw Error('Select a .dfu/.hex package and supply its 64-character SHA-256.');
+      }
+      const raw = new Uint8Array(await multiFile.arrayBuffer());
+      const actualHash = await digest(raw);
+      if (actualHash !== multiHash.toLowerCase()) throw Error('Package SHA-256 mismatch.');
+      const isHex = /\.hex$/i.test(multiFile.name);
+      const payloads = isHex ? await parseMultiRegionHex(raw) : await parseMultiRegionDfuSe(raw);
+      const device = await navigator.usb.requestDevice({ filters: [{ vendorId: 0x0483, productId: 0xdf11 }] });
+      await isolated();
+      await connectMultiRegion(device, async (detection) => {
+        const reserved: ReservedRange[] = reserveBootloaderKb > 0
+          ? [{
+              destination: 'internal',
+              startAddress: STM32_INTERNAL_BASE,
+              endAddress: STM32_INTERNAL_BASE + reserveBootloaderKb * 1024,
+              label: `Reserved bootloader (${reserveBootloaderKb} KiB)`,
+            }]
+          : [];
+        const { plan, errors } = buildMultiRegionPlan(detection, payloads, reserved);
+        setMultiState({
+          device,
+          serial: device.serialNumber,
+          detection,
+          payloads,
+          plan,
+          errors,
+        });
+        update(errors.length ? 'Validation blocked one or more regions.' : 'All storage regions validated independently.');
+      });
+    });
+
+  const programMulti = () =>
+    run(async () => {
+      if (!multiState || multiState.errors.length || !multiConfirm || !multiState.plan.length) {
+        throw Error('Resolve validation errors and confirm all regions before programming.');
+      }
+      await isolated();
+      const result = await connectMultiRegion(multiState.device, async (detection) => {
+        if (multiState.device.serialNumber !== multiState.serial) {
+          throw Error('USB serial changed before erase.');
+        }
+        if (detection.summary !== multiState.detection.summary) {
+          throw Error('Storage layout changed before erase. Re-inspect device.');
+        }
+        return executeMultiRegionDfu(multiState.device, multiState.plan, (label, pct) => {
+          update(`${label} · ${pct}%`);
+        });
+      });
+      setMultiResult(result);
+      setMultiConfirm(false);
+      update(
+        result.overallStatus === 'complete-verified'
+          ? `All ${result.regions.length} region(s) verified. ${result.restart ? restartNotice(result.restart) : 'Restart manually.'}`
+          : result.recoveryGuidance,
+      );
+    });
+
   return (
     <details>
-      <summary>STM32 DfuSe application recovery · WebUSB</summary>
+      <summary>STM32 DfuSe application, dual-bank &amp; external flash recovery · WebUSB</summary>
       <p>
-        Experimental. Tested with a USB test double only. For standalone STM32 0483:df11 boards with matching
-        single-region application images and complete flash sectors starting at or above 0x08020000. USB IDs cannot
-        identify the airframe or board model. Confirm the exact board revision and memory map with the
-        manufacturer. An incompatible image can disable the board.
+        Supports internal single-bank/dual-bank flash and external QSPI/OSPI/SPI DFU alternates with independent
+        capacity checks, reserved bootloader preservation, ordered external-then-internal programming, and full
+        readback verification across all regions before restart.
       </p>
       <p>
-        Disconnect propulsion and flight links, disable USB discovery and use stable power. Keep this tab open. The
-        backup covers only the affected sectors. Save parameters separately.
+        Disconnect propulsion and flight links, disable USB discovery and use stable power. Keep this tab open.
+        Option Bytes, OTP, and protected sectors remain blocked.
       </p>
       {!navigator.usb ? (
         <p>WebUSB unavailable. Use a supported secure browser on localhost.</p>
       ) : (
         <fieldset disabled={busy}>
+          <legend>Single-region application (.dfu)</legend>
           <input
             type="file"
             aria-label="DfuSe application"
@@ -186,6 +295,124 @@ export default function DfuRecovery() {
               </button>
               <button onClick={clear}>Cancel</button>
             </>
+          )}
+
+          <hr />
+          <legend>Multi-region / dual-bank / external flash (.dfu or .hex)</legend>
+          <div className="fw-fields">
+            <label>
+              Multi-region firmware package (.dfu or .hex)
+              <input
+                type="file"
+                accept=".dfu,.hex"
+                onChange={(e) => {
+                  setMultiFile(e.target.files?.[0] ?? null);
+                  setMultiState(null);
+                  setMultiResult(null);
+                }}
+              />
+            </label>
+            <label>
+              Trusted package SHA-256
+              <input
+                value={multiHash}
+                onChange={(e) => {
+                  setMultiHash(e.target.value.trim());
+                  setMultiState(null);
+                  setMultiResult(null);
+                }}
+                placeholder="64 hexadecimal characters"
+              />
+            </label>
+            <label>
+              Preserve internal bootloader region (KiB from 0x08000000)
+              <input
+                type="number"
+                min={0}
+                max={512}
+                step={16}
+                value={reserveBootloaderKb}
+                onChange={(e) => {
+                  setReserveBootloaderKb(Math.max(0, Number(e.target.value) || 0));
+                  setMultiState(null);
+                }}
+              />
+            </label>
+          </div>
+          <button
+            disabled={!multiFile || !/^[0-9a-f]{64}$/i.test(multiHash)}
+            onClick={inspectMulti}
+          >
+            Detect storage regions &amp; validate package
+          </button>
+
+          {multiState && (
+            <div className="fw-board">
+              <strong>{multiState.detection.summary}</strong>
+              <ul>
+                {multiState.detection.internal.map((r) => (
+                  <li key={`int-${r.alternate}`}>
+                    Alt {r.alternate}: <strong>{r.name}</strong> · {r.size / 1024} KiB · <code>{r.bankTopology}</code>{' '}
+                    ({fmtHex(r.baseAddress)})
+                    {r.bankSummary?.bankCount === 2 &&
+                      ` · Bank 1: ${r.bankSummary.bank1Sectors} sectors, Bank 2: ${r.bankSummary.bank2Sectors} sectors`}
+                  </li>
+                ))}
+                {multiState.detection.external.map((r) => (
+                  <li key={`ext-${r.alternate}`}>
+                    Alt {r.alternate}: <strong>{r.name}</strong> · {r.size / 1024} KiB · <code>{r.kind}</code>{' '}
+                    ({fmtHex(r.baseAddress)})
+                  </li>
+                ))}
+                {multiState.detection.blocked.map((r) => (
+                  <li key={`blk-${r.alternate}`}>
+                    Alt {r.alternate}: <strong>{r.name}</strong> — BLOCKED ({r.blockReason})
+                  </li>
+                ))}
+              </ul>
+              {multiState.errors.length > 0 ? (
+                <div role="alert">
+                  <strong>Validation failed — erase blocked</strong>
+                  <ul>{multiState.errors.map((err) => <li key={err}>{err}</li>)}</ul>
+                </div>
+              ) : (
+                <>
+                  <p>
+                    Validated execution order ({multiState.plan.length} region(s)):{' '}
+                    {multiState.plan.map((p, i) => `${i + 1}. ${p.region.name} (${p.affectedSectors.length} sectors)`).join(' → ')}
+                  </p>
+                  <label className="fw-check">
+                    <input type="checkbox" checked={multiConfirm} onChange={(e) => setMultiConfirm(e.target.checked)} />
+                    I verified all storage regions, capacities, bank layout, bootloader preservation, and stable USB power.
+                  </label>
+                  <button className="primary" disabled={!multiConfirm} onClick={programMulti}>
+                    Back up, program &amp; verify all regions
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          {multiResult && (
+            <div role={multiResult.overallStatus === 'complete-verified' ? 'status' : 'alert'}>
+              <strong>
+                {multiResult.overallStatus === 'complete-verified'
+                  ? 'All regions verified'
+                  : multiResult.overallStatus === 'partial-interrupted'
+                    ? 'Partial / interrupted installation — restart blocked'
+                    : 'Failed before erase'}
+              </strong>
+              <p>{multiResult.recoveryGuidance}</p>
+              <ul>
+                {multiResult.regions.map((r) => (
+                  <li key={r.regionId}>
+                    <strong>{r.regionName}</strong> ({fmtHex(r.address)}, {r.size.toLocaleString()} B):{' '}
+                    <code>{r.status}</code>
+                    {r.error ? ` — ${r.error}` : ''}
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
         </fieldset>
       )}

@@ -316,6 +316,62 @@
       "appOffset": 131072,
       "appMaxBytes": 1966080,
       "bootloaderUsbIds": ["26ac:1023"]
+    },
+    "cuav_7-nano_bootloader": {
+      "assetName": "cuav_7-nano_bootloader.bin",
+      "releaseTag": "v1.18.0",
+      "boardId": 7000,
+      "size": 47268,
+      "sha256": "c8e27b7a6abd191c0e9fc4b120ef4ecdca2bd6bbd46c1a91876b26bbd1a2afc8",
+      "bootloaderVersion": "PX4BLv1.18.0g",
+      "embeddedMarker": "PX4 BL CUAV 7 Nano",
+      "mcuSignature": "STM32H7[4|5]x",
+      "mcuDefconfig": "STM32H753II",
+      "appOffset": 131072,
+      "appMaxBytes": 1966080,
+      "bootloaderUsbIds": ["3163:004c"]
+    },
+    "cuav_x25-evo_bootloader": {
+      "assetName": "cuav_x25-evo_bootloader.bin",
+      "releaseTag": "v1.18.0",
+      "boardId": 7002,
+      "size": 47392,
+      "sha256": "bf4c5f91f7011b56c51083bcc29d73dac2d52da6e64c6043db7547d1b54a5752",
+      "bootloaderVersion": "PX4BLv1.18.0g",
+      "embeddedMarker": "PX4 BL CUAV X25-EVO",
+      "mcuSignature": "STM32H7[4|5]x",
+      "mcuDefconfig": "STM32H743XI",
+      "appOffset": 131072,
+      "appMaxBytes": 1966080,
+      "bootloaderUsbIds": ["3163:004c"]
+    },
+    "cuav_x25-mega_bootloader": {
+      "assetName": "cuav_x25-mega_bootloader.bin",
+      "releaseTag": "v1.18.0",
+      "boardId": 7004,
+      "size": 47432,
+      "sha256": "5558b46e819e929d0023d23e952d3d318b4bb3091c796074f2caa5f36b3d0e84",
+      "bootloaderVersion": "PX4BLv1.18.0g",
+      "embeddedMarker": "PX4 BL CUAV X25-MEGA",
+      "mcuSignature": "STM32H7[4|5]x",
+      "mcuDefconfig": "STM32H743XI",
+      "appOffset": 131072,
+      "appMaxBytes": 1966080,
+      "bootloaderUsbIds": ["3163:004c"]
+    },
+    "cuav_x25-super_bootloader": {
+      "assetName": "cuav_x25-super_bootloader.bin",
+      "releaseTag": "v1.18.0",
+      "boardId": 7003,
+      "size": 47416,
+      "sha256": "77dbf348a54456a64341c891357c3f7dd869226e57896f926a2a77c0c6f5d1ac",
+      "bootloaderVersion": "PX4BLv1.18.0g",
+      "embeddedMarker": "PX4 BL CUAV X25-SUPER",
+      "mcuSignature": "STM32H7[4|5]x",
+      "mcuDefconfig": "STM32H743XI",
+      "appOffset": 131072,
+      "appMaxBytes": 1966080,
+      "bootloaderUsbIds": ["3163:004c"]
     }
   }
 }

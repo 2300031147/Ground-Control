@@ -89,3 +89,25 @@ Serial bootloaders receive one BOOT request after verification. STM32 DFU follow
 ### Remaining physical validation
 
 All DFU, bootloader flashing, WinUSB/udev setup, reboot-to-bootloader, MSP post-flash probing, and hardware startup checks still require testing on physical flight controllers. Unlisted board revisions, hardware-protected (RDP) chips, and HC32F4A0 low-level recovery still require manufacturer tools.
+
+## Unified hardware compatibility database (blank & unidentified recovery)
+
+`GCS-Engine/src/services/firmware-flash/hardware-compatibility-db.json` (validated on load by `hardware-db.ts` via strict Zod schemas) serves as the single source of truth for blank and unidentified STM32 DFU recovery coverage across 10 manufacturers:
+
+- **CubePilot** (5 models: `CubeOrange`, `CubeOrangePlus`, `CubeYellow`, `CubeBlack`; `CubeRed` dual-MCU explicitly **blocked**)
+- **Holybro** (15 models: `Pixhawk 6C/6X/5X/4`, `Durandal V1`, `Kakute H7/H7 v2/H7 Mini/H7 Wing`, `Kakute F7/HDV/Mini`, `Kakute F4/V2/Wing`)
+- **CUAV** (5 models: `V6X`, `Nora`, `X7`, `7-Nano`, `V5+`; plus PX4 v1.18.0 bootloader assets for `7-Nano`, `X25-EVO`, `X25-SUPER`, `X25-MEGA`)
+- **Matek** (15 models: `F405-miniTE/HDTE/WMN/TE/WTE/VTOL/STD/CAN/Wing`, `F722/SE/WPX`, `F765-Wing/SE`, `H743`; `H7A3/H7A3-Wing` explicitly **blocked** due to 8 KiB sector layout)
+- **SpeedyBee** (11 models: `F405 V3/V4/V5/Mini/Wing/Wing V2/AIO`, `F7 V3/Mini/Mini V2`, `F745 AIO`)
+- **iFlight** (9 models: `BLITZ F7 V1.2`, `BLITZ F7 Pro`, `BLITZ F745`, `BLITZ F745 AIO`, `BLITZ H7 Pro`, `BLITZ Wing H743`, `2RAW H743`, `SucceX-E F4`; `BLITZ ATF435` explicitly **blocked** as Artery AT32F435)
+- **Foxeer** (7 models: `F405 V2`, `F722 V2/V4/Dual`, `Reaper F745 AIO/V3`, `H743 V1`)
+- **HGLRC** (2 models: `Zeus / Specter F405 V2`, `Zeus / Specter F722`)
+- **Flywoo** (7 models: `Goku F405 Pro/HD`, `F722 Pro`, `F7 Dual`, `F745/Nano`, `H743 Pro`)
+- **Diatone** (10 models: `Mamba F405 Mk2/US-I2C/2022A/2022B`, `F722/2022A/2022B/Wing`, `H743 v4/2022B`)
+
+### Key guarantees
+1. **Verified upstream pins only:** Every Betaflight `2026.12.2`, INAV `9.1.0`, ArduPilot `4.7.3` (`with_bl.hex` matched byte-for-byte against its `stable-4.7.3` APJ), and PX4 `v1.18.0` bootloader asset records exact byte size, SHA-256, processor, flash layout, bootloader requirement, and official documentation URL.
+2. **Automatic filtering without hardcoded UI logic:** `POST /api/firmware/fpv/catalog { recovery: true }` returns `{ profiles, blockedBoards, summary }`. `FpvRecoveryPicker.tsx` filters dynamically by detected flash size, first erase sector, sector/bank mode, firmware evidence, manufacturer, and stack.
+3. **Generic F4/F7/H7 combined-image verification:** `fpvRecovery.ts` validates ArduPilot combined HEX layouts generically against each processor's SRAM bounds, sector alignment, reserved gap, vector tables, target marker, vehicle family, and release version.
+4. **Mandatory printed model & revision verification:** When `requiresRevisionConfirm` is true (or multiple revisions exist), both the UI (`FpvRecoveryPicker.tsx`, `FpvFirmware.tsx`) and backend (`POST /api/recovery/fpv-begin` and `fpv-check`) require explicit `confirmRevision: true` confirmation.
+5. **Blocked / conflicting hardware stays blocked:** Non-STM32 MCUs (`AT32F435`, `HC32F4A0`), unsupported sector layouts (`STM32H7A3` 8 KiB sectors), dual-MCU redundancy (`CubeRed`), protected flash (RDP), conflicting firmware metadata, and unverified upstream bootloader string quirks (`BlitzMiniF745`, ArduPilot `IFLIGHT_2RAW_H7`) remain excluded from automated recovery.

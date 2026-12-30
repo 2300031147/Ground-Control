@@ -1,4 +1,9 @@
-import {externalImage,externalTransfer} from './external.js';
+import { externalImage } from './external.js';
+import {
+  ExternalBootloaderSerialAdapter,
+  buildInterruptedRecoveryGuidance,
+  type RegionExecutionState,
+} from './storage-adapters.js';
 import { assertImageTarget, assertUsbFirmwareTarget } from './compatibility.js';
 import {
   assertRadioLinkBoard, assertRadioLinkSelection, checkRadioLinkBytes, checkRadioLinkImage,
@@ -314,13 +319,68 @@ export class FirmwareFlashService implements ManagedService {
       }
 
       const externalCapacity = fw.externalBytes ? await getInfo(6) : 0;
-      if (fw.externalBytes && (!externalCapacity || externalCapacity > 256*1024*1024 ||
-          externalCapacity < fw.externalBytes.length ||
+      const extAdapter = new ExternalBootloaderSerialAdapter();
+      if (fw.externalBytes) {
+        const extCheck = extAdapter.validateRegion(
+          {
+            alternate: 1,
+            name: 'External Serial Bootloader Flash',
+            rawDescriptor: `extf/${externalCapacity}`,
+            kind: 'external-bootloader-serial',
+            bankTopology: 'external-linear',
+            baseAddress: 0,
+            size: externalCapacity,
+            sectors: [],
+            readable: true,
+            erasable: true,
+            writable: true,
+            protectedFlags: [],
+          },
+          {
+            id: 'external@extf',
+            destination: 'external',
+            address: 0,
+            size: fw.externalBytes.length,
+            bytes: Buffer.from(fw.externalBytes),
+            crc32: computeCrc32(fw.externalBytes),
+            sha256: '',
+          },
+          [],
+        );
+        if (
+          !extCheck.ok ||
           (opts.inspectedGeometry?.externalCapacity !== undefined &&
-           opts.inspectedGeometry.externalCapacity !== externalCapacity)))
-        throw new GcsError('UNSUPPORTED','External storage is missing, changed or too small');
-      const ext=fw.externalBytes ? externalTransfer(fw.externalBytes,computeCrc32(fw.externalBytes),
-        {read:readBytes,write:writeBytes,sync:getSync}) : undefined;
+            opts.inspectedGeometry.externalCapacity !== externalCapacity)
+        ) {
+          throw new GcsError('UNSUPPORTED', extCheck.errors[0] ?? 'External storage is missing, changed or too small');
+        }
+      }
+      const ext = fw.externalBytes
+        ? extAdapter.createTransfer(fw.externalBytes, computeCrc32(fw.externalBytes), {
+            read: readBytes,
+            write: writeBytes,
+            sync: getSync,
+          })
+        : undefined;
+      const regionStates: RegionExecutionState[] = [
+        ...(ext
+          ? [{ regionId: 'external@extf', destination: 'external' as const, address: 0, status: 'pending' as const }]
+          : []),
+        { regionId: 'internal@flash', destination: 'internal' as const, address: 0x08000000, status: 'pending' as const },
+      ];
+      const setRegion = (id: string, status: RegionExecutionState['status'], error?: string) => {
+        const slot = regionStates.find((s) => s.regionId === id);
+        if (slot) {
+          slot.status = status;
+          if (error) slot.error = error;
+        }
+      };
+      const throwWithGuidance = (failedId: string, err: unknown): never => {
+        const msg = err instanceof Error ? err.message : String(err);
+        setRegion(failedId, 'failed', msg);
+        const { recoveryGuidance } = buildInterruptedRecoveryGuidance(regionStates);
+        throw new GcsError('PROTOCOL_ERROR', `${msg} ${recoveryGuidance}`);
+      };
       const compareFlash = async (beforeErase = false) => {
         opts.onProgress?.({ phase: 'verify', progressPct: beforeErase ? 15 : 90,
           message: beforeErase ? 'Checking installed firmware before erase' : 'Verifying flash CRC32' });
@@ -350,42 +410,69 @@ export class FirmwareFlashService implements ManagedService {
       if (opts.signal?.aborted) throw new GcsError('CANCELLED', 'Cancelled before erase');
       await writeBytes(new Uint8Array([BL_CHIP_ERASE, BL_EOC]));
       await getSync(opts.eraseTimeoutMs ?? (vendor ? 30000 : 15000));
+      setRegion('internal@flash', 'erased');
 
-      if(ext){
-        opts.onProgress?.({phase:'program',progressPct:20,message:'Programming and verifying external flash'});
-        await ext.program();
+      if (ext) {
+        opts.onProgress?.({ phase: 'program', progressPct: 20, message: 'Programming and verifying external flash' });
+        try {
+          setRegion('external@extf', 'erased');
+          await ext.program();
+          setRegion('external@extf', 'written');
+        } catch (err) {
+          throwWithGuidance('external@extf', err);
+        }
       }
 
       // Program in aligned chunks <= 252 bytes
       let offset = 0;
-      while (offset < fw.imageBytes.length) {
-        if (opts.signal?.aborted) throw new GcsError('CANCELLED', 'Firmware flash cancelled');
-        const chunkLen = Math.min(PROG_MULTI_MAX, fw.imageBytes.length - offset);
-        // Pad to 4-byte alignment
-        const paddedLen = (chunkLen + 3) & ~3;
-        const pkt = new Uint8Array(3 + paddedLen);
-        pkt[0] = BL_PROG_MULTI;
-        pkt[1] = paddedLen;
-        pkt.fill(0xff, 2, 2 + paddedLen);
-        pkt.set(fw.imageBytes.subarray(offset, offset + chunkLen), 2);
-        pkt[2 + paddedLen] = BL_EOC;
-        await writeBytes(pkt);
-        await getSync(2000);
-        offset += chunkLen;
-        const pct = 20 + Math.round((offset / fw.imageBytes.length) * 65);
-        opts.onProgress?.({
-          phase: 'program',
-          progressPct: pct,
-          message: `Programmed ${offset}/${fw.imageBytes.length} bytes`,
-        });
+      try {
+        while (offset < fw.imageBytes.length) {
+          if (opts.signal?.aborted) throw new GcsError('CANCELLED', 'Firmware flash cancelled');
+          const chunkLen = Math.min(PROG_MULTI_MAX, fw.imageBytes.length - offset);
+          // Pad to 4-byte alignment
+          const paddedLen = (chunkLen + 3) & ~3;
+          const pkt = new Uint8Array(3 + paddedLen);
+          pkt[0] = BL_PROG_MULTI;
+          pkt[1] = paddedLen;
+          pkt.fill(0xff, 2, 2 + paddedLen);
+          pkt.set(fw.imageBytes.subarray(offset, offset + chunkLen), 2);
+          pkt[2 + paddedLen] = BL_EOC;
+          await writeBytes(pkt);
+          await getSync(2000);
+          offset += chunkLen;
+          const pct = 20 + Math.round((offset / fw.imageBytes.length) * 65);
+          opts.onProgress?.({
+            phase: 'program',
+            progressPct: pct,
+            message: `Programmed ${offset}/${fw.imageBytes.length} bytes`,
+          });
+        }
+        setRegion('internal@flash', 'written');
+      } catch (err) {
+        throwWithGuidance('internal@flash', err);
       }
 
+      // Verify ALL programmed regions (internal AND external) before requesting restart!
       const { deviceCrc, expectedCrc } = await compareFlash();
       if (deviceCrc !== expectedCrc) {
-        throw new GcsError(
-          'PROTOCOL_ERROR',
-          `Flash CRC mismatch: device=0x${deviceCrc.toString(16)}, expected=0x${expectedCrc.toString(16)}`,
+        throwWithGuidance(
+          'internal@flash',
+          Error(`Flash CRC mismatch: device=0x${deviceCrc.toString(16)}, expected=0x${expectedCrc.toString(16)}`),
         );
+      }
+      setRegion('internal@flash', 'verified');
+      if (ext) {
+        opts.onProgress?.({ phase: 'verify', progressPct: 95, message: 'Re-verifying external flash CRC32' });
+        let extOk = false;
+        try {
+          extOk = await ext.verify();
+        } catch (err) {
+          throwWithGuidance('external@extf', err);
+        }
+        if (!extOk) {
+          throwWithGuidance('external@extf', Error('Final external flash CRC mismatch before restart.'));
+        }
+        setRegion('external@extf', 'verified');
       }
 
       const verifiedAt = Date.now();
@@ -411,7 +498,20 @@ export class FirmwareFlashService implements ManagedService {
           : 'Write verified. Restart unconfirmed. Keep USB connected and check telemetry.',
       });
 
-      return { boardId, boardRev, flashSize, blRev, verifiedAt, bootRequested, bootAcknowledged, bootError, crcVerified: true };
+      return {
+        boardId,
+        boardRev,
+        flashSize,
+        blRev,
+        externalCapacity,
+        ...(ext ? { externalVerified: true } : {}),
+        regionsVerified: regionStates.map((s) => s.destination),
+        verifiedAt,
+        bootRequested,
+        bootAcknowledged,
+        bootError,
+        crcVerified: true,
+      };
     } finally {
       await closePort(port);
     }

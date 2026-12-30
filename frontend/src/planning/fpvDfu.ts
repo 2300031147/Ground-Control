@@ -158,6 +158,7 @@ export interface Review {
   sha256: string;
   release?: FpvRelease;
   recovery?: RecoveryProfile;
+  verifiedRevision?: string;
   expires: number;
   plan: ReturnType<typeof prepareFpv>;
 }
@@ -173,15 +174,25 @@ export async function reviewFpv(board: Board, file: Uint8Array<ArrayBuffer>, has
   return { board, file, sha256: hash, release, recovery, plan, expires: Date.now() + 300000 };
 }
 
-function recoveryApproval(review: Review, { typedTarget, confirmBootloader }: InstallConsent) {
+function recoveryApproval(review: Review, { typedTarget, confirmBootloader, confirmRevision, revision }: InstallConsent) {
   const { recovery, board, sha256 } = review;
   if (!recovery) return undefined;
   if (typedTarget !== recovery.target.toUpperCase() || recovery.sha256 !== sha256 ||
       (recovery.stack === 'ardupilot') !== (confirmBootloader === true) ||
       !['blank', 'unidentified'].includes(board.inspection.state))
     throw Error('Confirm the exact recovery target and check the board again.');
-  return { ...recoverySelection(recovery, board.layout), serial: board.serial,
-    state: board.inspection.state, backupHash: board.hash, confirmModel: true, confirmBootloader };
+  if (recovery.requiresRevisionConfirm && confirmRevision !== true)
+    throw Error('Confirm the printed hardware model and revision before erasing.');
+  return {
+    ...recoverySelection(recovery, board.layout),
+    serial: board.serial,
+    state: board.inspection.state,
+    backupHash: board.hash,
+    confirmModel: true,
+    confirmBootloader,
+    ...(confirmRevision ? { confirmRevision: true as const } : {}),
+    ...(revision ? { revision } : {}),
+  };
 }
 
 async function writeSectors(io: DfuTransport, layout: Layout, plan: Review['plan'], progress: Progress) {
@@ -223,6 +234,8 @@ export interface InstallConsent {
   action: 'update' | 'reinstall' | 'recover';
   typedTarget?: string;
   confirmBootloader?: true;
+  confirmRevision?: true;
+  revision?: string;
 }
 
 export async function installFpv(review: Review, consent: InstallConsent, progress: Progress): Promise<Restart> {
