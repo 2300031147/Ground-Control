@@ -21,8 +21,9 @@ export function crossFlightUsb(device?: Fields | null, reportedUsb?: string | nu
       /cross[ _-]*race|VID_8836[&+]PID_1718/i.test(label)) return 'CrossRace';
   if (device?.firmwareModel === 'CrossFlight-CE' || /cross[ _-]*flight[ _-]*ce(?:$|[^a-z0-9])/i.test(label))
     return 'CrossFlight-CE';
+  // RadioLink's HC32F4A0 CrossFlight/CrossFlight-CE bootloader reports USB string "minipix-v2-BL".
   if (device?.firmwareModel === 'CrossFlight' || reportedUsb === '8836:1717' || usb === '8836:1717' ||
-      /cross[ _-]*flight|VID_8836[&+]PID_1717/i.test(label)) return 'CrossFlight';
+      /cross[ _-]*flight|VID_8836[&+]PID_1717|(?:^|[^a-z0-9])mini[ _-]*pix[ _-]*v2(?:$|[^a-z0-9])/i.test(label)) return 'CrossFlight';
   return null;
 }
 
@@ -31,7 +32,7 @@ export function firmwareRestriction(boardId?: number, device?: Fields | null, re
   const vendor = crossFlightUsb(device, reportedUsb);
   if (vendor) return vendor + ' requires RadioLink firmware. Use the guided update with a direct USB connection.';
   if (boardId === 3 && device?.firmwareModel !== 'mini-pix')
-    return 'Board ID 3 is shared by CrossFlight and Mini Pix. Automatic selection and flashing are blocked until the USB model is identified. For CrossFlight, use RadioLink recovery.';
+    return 'Board ID 3 is shared by CrossFlight, CrossFlight-CE, CrossRace, CrossRace Pro, and Mini Pix. Automatic selection and flashing are blocked until the USB model is identified. For RadioLink boards, use RadioLink recovery.';
   return null;
 }
 

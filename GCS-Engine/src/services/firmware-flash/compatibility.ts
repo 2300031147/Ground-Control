@@ -2,21 +2,24 @@ import { GcsError } from '../../models/index.js';
 import type { SerialDeviceInfo } from '../../transport/index.js';
 import type { RadioLinkModel } from './radiolink.js';
 
-// RadioLink CrossFlight (HC32F4A0) and ArduPilot mini-pix (STM32F405)
-// both report APJ board ID 3. Neither the ID nor a successful CRC identifies the CPU.
+// RadioLink CrossFlight/CrossFlight-CE/CrossRace (HC32F4A0), CrossRace-Pro (STM32H743),
+// and ArduPilot mini-pix (STM32F405) all report APJ board ID 3. Neither the ID nor a
+// successful CRC identifies the CPU. RadioLink's HC32F4A0 Crossflight_bl.bin also reports
+// USB string "minipix-v2-BL" on 1209:5741 — never treat minipix-v2 as upstream mini-pix!
 // https://www.radiolink.com/crossflight_firmware
 export function usbFirmwareModel(device: SerialDeviceInfo) {
   const label = [device.manufacturer, device.friendlyName, device.pnpId].join(' ');
   const usb = [device.vendorId, device.productId].map(v => v?.replace(/^0x/i, '')).join(':');
-  const mini = /(?:^|[^a-z0-9])mini[ _-]*pix(?:$|[^a-z0-9])/i.test(label);
+  const minipixV2 = /(?:^|[^a-z0-9])mini[ _-]*pix[ _-]*v2(?:$|[^a-z0-9])/i.test(label);
+  const mini = !minipixV2 && /(?:^|[^a-z0-9])mini[ _-]*pix(?:$|[^a-z0-9])/i.test(label);
   const race = usb === '8836:1718' || /VID_8836[&+]PID_1718/i.test(label);
   if (race || /cross[ _-]*race/i.test(label)) {
     const pro = /cross[ _-]*race[ _-]*pro(?:$|[^a-z0-9])/i.test(label);
-    if (mini || /cross[ _-]*flight/i.test(label) || (pro && race) || (!pro && usb === '8836:1717'))
+    if (mini || minipixV2 || /cross[ _-]*flight/i.test(label) || (pro && race) || (!pro && usb === '8836:1717'))
       return 'conflict';
     return pro ? 'CrossRace-Pro' : 'CrossRace';
   }
-  if (usb === '8836:1717' || /cross[ _-]*flight|VID_8836[&+]PID_1717/i.test(label)) {
+  if (usb === '8836:1717' || minipixV2 || /cross[ _-]*flight|VID_8836[&+]PID_1717/i.test(label)) {
     if (mini) return 'conflict';
     return /cross[ _-]*flight[ _-]*ce(?:$|[^a-z0-9])/i.test(label) ? 'CrossFlight-CE' : 'CrossFlight';
   }

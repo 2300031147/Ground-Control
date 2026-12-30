@@ -11,6 +11,10 @@ import {
   type Px4FlashDetection,
   type RestoredBootloaderResult,
 } from '../planning/px4Bootloader.ts';
+import {
+  inspectRadioLinkStm32Flash,
+  matchRestoredRadioLinkBootloader,
+} from '../planning/radiolinkBootloader.ts';
 import { Section, base64, station, useTask } from './Tools.tsx';
 import { post } from './ReleasePicker.tsx';
 
@@ -365,6 +369,18 @@ export default function BootloaderRecovery({
   }>();
   const [serialMatch, setSerialMatch] = useState<RestoredBootloaderResult>();
   const [pollAttempt, setPollAttempt] = useState(0);
+  const [hc32File, setHc32File] = useState<File>();
+  const [hc32Result, setHc32Result] = useState<{
+    verified: boolean;
+    officialPinned: boolean;
+    model: string;
+    imageBytes: number;
+    sha256: string;
+    stackPointer: string;
+    entryPoint: string;
+    usbBoardString: string;
+    note: string;
+  }>();
   const { run, busy, feedback } = useTask();
 
   useEffect(() => {
@@ -387,17 +403,21 @@ export default function BootloaderRecovery({
 
   const selected = targets.find((t) => t.id === targetId);
   const isDfu = selected?.recoveryMethod === 'stm32-dfu';
+  const isHc32 = selected?.mcuFamily === 'HC32F4A0';
   const geometryCheck = board?.diagnostic && selected
     ? validateBoardGeometryForTarget(board.diagnostic, selected)
     : undefined;
-  const detection: Px4FlashDetection | undefined = board && selected && stack === 'px4'
-    ? inspectPx4BootloaderFlash(board.backup, selected)
+  const detection: Px4FlashDetection | undefined = board && selected && isDfu
+    ? stack === 'radiolink'
+      ? inspectRadioLinkStm32Flash(board.backup, selected)
+      : inspectPx4BootloaderFlash(board.backup, selected)
     : undefined;
   const canProceedToImage = !!(
     board &&
     selected &&
+    isDfu &&
     geometryCheck?.ok &&
-    (stack === 'px4' ? detection?.canRecover : true)
+    detection?.canRecover
   );
 
   // Poll recovery/devices automatically after verified DFU exit to detect the restored serial bootloader.
@@ -412,12 +432,20 @@ export default function BootloaderRecovery({
       try {
         const res = (await station('recovery/devices')) as { devices: Device[] };
         if (done) return;
-        const match = matchRestoredPx4Bootloader(
-          res.devices ?? [],
-          verifiedInfo.expectedUsbIds,
-          verifiedInfo.serial,
-          verifiedInfo.baselinePaths,
-        );
+        const match = verifiedInfo.stack === 'radiolink'
+          ? matchRestoredRadioLinkBootloader(
+              res.devices ?? [],
+              verifiedInfo.expectedUsbIds,
+              verifiedInfo.serial,
+              verifiedInfo.baselinePaths,
+              verifiedInfo.target,
+            )
+          : matchRestoredPx4Bootloader(
+              res.devices ?? [],
+              verifiedInfo.expectedUsbIds,
+              verifiedInfo.serial,
+              verifiedInfo.baselinePaths,
+            );
         setSerialMatch(match);
         if (match.status === 'detected' || match.status === 'ambiguous' || match.status === 'mismatch') {
           return;
@@ -490,19 +518,26 @@ export default function BootloaderRecovery({
     setConfirmBl(false);
   }
 
+  async function verifyHc32Local() {
+    if (!selected || !isHc32 || !hc32File) throw Error('Select an HC32F4A0 RadioLink target and local .bin file.');
+    const b64 = await base64(hc32File);
+    const res = await post<NonNullable<typeof hc32Result>>('recovery/radiolink-hc32-verify', {
+      targetId: selected.id,
+      base64: b64,
+    });
+    setHc32Result(res);
+  }
+
   async function flash() {
     if (!board || !inspected || !backupFile || !selected) return;
-    if (stack === 'px4' && !detection?.canRecover) {
+    if (!detection?.canRecover) {
       throw Error('Recovery blocked for the detected flash state.');
     }
     const baseline = await station('recovery/devices')
       .then((res) => ((res as { devices?: Device[] }).devices ?? []).map((d) => d.path))
       .catch(() => [] as string[]);
     const payload = Uint8Array.from(atob(inspected.base64Payload), (c) => c.charCodeAt(0));
-    const state: 'missing' | 'damaged' | 'blank' | 'unidentified' =
-      stack === 'px4'
-        ? (detection!.state as 'missing' | 'damaged')
-        : (board.inspection.state === 'blank' ? 'blank' : 'unidentified');
+    const state = detection.state as 'missing' | 'damaged';
 
     const restart = await installBootloaderDfu(
       board,
@@ -578,6 +613,8 @@ export default function BootloaderRecovery({
               setOutcome('');
               setVerifiedInfo(undefined);
               setSerialMatch(undefined);
+              setHc32File(undefined);
+              setHc32Result(undefined);
             }}
           >
             {targets.map((t) => (
@@ -604,7 +641,9 @@ export default function BootloaderRecovery({
             </p>
             {selected.officialSource?.downloadAvailable && (
               <p>
-                Official PX4 source: <code>{selected.officialSource.assetName}</code> ({selected.officialSource.releaseTag}, {selected.officialSource.assetSize?.toLocaleString()} bytes) · SHA-256 pinned
+                Official {selected.stack === 'radiolink' ? 'RadioLink' : 'PX4'} source:{' '}
+                <code>{selected.officialSource.assetName}</code> ({selected.officialSource.releaseTag},{' '}
+                {selected.officialSource.assetSize?.toLocaleString()} bytes) · SHA-256 pinned
               </p>
             )}
             {selected.warnings.map((w) => (
@@ -672,7 +711,9 @@ export default function BootloaderRecovery({
                 {detection.detectedVersion && <p>Detected version: <code>{detection.detectedVersion}</code></p>}
                 {detection.detectedMarker && <p>Detected marker: <code>{detection.detectedMarker}</code></p>}
                 {detection.state === 'bootloader-present' && (
-                  <button disabled={busy} onClick={back}>Return to normal PX4 firmware wizard</button>
+                  <button disabled={busy} onClick={back}>
+                    Return to normal {stack === 'radiolink' ? 'RadioLink' : 'PX4'} firmware wizard
+                  </button>
                 )}
               </div>
             )}
@@ -687,7 +728,7 @@ export default function BootloaderRecovery({
                     disabled={busy}
                     onClick={() => run(fetchOfficial)}
                   >
-                    Download official PX4 bootloader ({selected.officialSource.releaseTag})
+                    Download official {selected.stack === 'radiolink' ? 'RadioLink' : 'PX4'} bootloader ({selected.officialSource.releaseTag})
                   </button>
                 </div>
               )}
@@ -771,6 +812,55 @@ export default function BootloaderRecovery({
         </>
       )}
 
+      {!isDfu && isHc32 && selected && (
+        <Section title="2 · HC32F4A0 manufacturer recovery & read-only verifier">
+          <p role="alert">
+            <strong>In-app DFU recovery is unavailable for {selected.model} (HC32F4A0).</strong>{' '}
+            This processor does not implement STM32 USB DFU (0483:DF11). Follow the official RadioLink
+            Mission Planner / QGroundControl or SWD/ISP recovery steps listed above.
+          </p>
+          <p>
+            Official pinned reference: <code>{selected.officialSource.assetName}</code> ({selected.officialSource.releaseTag},{' '}
+            {selected.officialSource.assetSize?.toLocaleString()} bytes) · SHA-256:{' '}
+            <code>{selected.officialSource.sha256}</code>
+          </p>
+          <div className="fw-fields">
+            <label>
+              Verify local HC32F4A0 bootloader binary for external SWD/ISP (read-only)
+              <input
+                type="file"
+                accept=".bin"
+                disabled={busy}
+                onChange={(e) => {
+                  setHc32File(e.target.files?.[0]);
+                  setHc32Result(undefined);
+                }}
+              />
+            </label>
+          </div>
+          <div className="tool-row">
+            <button disabled={busy || !hc32File} onClick={() => run(verifyHc32Local)}>
+              Verify HC32F4A0 file (read-only)
+            </button>
+            {selected.officialDownloadUrl && (
+              <a href={selected.officialDownloadUrl} target="_blank" rel="noreferrer">
+                View official file on GitHub
+              </a>
+            )}
+          </div>
+          {hc32Result && (
+            <div role="status">
+              <p>
+                <strong>Verified official {hc32Result.model} HC32F4A0 bootloader</strong> ·{' '}
+                {hc32Result.imageBytes.toLocaleString()} bytes · SP <code>{hc32Result.stackPointer}</code> ·
+                Entry <code>{hc32Result.entryPoint}</code> · USB board string <code>{hc32Result.usbBoardString}</code>
+              </p>
+              <p>{hc32Result.note}</p>
+            </div>
+          )}
+        </Section>
+      )}
+
       {outcome && (
         <Section title="5 · Restored serial bootloader detection">
           <p role="status">{outcome}</p>
@@ -796,7 +886,7 @@ export default function BootloaderRecovery({
                         })
                       }
                     >
-                      Continue to PX4 firmware installation
+                      Continue to {verifiedInfo.stack === 'radiolink' ? 'RadioLink' : 'PX4'} firmware installation
                     </button>
                   )}
                 </>

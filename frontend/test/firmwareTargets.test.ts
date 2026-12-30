@@ -26,7 +26,12 @@ test('PX4 selection requires an exact release asset', () => {
 });
 test('CrossFlight must never resolve to Mini Pix via the shared board ID', () => {
   const identity = { hardware: { apjBoardId: 3 } };
-  for (const device of [undefined, { vendorId: '8836', productId: '1717' }, { friendlyName: 'CrossFlight-BL' }]) {
+  for (const device of [
+    undefined,
+    { vendorId: '8836', productId: '1717' },
+    { friendlyName: 'CrossFlight-BL' },
+    { vendorId: '1209', productId: '5741', friendlyName: 'ArduPilot minipix-v2-BL' },
+  ]) {
     const result = detectTarget(identity, device);
     assert.equal(result.target, null);
     assert.deepEqual(result.candidates, []);

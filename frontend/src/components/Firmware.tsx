@@ -127,8 +127,19 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
   )?.path;
   const live = controller && linkedPath === device?.path ? controller : null;
   const hint = detectTarget(device ? live?.identity : controller?.identity, device);
-  const vendor = !!(device && hint.radioLink && device.firmwareModel !== 'conflict' &&
-    device.firmwareModel !== 'mini-pix' && (!hint.boardId || hint.boardId === 3));
+  const restoredMatch = !!(restored && device && restored.device.serialNumber === device.serialNumber);
+  const restoredRadioLinkModel =
+    restoredMatch &&
+    restored?.stack === 'radiolink' &&
+    device?.firmwareModel !== 'conflict' &&
+    device?.firmwareModel !== 'mini-pix'
+      ? restored.target
+      : undefined;
+  const vendor = !!(
+    restoredRadioLinkModel ||
+    (device && hint.radioLink && device.firmwareModel !== 'conflict' &&
+      device.firmwareModel !== 'mini-pix' && (!hint.boardId || hint.boardId === 3))
+  );
   const restriction = vendor ? null : hint.restriction;
   const busy = !!work || backups.busy || status.data?.busy;
   const step = installed || executing.current ? 3 : stage ? 2 : probe ? 1 : 0;
@@ -194,6 +205,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
         port: device.path,
         serial: device.serialNumber,
         confirmBench: true,
+        ...(restoredRadioLinkModel ? { radioLinkModelHint: restoredRadioLinkModel } : {}),
         ...(canAutoReboot ? { autoReboot: true, auth } : {}),
       });
       if (!alive.current) {
@@ -457,12 +469,13 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
             </Section>
           )}
           {restored && !session && (
-            <Section title="Restored PX4 bootloader ready">
+            <Section title={restored.stack === 'radiolink' ? 'Restored RadioLink bootloader ready' : 'Restored PX4 bootloader ready'}>
               <p role="status">
                 Bootloader recovered for <strong>{restored.model}</strong> (board ID {restored.expectedBoardId}) on{' '}
                 <code>{restored.device.path}</code> · USB serial <code>{restored.device.serialNumber}</code>.
                 {restored.firmwareTarget ? ` Expected firmware target: ${restored.firmwareTarget}.` : ''}
-                {' '}Confirm the bench safety check below and click Identify controller to install PX4 firmware.
+                {' '}Confirm the bench safety check below and click Identify controller to install{' '}
+                {restored.stack === 'radiolink' ? 'official RadioLink' : 'PX4'} firmware.
               </p>
             </Section>
           )}
@@ -473,7 +486,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
             locked={busy}
             discovery={discovery}
           />
-          <Section title={vendor ? 'RadioLink ' + hint.radioLink : hint.target?.name || 'Flight controller'}>
+          <Section title={vendor ? 'RadioLink ' + (restoredRadioLinkModel || hint.radioLink) : hint.target?.name || 'Flight controller'}>
             {ports.length > 0 && (
               <label>
                 Direct USB device

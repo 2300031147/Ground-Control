@@ -14,6 +14,7 @@ import {
   rebootBootloaderSchema,
   rebootVehicleToBootloader,
   validateBootloaderRecoveryApproval,
+  verifyRadioLinkHc32BootloaderFile,
 } from '../services/firmware-flash/bootloader-recovery.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -39,6 +40,7 @@ const target = z.strictObject({
   serial: z.string().min(1),
   confirmBench: z.literal(true),
   autoReboot: z.boolean().optional(),
+  radioLinkModelHint: z.enum(radioLinkModels).optional(),
   auth: z.strictObject({ actor: z.string().trim().min(1), authorized: z.literal(true) }).optional(),
 });
 export interface AutoRebootInfo {
@@ -124,7 +126,7 @@ export class Recovery {
     this.usb?.resume();
   }
   private async begin(g: GcsBackendApi, body: unknown) {
-    const { serial, port, autoReboot, auth } = target.parse(body);
+    const { serial, port, autoReboot, radioLinkModelHint, auth } = target.parse(body);
     if (!this.usb || this.session) throw new GcsError('CONFLICT', 'Finish the current USB session first.');
     await this.usb.suspend();
     try {
@@ -140,7 +142,7 @@ export class Recovery {
       const hardware = live?.identity.hardware;
       const reported = hardware?.vendorId !== 0x8836 ? undefined :
         hardware.productId === 0x1718 ? 'CrossRace' : hardware.productId === 0x1717 ? 'CrossFlight' : undefined;
-      const initialModel = radioLinkIdentity(device, reported) ?? usbFirmwareModel(device);
+      const initialModel = radioLinkIdentity(device, radioLinkModelHint ?? reported) ?? usbFirmwareModel(device);
       if (initialModel && hardware?.apjBoardId && hardware.apjBoardId !== 3)
         throw new GcsError('CONFLICT', 'Connected controller and USB label report different boards.');
       if (
@@ -353,6 +355,9 @@ export class Recovery {
     }
     if (route === 'POST bootloader-fetch') {
       return await fetchOfficialPx4Bootloader(body);
+    }
+    if (route === 'POST radiolink-hc32-verify') {
+      return verifyRadioLinkHc32BootloaderFile(body);
     }
     if (route === 'POST reboot-bootloader') {
       const parsed = rebootBootloaderSchema.parse(body);

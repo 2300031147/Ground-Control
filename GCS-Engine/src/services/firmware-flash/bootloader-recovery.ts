@@ -5,6 +5,17 @@ import type { GcsBackendApi } from '../../api/index.js';
 import { selectFirmwareAdapter } from '../../firmware/index.js';
 import { download } from '../../api/downloads.js';
 import px4Manifest from './px4-bootloaders.json' with { type: 'json' };
+import {
+  fetchOfficialRadioLinkStm32BootloaderBytes,
+  radioLinkStm32Targets,
+  verifyRadioLinkStm32Metadata,
+} from './radiolink-stm32-recovery.js';
+import {
+  radioLinkHc32Targets,
+  verifyRadioLinkHc32BootloaderFile,
+} from './radiolink-hc32-recovery.js';
+
+export { verifyRadioLinkHc32BootloaderFile, radioLinkHc32Targets, radioLinkStm32Targets };
 
 export const STM32_FLASH_BASE = 0x08000000;
 const MAX_BOOTLOADER_BYTES = 131072; // 128 KiB (covers F4/F7 16-64 KiB & H7 128 KiB sector bootloaders)
@@ -103,7 +114,6 @@ const SRAM_H7: SramRange[] = [
   { start: 0x30000000, end: 0x30048000, label: 'SRAM1-3 (288 KiB)' },
   { start: 0x38000000, end: 0x38010000, label: 'SRAM4 (64 KiB)' },
 ];
-const SRAM_HC32: SramRange[] = [];
 
 type PinnedPx4Asset = (typeof px4Manifest.assets)[keyof typeof px4Manifest.assets];
 const pinnedAssets: Record<string, PinnedPx4Asset> = px4Manifest.assets;
@@ -729,205 +739,9 @@ export const bootloaderRecoveryTargets: BootloaderRecoveryTarget[] = [
     ],
   },
 
-  // RadioLink bootloader recovery targets
-  {
-    id: 'radiolink:crossrace-pro',
-    stack: 'radiolink',
-    model: 'RadioLink CrossRace-Pro',
-    target: 'CrossRace-Pro',
-    boardId: 3,
-    hardwareRevision: 'CrossRace-Pro (STM32H743)',
-    requiresRevisionConfirm: true,
-    ambiguityGroup: 'radiolink-board-id-3',
-    mcu: 'STM32H743',
-    mcuFamily: 'STM32H7',
-    recoveryMethod: 'stm32-dfu',
-    reviewStatus: 'manual-only',
-    flashBytes: 2 * 1024 * 1024,
-    firstSector: 131072,
-    sectorCount: 16,
-    bankModes: ['single', 'dual'],
-    bootloaderBytes: 131072,
-    bootloaderAddress: STM32_FLASH_BASE,
-    appOffset: 131072,
-    appMaxBytes: 1703936,
-    sramRanges: SRAM_H7,
-    dfuUsbId: '0483:df11',
-    bootloaderUsbIds: ['8836:1717'],
-    officialDocsUrl: 'https://www.radiolink.com/crossracepro_firmware',
-    officialDownloadUrl: 'https://www.radiolink.com/crossracepro_firmware',
-    officialSource: {
-      type: 'manufacturer',
-      repoUrl: 'https://www.radiolink.com/crossracepro_firmware',
-      docsUrl: 'https://www.radiolink.com/crossracepro_firmware',
-      downloadAvailable: false,
-    },
-    recoveryInterfaces: h7Interfaces(
-      'Hold the CrossRace-Pro BOOT button while plugging a USB data cable, then release after 2–3 seconds.',
-      'CrossRace-Pro',
-    ),
-    steps: [
-      'Disconnect battery and propellers. Hold the CrossRace-Pro BOOT button while plugging a USB data cable, then release after 2–3 seconds.',
-      'Verify Windows WinUSB driver or Linux udev/ACL access for ST DFU (0483:DF11).',
-      'Supply the official RadioLink CrossRace-Pro bootloader/combined image (.bin or .hex) with its trusted SHA-256.',
-      'Back up internal flash, write starting at 0x08000000, verify full readback, and exit DFU.',
-      'Reconnect and finish with the guided RadioLink APJ update.',
-    ],
-    warnings: [
-      'Only install official RadioLink-supplied firmware/bootloaders for CrossRace-Pro (STM32H743, 1,703,936-byte app slot).',
-      'USB ID 8836:1717 is shared with CrossFlight, CrossFlight-CE, and Mini Pix — verify the PCB silkscreen.',
-    ],
-  },
-  {
-    id: 'radiolink:crossflight',
-    stack: 'radiolink',
-    model: 'RadioLink CrossFlight',
-    target: 'CrossFlight',
-    boardId: 3,
-    hardwareRevision: 'CrossFlight (HC32F4A0)',
-    requiresRevisionConfirm: true,
-    ambiguityGroup: 'radiolink-board-id-3',
-    mcu: 'HC32F4A0',
-    mcuFamily: 'HC32F4A0',
-    recoveryMethod: 'vendor-utility',
-    reviewStatus: 'manual-only',
-    flashBytes: 2 * 1024 * 1024,
-    firstSector: 8192,
-    sectorCount: 256,
-    bankModes: ['single'],
-    bootloaderBytes: 65536,
-    bootloaderAddress: 0x00000000,
-    appOffset: 65536,
-    appMaxBytes: 1908736,
-    sramRanges: SRAM_HC32,
-    bootloaderUsbIds: ['8836:1717'],
-    officialDocsUrl: 'https://www.radiolink.com/crossflight_firmware',
-    officialDownloadUrl: 'https://www.radiolink.com/crossflight_firmware',
-    officialSource: {
-      type: 'manufacturer',
-      repoUrl: 'https://www.radiolink.com/crossflight_firmware',
-      docsUrl: 'https://www.radiolink.com/crossflight_firmware',
-      downloadAvailable: false,
-    },
-    recoveryInterfaces: [
-      {
-        method: 'vendor-utility',
-        supportedInApp: false,
-        label: 'RadioLink Mission Planner (HC32F4A0 official utility)',
-        entryProcedure: 'Disconnect telemetry links, connect direct USB 2.0, and follow RadioLink recovery docs.',
-        tools: 'RadioLink Mission Planner',
-      },
-    ],
-    steps: [
-      'CrossFlight uses an HC32F4A0 MCU, NOT an STM32 MCU. Standard STM32 DFU (0483:DF11) is not compatible.',
-      'For older bootloaders missing the d5a4c778 marker, download RadioLink Mission Planner and the official CrossFlight bootloader/firmware package from radiolink.com/crossflight_firmware.',
-      'Disconnect telemetry/USB links, hold or bridge the BOOT pads if the board does not enumerate, and connect via a direct USB 2.0 data cable.',
-      'Use RadioLink’s official updater ("Initial Setup -> Install Firmware -> Load Custom Firmware") to restore the bootloader and APJ.',
-      'Once standard USB bootloader updates work (marker d5a4c778 present), return to Aerovhyn guided RadioLink updates.',
-    ],
-    warnings: [
-      'Never attempt to flash an STM32 DFU image or upstream ArduPilot Mini Pix image to CrossFlight.',
-      'Verify printed case label (CrossFlight vs CrossFlight-CE) — both share USB ID 8836:1717.',
-    ],
-  },
-  {
-    id: 'radiolink:crossflight-ce',
-    stack: 'radiolink',
-    model: 'RadioLink CrossFlight-CE',
-    target: 'CrossFlight-CE',
-    boardId: 3,
-    hardwareRevision: 'CrossFlight-CE (HC32F4A0)',
-    requiresRevisionConfirm: true,
-    ambiguityGroup: 'radiolink-board-id-3',
-    mcu: 'HC32F4A0',
-    mcuFamily: 'HC32F4A0',
-    recoveryMethod: 'vendor-utility',
-    reviewStatus: 'manual-only',
-    flashBytes: 2 * 1024 * 1024,
-    firstSector: 8192,
-    sectorCount: 256,
-    bankModes: ['single'],
-    bootloaderBytes: 65536,
-    bootloaderAddress: 0x00000000,
-    appOffset: 65536,
-    appMaxBytes: 1908736,
-    sramRanges: SRAM_HC32,
-    bootloaderUsbIds: ['8836:1717'],
-    officialDocsUrl: 'https://www.radiolink.com/crossflightce_firmware',
-    officialDownloadUrl: 'https://www.radiolink.com/crossflightce_firmware',
-    officialSource: {
-      type: 'manufacturer',
-      repoUrl: 'https://www.radiolink.com/crossflightce_firmware',
-      docsUrl: 'https://www.radiolink.com/crossflightce_firmware',
-      downloadAvailable: false,
-    },
-    recoveryInterfaces: [
-      {
-        method: 'vendor-utility',
-        supportedInApp: false,
-        label: 'RadioLink Mission Planner (HC32F4A0 official utility)',
-        entryProcedure: 'Connect directly via USB 2.0 data cable (do not click Connect) and use RadioLink recovery.',
-        tools: 'RadioLink Mission Planner',
-      },
-    ],
-    steps: [
-      'CrossFlight-CE uses an HC32F4A0 MCU, NOT an STM32 MCU. Standard STM32 DFU (0483:DF11) is not compatible.',
-      'Download RadioLink Mission Planner and the official CrossFlight-CE package from radiolink.com/crossflightce_firmware.',
-      'Connect directly via a USB 2.0 data cable (do not click Connect in Mission Planner) and follow RadioLink’s bootloader recovery procedure.',
-      'Once restored, return to Aerovhyn guided RadioLink updates and select CrossFlight-CE explicitly.',
-    ],
-    warnings: [
-      'Do not flash CrossFlight (non-CE) or upstream ArduPilot Mini Pix images onto CrossFlight-CE.',
-    ],
-  },
-  {
-    id: 'radiolink:crossrace',
-    stack: 'radiolink',
-    model: 'RadioLink CrossRace',
-    target: 'CrossRace',
-    boardId: 3,
-    hardwareRevision: 'CrossRace (HC32F4A0)',
-    requiresRevisionConfirm: true,
-    ambiguityGroup: 'radiolink-board-id-3',
-    mcu: 'HC32F4A0',
-    mcuFamily: 'HC32F4A0',
-    recoveryMethod: 'vendor-utility',
-    reviewStatus: 'manual-only',
-    flashBytes: 2 * 1024 * 1024,
-    firstSector: 8192,
-    sectorCount: 256,
-    bankModes: ['single'],
-    bootloaderBytes: 65536,
-    bootloaderAddress: 0x00000000,
-    appOffset: 65536,
-    appMaxBytes: 1908736,
-    sramRanges: SRAM_HC32,
-    bootloaderUsbIds: ['8836:1718'],
-    officialDocsUrl: 'https://www.radiolink.com/crossrace_firmware',
-    officialDownloadUrl: 'https://www.radiolink.com/crossrace_firmware',
-    officialSource: {
-      type: 'manufacturer',
-      repoUrl: 'https://www.radiolink.com/crossrace_firmware',
-      docsUrl: 'https://www.radiolink.com/crossrace_firmware',
-      downloadAvailable: false,
-    },
-    recoveryInterfaces: [
-      {
-        method: 'vendor-utility',
-        supportedInApp: false,
-        label: 'RadioLink Mission Planner (HC32F4A0 official utility)',
-        entryProcedure: 'Connect directly via USB 2.0 data cable and restore bootloader with RadioLink official utility.',
-        tools: 'RadioLink Mission Planner',
-      },
-    ],
-    steps: [
-      'CrossRace uses an HC32F4A0 MCU, NOT an STM32 MCU. Standard STM32 DFU (0483:DF11) is not compatible.',
-      'Download RadioLink Mission Planner and the official CrossRace package from radiolink.com/crossrace_firmware.',
-      'Connect directly via a USB 2.0 data cable and restore the bootloader using RadioLink’s official utility.',
-      'Once the serial bootloader enumerates as 8836:1718, return to Aerovhyn guided RadioLink updates.',
-    ],
-    warnings: ['Do not attempt STM32 DFU flashing on HC32F4A0 CrossRace hardware.'],
-  },
+  // RadioLink bootloader recovery targets (strictly separated STM32H743 DFU vs HC32F4A0 vendor recovery)
+  ...radioLinkStm32Targets,
+  ...radioLinkHc32Targets,
 ];
 
 export const bootloaderCatalogQuerySchema = z.strictObject({
@@ -1072,6 +886,9 @@ function validateVectorTable(
 }
 
 function verifyBootloaderMetadata(payload: Buffer, target: BootloaderRecoveryTarget, mode: 'bootloader' | 'combined') {
+  if (target.stack === 'radiolink') {
+    return verifyRadioLinkStm32Metadata(payload, target, mode);
+  }
   const blSlice = payload.subarray(0, Math.min(payload.length, target.bootloaderBytes));
   const blText = blSlice.toString('latin1');
   const fullText = payload.toString('latin1');
@@ -1210,16 +1027,21 @@ export function inspectBootloaderImage(body: unknown) {
     throw new GcsError('VALIDATION_ERROR', 'Bootloader image SHA-256 mismatch.');
   }
 
-  // Enforce pinned official hash when an official v1.18.0 bootloader asset is selected in bootloader-only mode
+  // Enforce pinned official hash when an official bootloader asset is selected in bootloader-only mode
+  const isPinnedSource =
+    target.officialSource.downloadAvailable &&
+    !!target.officialSource.sha256 &&
+    (target.officialSource.type === 'px4-autopilot-release' ||
+      (target.stack === 'radiolink' && target.officialSource.type === 'manufacturer'));
   const officialPinned =
     input.mode === 'bootloader' &&
     input.format === 'bin' &&
-    target.officialSource.type === 'px4-autopilot-release' &&
+    isPinnedSource &&
     target.officialSource.sha256 === actualSha;
   if (
     input.mode === 'bootloader' &&
     input.format === 'bin' &&
-    target.officialSource.type === 'px4-autopilot-release' &&
+    isPinnedSource &&
     target.officialSource.sha256 &&
     raw.length === target.officialSource.assetSize &&
     actualSha !== target.officialSource.sha256
@@ -1354,6 +1176,24 @@ export const bootloaderFetchSchema = z.strictObject({
 export async function fetchOfficialPx4Bootloader(body: unknown) {
   const input = bootloaderFetchSchema.parse(body);
   const target = getBootloaderRecoveryTarget(input.targetId);
+  if (target.stack === 'radiolink' && target.recoveryMethod === 'stm32-dfu' && target.officialSource.downloadAvailable) {
+    const fetched = await fetchOfficialRadioLinkStm32BootloaderBytes();
+    return {
+      ...inspectBootloaderImage({
+        targetId: target.id,
+        format: 'bin',
+        mode: 'bootloader',
+        sha256: fetched.sha256,
+        base64: fetched.bytes.toString('base64'),
+        flashBytes: input.flashBytes,
+        firstSector: input.firstSector,
+        sectorCount: input.sectorCount,
+        familyHint: input.familyHint,
+        dualBank: input.dualBank,
+      }),
+      sourceUrl: fetched.sourceUrl,
+    };
+  }
   const src = target.officialSource;
   if (
     target.stack !== 'px4' ||
