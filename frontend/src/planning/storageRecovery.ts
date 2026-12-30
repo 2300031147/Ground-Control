@@ -69,6 +69,90 @@ export interface ReservedRange {
   label: string;
 }
 
+export interface MandatoryFlashProtection {
+  /** Verified processor geometry the detection matched. */
+  processor: string;
+  /** Mandatory reserved ranges derived from reviewed hardware profiles. */
+  reserved: ReservedRange[];
+  /** Bootloader reservation size in KiB (the mandatory floor). */
+  bootloaderKiB: number;
+}
+
+/**
+ * Verified flash geometries from the hardware compatibility database
+ * (GCS-Engine hardware-compatibility-db.json): total flash size and first
+ * sector size identify the processor family, and minAppOffset is the
+ * smallest reviewed application offset for that geometry. The mandatory
+ * floor protects at least the first two sectors (where every reviewed
+ * bootloader entry point lives) without ever exceeding the smallest
+ * reviewed application offset, so no reviewed board layout is blocked.
+ */
+const VERIFIED_FLASH_GEOMETRIES: Array<{
+  flashBytes: number;
+  firstSectorBytes: number;
+  processor: string;
+  minAppOffset: number;
+}> = [
+  { flashBytes: 1048576, firstSectorBytes: 16384, processor: 'STM32F405', minAppOffset: 49152 },
+  { flashBytes: 1048576, firstSectorBytes: 32768, processor: 'STM32F745', minAppOffset: 98304 },
+  { flashBytes: 2097152, firstSectorBytes: 16384, processor: 'STM32F427', minAppOffset: 16384 },
+  { flashBytes: 2097152, firstSectorBytes: 32768, processor: 'STM32F765/F767/F777', minAppOffset: 32768 },
+  { flashBytes: 2097152, firstSectorBytes: 131072, processor: 'STM32H743/H757', minAppOffset: 131072 },
+];
+
+/**
+ * Mandatory bootloader protection for a detected DFU layout, derived from
+ * verified hardware profiles. Returns an error (and no protection) when
+ * the layout matches no reviewed geometry: programming must then be
+ * blocked rather than guessed at with a hand-entered reservation.
+ */
+export function mandatoryFlashProtection(
+  detection: DfuStorageDetection,
+): MandatoryFlashProtection | { error: string } {
+  const region = detection.internal.find((r) => r.baseAddress === STM32_INTERNAL_BASE);
+  if (!region) {
+    return { error: 'No internal flash region at 0x08000000 was detected; the memory layout cannot be verified, so programming is blocked.' };
+  }
+  if (!region.readable || !region.erasable || !region.writable || region.protectedFlags.length > 0) {
+    return { error: `Internal flash region "${region.name}" is not fully programmable (${region.blockReason ?? 'protection active'}); programming is blocked.` };
+  }
+  const sectors = [...region.sectors].sort((a, b) => a.address - b.address);
+  if (!sectors.length || sectors[0]!.address !== STM32_INTERNAL_BASE) {
+    return { error: 'Internal flash sector map does not start at 0x08000000; the memory layout cannot be verified, so programming is blocked.' };
+  }
+  const bankCount = region.bankSummary?.bankCount ?? 1;
+  const flashBytes = region.size * bankCount;
+  const firstSectorBytes = sectors[0]!.bytes;
+  const profile = VERIFIED_FLASH_GEOMETRIES.find(
+    (g) => g.flashBytes === flashBytes && g.firstSectorBytes === firstSectorBytes,
+  );
+  if (!profile) {
+    return {
+      error: `Flash geometry (${flashBytes} bytes, first sector ${firstSectorBytes} bytes) matches no verified hardware profile; mandatory bootloader protection cannot be established, so programming is blocked.`,
+    };
+  }
+  // Floor: first two sectors, rounded up to a sector boundary and capped
+  // at the smallest reviewed application offset for this geometry.
+  const desired = Math.min(firstSectorBytes * 2, profile.minAppOffset);
+  let endOffset = 0;
+  for (const s of sectors) {
+    endOffset += s.bytes;
+    if (endOffset >= desired) break;
+  }
+  if (endOffset > profile.minAppOffset) endOffset = profile.minAppOffset;
+  const bootloaderKiB = endOffset / 1024;
+  return {
+    processor: profile.processor,
+    bootloaderKiB,
+    reserved: [{
+      destination: 'internal',
+      startAddress: STM32_INTERNAL_BASE,
+      endAddress: STM32_INTERNAL_BASE + endOffset,
+      label: `Mandatory bootloader protection (${profile.processor}, ${bootloaderKiB} KiB from verified hardware profile)`,
+    }],
+  };
+}
+
 export interface MultiRegionPayload {
   id: string;
   destination: 'internal' | 'external';
@@ -77,6 +161,17 @@ export interface MultiRegionPayload {
   size: number;
   bytes: Uint8Array<ArrayBuffer>;
   sha256: string;
+  /**
+   * Defined byte runs relative to `address` (sparse HEX gaps excluded).
+   * Execution overlays ONLY these runs onto the device backup, preserving
+   * original controller contents in address gaps. Absent = whole span defined.
+   */
+  segments?: { offset: number; bytes: Uint8Array }[];
+}
+
+/** Defined runs of a payload: sparse segments when recorded, else the whole span. */
+export function payloadDefinedRuns(payload: MultiRegionPayload): { offset: number; bytes: Uint8Array }[] {
+  return payload.segments?.length ? payload.segments : [{ offset: 0, bytes: payload.bytes }];
 }
 
 export interface PlannedRegion {
@@ -103,6 +198,8 @@ export interface RegionOutcome {
   backupHash?: string;
   /** True when the pre-erase backup was persisted via the onBackup hook before any erase. */
   backupPersisted?: boolean;
+  /** True once any erase/write for this region has been issued; a phase-1 'failed' stays false. */
+  flashModified?: boolean;
   verifiedHash?: string;
   error?: string;
 }
@@ -638,6 +735,21 @@ export async function parseMultiRegionHex(file: Uint8Array): Promise<MultiRegion
     const end = list.at(-1)!.addr + list.at(-1)!.data.length;
     const bytes = new Uint8Array(end - start).fill(0xff) as Uint8Array<ArrayBuffer>;
     for (const seg of list) bytes.set(seg.data, seg.addr - start);
+    // Sparse gaps stay undefined: execution must preserve the controller's
+    // original bytes there instead of writing the 0xFF template fill.
+    const segments: { offset: number; bytes: Uint8Array }[] = [];
+    for (const seg of list) {
+      const offset = seg.addr - start;
+      const last = segments.at(-1);
+      if (last && last.offset + last.bytes.length === offset) {
+        const joined = new Uint8Array(last.bytes.length + seg.data.length);
+        joined.set(last.bytes);
+        joined.set(seg.data, last.bytes.length);
+        segments[segments.length - 1] = { offset: last.offset, bytes: joined };
+      } else {
+        segments.push({ offset, bytes: seg.data });
+      }
+    }
     out.push({
       id: `${destination}@0x${start.toString(16)}`,
       destination,
@@ -645,6 +757,9 @@ export async function parseMultiRegionHex(file: Uint8Array): Promise<MultiRegion
       size: bytes.length,
       bytes,
       sha256: await digest(bytes),
+      ...(segments.length !== 1 || segments[0]!.offset !== 0 || segments[0]!.bytes.length !== bytes.length
+        ? { segments }
+        : {}),
     });
   }
   return out;
@@ -798,12 +913,14 @@ export function buildMultiRegionPlan(
     const template = new Uint8Array(spanEnd - spanStart).fill(0xff) as Uint8Array<ArrayBuffer>;
     let conflict = false;
     for (const p of [...prev.payloads, ...entry.payloads]) {
-      const off = p.address - spanStart;
-      for (let i = 0; i < p.bytes.length; i++) {
-        const cur = template[off + i]!;
-        const next = p.bytes[i]!;
-        if (cur !== 0xff && cur !== next) conflict = true;
-        template[off + i] = next;
+      for (const run of payloadDefinedRuns(p)) {
+        const off = p.address - spanStart + run.offset;
+        for (let i = 0; i < run.bytes.length; i++) {
+          const cur = template[off + i]!;
+          const next = run.bytes[i]!;
+          if (cur !== 0xff && cur !== next) conflict = true;
+          template[off + i] = next;
+        }
       }
     }
     if (conflict) {
@@ -843,7 +960,7 @@ function buildRecoveryGuidance(outcomes: RegionOutcome[]): {
       recoveryGuidance: 'All programmed regions passed full readback verification.',
     };
   }
-  const modified = outcomes.some((o) => ['erased', 'written', 'verified', 'failed'].includes(o.status));
+  const modified = outcomes.some((o) => o.flashModified === true || ['erased', 'written', 'verified'].includes(o.status));
   const anyFailureAfterErase = outcomes.some((o) => o.status === 'erased' || o.status === 'written' || o.status === 'failed');
   if (!modified || !anyFailureAfterErase) {
     return {
@@ -878,14 +995,25 @@ function buildRecoveryGuidance(outcomes: RegionOutcome[]): {
  */
 export interface MultiRegionExecutionOptions {
   /**
-   * Persist a pre-erase backup of one merged span. Awaited for EVERY span
-   * before ANY sector is erased; a rejection aborts before erase. Backups
-   * are never left only in memory.
+   * Persist a pre-erase backup of one merged span and return its persisted
+   * storage identifier. Awaited for EVERY span before ANY sector is erased;
+   * a rejection or empty identifier aborts before erase. Backups are never
+   * left only in memory.
    */
   onBackup?: (
     info: { regionName: string; destination: 'internal' | 'external'; address: number; size: number; sha256: string },
     bytes: Uint8Array,
-  ) => void | Promise<void>;
+  ) => Promise<string>;
+  /**
+   * Read back a persisted backup and confirm its digest. When provided, the
+   * executor requires it to return true for every span before erasing.
+   */
+  verifyBackup?: (
+    info: { regionName: string; destination: 'internal' | 'external'; address: number; size: number; sha256: string },
+    persistedId: string,
+  ) => Promise<boolean>;
+  /** Reserved ranges re-validated against planned sectors before any backup/erase. */
+  reserved?: ReservedRange[];
 }
 
 export async function executeMultiRegionDfu(
@@ -908,6 +1036,14 @@ export async function executeMultiRegionDfu(
   const finalBytes = new Map<number, Uint8Array<ArrayBuffer>>();
 
   try {
+    // Phase 0: re-validate reserved protection at execution time.
+    for (const r of options.reserved ?? []) {
+      for (const item of plan) {
+        if (item.affectedSectors.some((s) => s.address < r.endAddress && s.address + s.bytes > r.startAddress)) {
+          throw Error(`Planned erase sectors overlap reserved region "${r.label}"; refusing to erase.`);
+        }
+      }
+    }
     // Phase 1: Backup ALL affected spans and PERSIST each backup before ANY erase occurs.
     for (let i = 0; i < plan.length; i++) {
       const item = plan[i]!;
@@ -920,16 +1056,27 @@ export async function executeMultiRegionDfu(
         throw Error(`Backup readback size mismatch on ${item.region.name} (${snap.length} != ${outcome.size}). Refusing to erase.`);
       }
       outcome.backupHash = await digest(snap);
+      const backupInfo = {
+        regionName: item.region.name, destination: item.payload.destination,
+        address: outcome.address, size: outcome.size, sha256: outcome.backupHash,
+      };
       if (options.onBackup) {
-        await options.onBackup(
-          { regionName: item.region.name, destination: item.payload.destination, address: outcome.address, size: outcome.size, sha256: outcome.backupHash },
-          snap,
-        );
+        const persistedId = await options.onBackup(backupInfo, snap);
+        if (typeof persistedId !== 'string' || !persistedId.trim()) {
+          throw Error(`Backup for ${item.region.name} was not persisted (no storage identifier returned). Refusing to erase.`);
+        }
+        if (options.verifyBackup && !(await options.verifyBackup(backupInfo, persistedId))) {
+          throw Error(`Persisted backup for ${item.region.name} failed read-back verification. Refusing to erase.`);
+        }
         outcome.backupPersisted = true;
       }
       const merged = new Uint8Array(snap) as Uint8Array<ArrayBuffer>;
       for (const p of item.payloads) {
-        merged.set(p.bytes, p.address - outcome.address);
+        // Overlay ONLY defined runs: sparse HEX gaps keep the controller's
+        // original bytes from the verified backup.
+        for (const run of payloadDefinedRuns(p)) {
+          merged.set(run.bytes, p.address - outcome.address + run.offset);
+        }
       }
       finalBytes.set(i, merged);
       outcome.status = 'backed-up';
@@ -946,6 +1093,7 @@ export async function executeMultiRegionDfu(
       try {
         const final = finalBytes.get(i)!;
         await io.idle();
+        outcome.flashModified = true;
         outcome.status = 'erased';
         for (const sector of item.affectedSectors) {
           onProgress(`Erasing ${item.region.name} @ 0x${sector.address.toString(16)}`, 20);

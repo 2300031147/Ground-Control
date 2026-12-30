@@ -7,6 +7,7 @@ import {
   buildMultiRegionPlan,
   detectDfuStorageLayout,
   executeMultiRegionDfu,
+  mandatoryFlashProtection,
   parseMultiRegionDfuSe,
   parseMultiRegionHex,
   selectRecoveryMethod,
@@ -343,7 +344,7 @@ test('executeMultiRegionDfu preserves backup bytes outside payloads and persists
   const sectorOff = 0x20000;
   fx.intMem.fill(0x3c, sectorOff, sectorOff + 128 * 1024);
   const res = await executeMultiRegionDfu(fx.device, plan, () => {}, {
-    onBackup: (info) => { fx.events.push(`persist-backup:0x${info.address.toString(16)}`); },
+    onBackup: async (info) => { fx.events.push(`persist-backup:0x${info.address.toString(16)}`); return `idb:test-${info.address}`; },
   });
   assert.equal(res.overallStatus, 'complete-verified', res.recoveryGuidance);
   assert.equal(res.regions[0]?.backupPersisted, true);
@@ -357,4 +358,99 @@ test('executeMultiRegionDfu preserves backup bytes outside payloads and persists
   assert.equal(fx.intMem[sectorOff + 0x1000], 0xbb);
   assert.equal(fx.intMem[sectorOff + 0x800], 0x3c);
   assert.equal(fx.intMem[sectorOff + 0x1200], 0x3c);
+});
+
+test('sparse HEX gaps preserve original device bytes; unverified backups block erase', async () => {
+  const detection = detectDfuStorageLayout([
+    {
+      interfaceNumber: 0,
+      alternates: [
+        { alternateSetting: 0, interfaceClass: 254, interfaceSubclass: 1, interfaceProtocol: 2, interfaceName: '@Internal Flash /0x08000000/02*128Kg' },
+      ],
+    },
+  ]);
+  // Sparse HEX: two records with a 0x100-byte gap between them in one sector.
+  const rec = (addr: number, bytes: number[], type = 0) => {
+    const body = [bytes.length, (addr >> 8) & 0xff, addr & 0xff, type, ...bytes];
+    const sum = (256 - (body.reduce((a, b) => a + b, 0) % 256)) % 256;
+    return ':' + [...body, sum].map((b) => b.toString(16).padStart(2, '0').toUpperCase()).join('');
+  };
+  const hexText = [
+    rec(0, [0x08, 0x02], 4),
+    rec(0x0100, new Array(16).fill(0x11)),
+    rec(0x0200, new Array(16).fill(0x22)),
+    ':00000001FF',
+  ].join('\n');
+  const payloads = await parseMultiRegionHex(new TextEncoder().encode(hexText));
+  assert.equal(payloads.length, 1);
+  assert.ok(payloads[0]!.segments && payloads[0]!.segments.length === 2, 'gap must stay undefined as separate segments');
+  const { ok, plan, errors } = buildMultiRegionPlan(detection, payloads);
+  assert.equal(ok, true, errors.join('; '));
+
+  const fx = makeMultiAltFixture();
+  const sectorOff = 0x20000;
+  fx.intMem.fill(0x5a, sectorOff, sectorOff + 0x1000);
+  // 1) Persisted backup that fails read-back verification blocks erase.
+  const blocked = await executeMultiRegionDfu(fx.device, plan, () => {}, {
+    onBackup: async () => 'idb:fake',
+    verifyBackup: async () => false,
+  });
+  assert.equal(blocked.overallStatus, 'failed-before-erase');
+  assert.equal(fx.events.filter((e) => e.startsWith('erase:')).length, 0);
+  // 2) Backup handler returning no identifier also blocks erase.
+  const blocked2 = await executeMultiRegionDfu(fx.device, plan, () => {}, {
+    onBackup: async () => '',
+  });
+  assert.equal(blocked2.overallStatus, 'failed-before-erase');
+  assert.equal(fx.events.filter((e) => e.startsWith('erase:')).length, 0);
+  // 3) Verified persistence: defined runs written, gap preserved from device.
+  const res = await executeMultiRegionDfu(fx.device, plan, () => {}, {
+    onBackup: async () => 'idb:ok',
+    verifyBackup: async () => true,
+  });
+  assert.equal(res.overallStatus, 'complete-verified', res.recoveryGuidance);
+  assert.equal(fx.intMem[sectorOff + 0x100], 0x11);
+  assert.equal(fx.intMem[sectorOff + 0x200], 0x22);
+  assert.equal(fx.intMem[sectorOff + 0x180], 0x5a, 'sparse gap must keep original device content, not 0xFF');
+});
+
+test('mandatoryFlashProtection derives the bootloader floor from the verified geometry', () => {
+  const detection = detectDfuStorageLayout([
+    {
+      interfaceNumber: 0,
+      alternates: [
+        { alternateSetting: 0, interfaceClass: 254, interfaceSubclass: 1, interfaceProtocol: 2, interfaceName: '@Internal Flash /0x08000000/04*016Kg,01*064Kg,07*128Kg' },
+      ],
+    },
+  ]);
+  const m = mandatoryFlashProtection(detection);
+  assert.ok(!('error' in m), JSON.stringify(m));
+  assert.equal(m.processor, 'STM32F405');
+  assert.equal(m.bootloaderKiB, 32);
+  assert.equal(m.reserved[0]!.startAddress, 0x08000000);
+  assert.equal(m.reserved[0]!.endAddress, 0x08000000 + 32 * 1024);
+});
+
+test('mandatoryFlashProtection blocks layouts with no verified profile', () => {
+  const unknown = detectDfuStorageLayout([
+    {
+      interfaceNumber: 0,
+      alternates: [
+        { alternateSetting: 0, interfaceClass: 254, interfaceSubclass: 1, interfaceProtocol: 2, interfaceName: '@Internal Flash /0x08000000/02*128Kg' },
+      ],
+    },
+  ]);
+  const m1 = mandatoryFlashProtection(unknown);
+  assert.ok('error' in m1 && /no verified hardware profile/.test(m1.error), JSON.stringify(m1));
+
+  const noInternal = detectDfuStorageLayout([
+    {
+      interfaceNumber: 0,
+      alternates: [
+        { alternateSetting: 0, interfaceClass: 254, interfaceSubclass: 1, interfaceProtocol: 2, interfaceName: '@Option Bytes /0x1FFF7800/01*032Kg' },
+      ],
+    },
+  ]);
+  const m2 = mandatoryFlashProtection(noInternal);
+  assert.ok('error' in m2 && /cannot be verified/.test(m2.error), JSON.stringify(m2));
 });

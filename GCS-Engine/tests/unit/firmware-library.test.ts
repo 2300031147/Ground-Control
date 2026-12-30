@@ -229,6 +229,42 @@ describe('findCompatible + groupedByTarget', () => {
     expect(found[0]?.packageId).toBe(exact.packageId);
   });
 
+  it('findCompatible matches PX4 file-derived targets to catalog variants', async () => {
+    await svc.importBytes({
+      stack: 'px4', target: 'px4_fmu-v6', version: '1.16.0', fileName: 'px4_fmu-v6_default.px4',
+      bytes: Buffer.from('px4fw'), boardId: 9,
+    });
+    const byVariant = await svc.findCompatible({ stack: 'px4', target: 'FMUv6' });
+    expect(byVariant.map((p) => p.target)).toEqual(['px4_fmu-v6']);
+    // A conflicting recorded target never qualifies on board ID alone.
+    const byBoard = await svc.findCompatible({ stack: 'px4', target: 'SomethingElse', boardId: 9 });
+    expect(byBoard).toEqual([]);
+    const wrongBoard = await svc.findCompatible({ stack: 'px4', target: 'SomethingElse', boardId: 8 });
+    expect(wrongBoard).toEqual([]);
+  });
+
+  it('shared board IDs never qualify a conflicting target (RadioLink board 3)', async () => {
+    await svc.importBytes({
+      stack: 'radiolink', target: 'CrossFlight', version: '4.7.3', fileName: 'CrossFlight.apj',
+      bytes: Buffer.from('crossflight-fw'), boardId: 3, vehicleType: 'Copter',
+    });
+    await svc.importBytes({
+      stack: 'radiolink', target: 'CrossRace', version: '4.7.3', fileName: 'CrossRace.apj',
+      bytes: Buffer.from('crossrace-fw'), boardId: 3, vehicleType: 'Copter',
+    });
+    const flightOnly = await svc.findCompatible({ stack: 'radiolink', target: 'CrossFlight', boardId: 3, vehicleType: 'Copter' });
+    expect(flightOnly.map((p) => p.target)).toEqual(['CrossFlight']);
+    const raceOnly = await svc.findCompatible({ stack: 'radiolink', target: 'CrossRace', boardId: 3, vehicleType: 'Copter' });
+    expect(raceOnly.map((p) => p.target)).toEqual(['CrossRace']);
+    // Target-less board-ID query (guided picker before model selection)
+    // still lists both; the operator chooses by displayed target name.
+    const boardOnly = await svc.findCompatible({ stack: 'radiolink', target: 'unknown', boardId: 3 });
+    expect(boardOnly.map((p) => p.target).sort()).toEqual(['CrossFlight', 'CrossRace']);
+    // Vehicle type still filters conflicting packages.
+    const wrongVehicle = await svc.findCompatible({ stack: 'radiolink', target: 'CrossFlight', boardId: 3, vehicleType: 'Plane' });
+    expect(wrongVehicle).toEqual([]);
+  });
+
   it('rejects invalid hardware metadata on import', async () => {
     await expect(svc.importBytes({
       ...base, bytes: Buffer.from('x'), boardId: -3,

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { apiFetch } from '../api/gcsClient.ts';
 import { optionsFor, type Release, type Stack, type Package, type Probe } from '../planning/firmwareUpdate.ts';
 import { Section, base64 } from './Tools.tsx';
+import { LibraryPackagePicker, type LibraryPackageSummary } from './LibraryPackagePicker.tsx';
 export const post = <T,>(path: string, data: unknown) =>
   apiFetch<T>('/api/' + path, { method: 'POST', body: JSON.stringify(data) });
 export function ReleasePicker({
@@ -199,6 +200,39 @@ export function ReleasePicker({
             ? 'Check parameter compatibility before downgrading.'
             : 'Pre-release build. Use for bench testing only.'}
         </p>
+      )}
+      {!local && (model || boardId > 0) && (
+        <LibraryPackagePicker
+          stack={source}
+          target={model}
+          boardId={boardId}
+          {...(source === 'ardupilot' && family ? { vehicleType: family } : {})}
+          disabled={busy}
+          onUse={(pkg: LibraryPackageSummary) =>
+            stage(async () => {
+              if (pkg.boardId !== undefined && pkg.boardId !== boardId) {
+                throw Error('Cached package board ID differs from the connected controller. Refusing to use it.');
+              }
+              const data = await post<{ base64: string; package: { sha256: string } }>('firmware/library/package', {
+                packageId: pkg.packageId,
+              });
+              return {
+                base64: data.base64,
+                sha256: data.package.sha256,
+                integrity: 'Offline library package (SHA-256 verified by engine)',
+                imageSize: pkg.byteCount,
+                stack: source,
+                version: pkg.version,
+                family: pkg.vehicleType ?? (source === 'ardupilot' ? family : 'PX4'),
+                channel: 'Offline library',
+                model: pkg.target,
+                boardId: pkg.boardId ?? boardId,
+                ...(pkg.manufacturer ? { manufacturer: pkg.manufacturer } : {}),
+                ...(pkg.hardwareRevision ? { hardwareRevision: pkg.hardwareRevision } : {}),
+              };
+            })
+          }
+        />
       )}
       {tooLarge && <p role="alert">The selected image exceeds the detected flash capacity.</p>}
       <div className="tool-row">

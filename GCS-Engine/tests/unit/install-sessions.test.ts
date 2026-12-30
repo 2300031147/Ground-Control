@@ -24,6 +24,8 @@ class FakeRepo implements FirmwareInstallSessionRepository {
       phase?: string;
       verificationStatus?: string | null;
       lastError?: string | null;
+      interruptedFromPhase?: string | null;
+      applicationSerial?: string | null;
       updatedAtMs?: number;
     },
   ): void {
@@ -34,6 +36,8 @@ class FakeRepo implements FirmwareInstallSessionRepository {
       ...(patch.phase !== undefined ? { phase: patch.phase } : {}),
       ...(patch.verificationStatus !== undefined ? { verificationStatus: patch.verificationStatus } : {}),
       ...(patch.lastError !== undefined ? { lastError: patch.lastError } : {}),
+      ...(patch.interruptedFromPhase !== undefined ? { interruptedFromPhase: patch.interruptedFromPhase } : {}),
+      ...(patch.applicationSerial !== undefined ? { applicationSerial: patch.applicationSerial } : {}),
       updatedAtMs: patch.updatedAtMs ?? existing.updatedAtMs,
     });
   }
@@ -99,6 +103,35 @@ describe('FirmwareInstallSessionService.begin', () => {
     expect(rec.boardId).toBeNull();
     expect(rec.controllerSerial).toBeNull();
     expect(rec.firmwareVersion).toBeNull();
+    expect(rec.manufacturer).toBeNull();
+    expect(rec.hardwareRevision).toBeNull();
+    expect(rec.applicationSerial).toBeNull();
+  });
+
+  it('records the application-mode serial alongside the bootloader serial', () => {
+    const { repo, service } = makeService();
+    const rec = service.begin({ ...baseInput, controllerSerial: 'DFU-SER-1' });
+    service.noteApplicationSerial(rec.sessionId, 'APP-SER-2');
+    const stored = repo.getFirmwareInstallSession(rec.sessionId)!;
+    expect(stored.controllerSerial).toBe('DFU-SER-1');
+    expect(stored.applicationSerial).toBe('APP-SER-2');
+    // Either identity matches for recovery; a third serial conflicts.
+    expect(service.assertResumable(rec.sessionId, { controllerSerial: 'APP-SER-2' }).sessionId).toBe(rec.sessionId);
+    expect(() => service.assertResumable(rec.sessionId, { controllerSerial: 'OTHER-3' })).toThrow(GcsError);
+  });
+
+  it('persists manufacturer and hardware revision from the reviewed package', () => {
+    const { repo, service } = makeService();
+    const rec = service.begin({
+      ...baseInput,
+      manufacturer: 'CubePilot',
+      hardwareRevision: 'rev3',
+    });
+    expect(rec.manufacturer).toBe('CubePilot');
+    expect(rec.hardwareRevision).toBe('rev3');
+    const stored = repo.getFirmwareInstallSession(rec.sessionId)!;
+    expect(stored.manufacturer).toBe('CubePilot');
+    expect(stored.hardwareRevision).toBe('rev3');
   });
 });
 
@@ -127,15 +160,29 @@ describe('phase transitions', () => {
     const { service } = makeService();
     expect(() => service.setPhase('missing', 'erasing')).toThrow(GcsError);
   });
+
+  it('setPhase cannot forge completion', () => {
+    const { repo, service } = makeService();
+    const rec = service.begin(baseInput);
+    expect(() => service.setPhase(rec.sessionId, 'completed-verified'))
+      .toThrowError(expect.objectContaining({ code: 'VALIDATION_ERROR' }));
+    expect(() => service.setPhase(rec.sessionId, 'restart-requested', { verificationStatus: 'startup-verified:msp' }))
+      .toThrowError(expect.objectContaining({ code: 'VALIDATION_ERROR' }));
+    // Neither attempt changed the stored record.
+    expect(repo.getFirmwareInstallSession(rec.sessionId)?.phase).toBe('prepared');
+    expect(service.listIncomplete().map((r) => r.sessionId)).toContain(rec.sessionId);
+  });
 });
 
 describe('complete', () => {
-  it('marks completed-verified then clears the record', () => {
+  it('marks completed-verified and retains the record for restore binding', () => {
     const { repo, service } = makeService();
     const rec = service.begin(baseInput);
     const result = service.complete(rec.sessionId, 'startup-verified:telemetry');
     expect(result).toEqual({ cleared: true, sessionId: rec.sessionId });
-    expect(repo.getFirmwareInstallSession(rec.sessionId)).toBeNull();
+    const stored = repo.getFirmwareInstallSession(rec.sessionId)!;
+    expect(stored.phase).toBe('completed-verified');
+    expect(stored.verificationStatus).toBe('startup-verified:telemetry');
     expect(service.listIncomplete().map((r) => r.sessionId)).not.toContain(rec.sessionId);
   });
 
@@ -357,9 +404,38 @@ describe('detectInterrupted', () => {
     const marked = service.detectInterrupted(t0, 30 * 60 * 1000);
     expect(marked.map((r) => r.sessionId)).toEqual([stale.sessionId]);
     expect(marked[0]?.phase).toBe('interrupted');
-    expect(marked[0]?.recoveryGuidance).toMatch(/PARTIAL \/ INTERRUPTED/i);
+    expect(marked[0]?.interruptedFromPhase).toBe('prepared');
+    expect(marked[0]?.recoveryGuidance).toMatch(/stopped before erase in phase "prepared"/);
     expect(repo.getFirmwareInstallSession(stale.sessionId)?.phase).toBe('interrupted');
     expect(repo.getFirmwareInstallSession(fresh.sessionId)?.phase).toBe('prepared');
+  });
+
+  it('begin stores exact version and vehicle type', () => {
+    const { service } = makeService();
+    const rec = service.begin({ ...baseInput, firmwareVersion: '4.7.0', vehicleType: 'Copter' });
+    expect(rec.firmwareVersion).toBe('4.7.0');
+    expect(rec.vehicleType).toBe('Copter');
+    expect(rec.interruptedFromPhase).toBeNull();
+  });
+
+  it('restart interruption preserves the reached phase for guidance and assessment', () => {
+    const repo = new FakeRepo();
+    const t0 = 6_000_000;
+    const service = new FirmwareInstallSessionService(repo, { now: () => t0 });
+    const programmed = service.begin(baseInput);
+    service.setPhase(programmed.sessionId, 'restart-requested', { verificationStatus: 'flash-readback-verified' });
+    const partial = service.begin(baseInput);
+    service.setPhase(partial.sessionId, 'programming');
+    service.detectInterruptedOnFirstScan(t0);
+    const programmedRec = repo.getFirmwareInstallSession(programmed.sessionId)!;
+    expect(programmedRec.phase).toBe('interrupted');
+    expect(programmedRec.interruptedFromPhase).toBe('restart-requested');
+    expect(service.assessRecovery(programmed.sessionId, { controllerSerial: 'abc123' }).action).toBe('verify-startup');
+    const partialRec = repo.getFirmwareInstallSession(partial.sessionId)!;
+    expect(partialRec.interruptedFromPhase).toBe('programming');
+    expect(service.assessRecovery(partial.sessionId, { controllerSerial: 'abc123' }).action).toBe('controlled-reinstall');
+    expect(service.listIncomplete().find((r) => r.sessionId === programmed.sessionId)?.recoveryGuidance)
+      .toMatch(/written and verified/);
   });
 
   it('first scan after restart marks any active-phase leftover interrupted regardless of age, exactly once', () => {
@@ -410,7 +486,7 @@ describe('persistence round-trip through real migrations + repositories', () => 
       expect(listed.find((r) => r.sessionId === rec.sessionId)?.recoveryGuidance).toMatch(/INTERRUPTED/i);
 
       expect(service.complete(rec.sessionId, 'startup-verified:telemetry')).toEqual({ cleared: true, sessionId: rec.sessionId });
-      expect(repos.getFirmwareInstallSession(rec.sessionId)).toBeNull();
+      expect(repos.getFirmwareInstallSession(rec.sessionId)?.phase).toBe('completed-verified');
     } finally {
       storage.stop();
     }

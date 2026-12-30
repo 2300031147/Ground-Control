@@ -9,7 +9,6 @@ import {
 import {
   evaluateInavStartupOutcome,
   type InavProbeResponse,
-  type InavOutcomeClassification,
 } from '../planning/inavStartup.ts';
 import {
   isStartupConfirmedStatus,
@@ -51,7 +50,6 @@ function InterruptedSessionRecovery({ session: s }: { session: any }) {
   const [probePort, setProbePort] = useState('');
   const [probeNote, setProbeNote] = useState('');
   const [probeConfirmed, setProbeConfirmed] = useState(false);
-  const [probeStatus, setProbeStatus] = useState('startup-verified:msp');
   const [dismissChecked, setDismissChecked] = useState(false);
   const { run, busy, feedback } = useTask();
 
@@ -123,9 +121,7 @@ function InterruptedSessionRecovery({ session: s }: { session: any }) {
           target: s.target,
           boardId: s.boardId ? String(s.boardId) : undefined,
         });
-        const classification: InavOutcomeClassification = outcome.classification;
         setProbeConfirmed(outcome.firmware.state === 'confirmed');
-        setProbeStatus(classification === 'missing-sensors' ? 'startup-verified:msp-sensor-fault' : 'startup-verified:msp');
         setProbeNote(
           `${outcome.firmware.headline}: ${outcome.firmware.detail}` +
             (outcome.sensorHealth ? ` Sensor health: ${outcome.sensorHealth.headline}` : ''),
@@ -146,19 +142,23 @@ function InterruptedSessionRecovery({ session: s }: { session: any }) {
         boardId: s.boardId ? String(s.boardId) : undefined,
       });
       setProbeConfirmed(outcome.state === 'confirmed');
-      setProbeStatus('startup-verified:msp');
       setProbeNote(`${outcome.headline}: ${outcome.detail}`);
       return outcome.headline;
     });
 
   const complete = () =>
     run(async () => {
-      await post('firmware/install-sessions/complete-verified', {
+      // Backend verification gathers its own fresh evidence (telemetry or a
+      // backend MSP probe on this port) — a frontend assertion alone never
+      // completes the session.
+      const res = await post<{ verified: boolean; detail?: string }>('firmware/install-sessions/verify-complete', {
         sessionId: s.sessionId,
-        ...(recordedSerial || presented.trim() ? { controllerSerial: recordedSerial || presented.trim() } : {}),
-        verificationStatus: isMsp ? probeStatus : 'startup-verified:telemetry',
+        ...(isMsp && probePort ? { port: probePort } : {}),
       });
-      return 'Installation marked complete: expected firmware confirmed running on the intended controller.';
+      if (!res.verified) {
+        throw Error(`Backend startup verification did not confirm completion: ${res.detail ?? 'unconfirmed'}`);
+      }
+      return 'Installation marked complete: backend-verified startup on the intended controller.';
     });
 
   const dismiss = () =>

@@ -12,6 +12,7 @@ import type {
 import { ComponentParameterMetadataStore } from './component-metadata.js';
 import {
   buildRestorePlan,
+  classifyRestoreParameter,
   countRestorePlanStatuses,
   hashRestorePlan,
   RESTORE_VALUE_EPSILON,
@@ -21,6 +22,11 @@ import {
   type RestorePlanEntry,
 } from './restore.js';
 import { parseParameterXmlCatalog } from './xml-catalog.js';
+import {
+  canonicalFirmwareVersion,
+  sessionSerialMatches,
+  STARTUP_VERIFIED_STATUS_PREFIX,
+} from '../firmware-flash/install-sessions.js';
 
 export {
   classifyRestoreParameter,
@@ -140,6 +146,19 @@ export class ParameterService implements ManagedService {
     private readonly security: SecurityManager,
     private readonly repos: StorageRepositories,
     private readonly msFiles?: FileTransferMicroservice,
+    /**
+     * Backend-derived live controller identity: resolves the vehicle's
+     * current USB serial from its own link/device state (never from a
+     * client-supplied string). Return contract:
+     * - string: the live device's USB serial, resolved by the backend.
+     * - null: the link is not a local physical serial device (TCP /
+     *   simulator); no backend USB identity exists to compare, so only
+     *   the presented-serial check applies.
+     * - undefined: the link IS a local serial device but its serial
+     *   could not be resolved. Restoration of a backup that recorded a
+     *   device serial is blocked in this case.
+     */
+    private readonly liveDeviceSerialResolver?: (vehicleKey: VehicleKey) => Promise<string | null | undefined>,
   ) {}
 
   async loadComponentMetadataFromMavftp(vehicleKey: VehicleKey, mftpUriOrPath: string): Promise<number> {
@@ -506,6 +525,95 @@ export class ParameterService implements ManagedService {
     throw new GcsError('VALIDATION_ERROR', 'Backup belongs to another vehicle');
   }
 
+  /**
+   * Backend-enforced live identity gate shared by every restoration write
+   * path (guided applyRestore and the legacy restoreBackup). When the
+   * backup recorded a device serial, the backend must establish that the
+   * currently connected controller is that same physical device:
+   * - resolved and different -> blocked (CONFLICT);
+   * - serial link but serial unresolvable -> blocked (PRECONDITION_FAILED);
+   * - non-serial link (resolver null) or no resolver wired -> the
+   *   presented-serial check in assertBackupIdentity is the only evidence.
+   * Backups without a recorded serial have no device identity to enforce.
+   */
+  private async assertLiveRestoreIdentity(
+    vehicleKey: VehicleKey,
+    backup: ParameterBackupRecord,
+  ): Promise<string | null | undefined> {
+    if (!backup.deviceSerial || !this.liveDeviceSerialResolver) return undefined;
+    const liveSerial = await this.liveDeviceSerialResolver(vehicleKey).catch(() => undefined);
+    if (liveSerial === null) return null;
+    if (liveSerial === undefined) {
+      throw new GcsError(
+        'PRECONDITION_FAILED',
+        `Live controller identity cannot be established for serial device '${backup.deviceSerial}'. Restoration blocked.`,
+      );
+    }
+    if (liveSerial.toLowerCase() !== backup.deviceSerial.toLowerCase()) {
+      throw new GcsError(
+        'CONFLICT',
+        `Live controller serial '${liveSerial}' does not match the backup device serial '${backup.deviceSerial}'. Restoration blocked.`,
+      );
+    }
+    return liveSerial;
+  }
+
+  /**
+   * Post-firmware restoration binding: when the backup was taken under a
+   * different firmware version than the one now running, restoration is
+   * only allowed against a backend-verified installation session for the
+   * same physical controller. Same-firmware restoration (the normal
+   * authorized workflow) needs no session. The verified-session record is
+   * backend-held evidence — serial at install time, firmware identity and
+   * startup verification result — independent of any client assertion.
+   */
+  private assertPostFirmwareRestoreBinding(
+    vehicleKey: VehicleKey,
+    backup: ParameterBackupRecord,
+    installSessionId?: string,
+    liveSerial?: string | null | undefined,
+  ): void {
+    const backupVersion = canonicalFirmwareVersion(backup.firmwareVersion);
+    if (!backupVersion) return;
+    const session = this.vehicles.getSession(vehicleKey);
+    const liveVersion = canonicalFirmwareVersion(session.identity.firmwareVersion?.formatted);
+    if (backupVersion === liveVersion) return;
+    const block = (reason: string) => {
+      throw new GcsError('PRECONDITION_FAILED', `${reason} Post-firmware restoration blocked.`);
+    };
+    if (!installSessionId) {
+      block(`Backup firmware '${backup.firmwareVersion}' differs from the running firmware '${session.identity.firmwareVersion?.formatted ?? 'unknown'}' and no verified installation session was presented.`);
+    }
+    const rec = this.repos.getFirmwareInstallSession(installSessionId!);
+    if (!rec) block(`Verified installation session '${installSessionId}' was not found.`);
+    if (rec!.phase !== 'completed-verified' || !rec!.verificationStatus?.startsWith(STARTUP_VERIFIED_STATUS_PREFIX)) {
+      block(`Installation session '${installSessionId}' is not backend-verified (phase ${rec!.phase}).`);
+    }
+    if (backup.deviceSerial && !sessionSerialMatches(rec!, backup.deviceSerial)) {
+      block(`Backup controller serial '${backup.deviceSerial}' does not match the verified installation session controller '${rec!.controllerSerial ?? rec!.applicationSerial ?? 'unknown'}'.`);
+    }
+    if (typeof liveSerial === 'string' && (rec!.controllerSerial || rec!.applicationSerial) &&
+        !sessionSerialMatches(rec!, liveSerial)) {
+      block(`Live controller serial '${liveSerial}' does not match the verified installation session controller '${rec!.controllerSerial ?? rec!.applicationSerial}'.`);
+    }
+    const recVersion = canonicalFirmwareVersion(rec!.firmwareVersion);
+    if (recVersion && liveVersion && recVersion !== liveVersion) {
+      block(`Verified installation session firmware '${rec!.firmwareVersion}' does not match the running firmware.`);
+    }
+  }
+
+  /** Firmware-family gate shared by every restoration write path. */
+  private assertRestoreFamilyCompatible(vehicleKey: VehicleKey, backup: ParameterBackupRecord): void {
+    const session = this.vehicles.getSession(vehicleKey);
+    const currentFamily = session.adapter.family ?? session.identity.firmwareFamily ?? null;
+    if (backup.firmwareFamily && currentFamily && backup.firmwareFamily !== currentFamily) {
+      throw new GcsError(
+        'PRECONDITION_FAILED',
+        `Firmware compatibility cannot be established: backup firmware family '${backup.firmwareFamily}' differs from current '${currentFamily}'. Restoration blocked.`,
+      );
+    }
+  }
+
   compareParameters(
     sourceA: { vehicleKey?: VehicleKey; backupId?: string },
     sourceB: { vehicleKey?: VehicleKey; backupId?: string },
@@ -534,7 +642,8 @@ export class ParameterService implements ManagedService {
     backupId: string,
     auth: AuthorizationContext,
     deviceSerial?: string,
-  ): Promise<{ restored: string[]; skippedReadOnly: string[]; failed: Array<{ name: string; error: string }> }> {
+    installSessionId?: string,
+  ): Promise<{ restored: string[]; skippedReadOnly: string[]; skippedExcluded: string[]; failed: Array<{ name: string; error: string }> }> {
     this.security.assertAuthorized(auth, `param_restore:${backupId}`, vehicleKey);
     const backup = this.repos.getParameterBackup(backupId);
     if (!backup) {
@@ -543,14 +652,30 @@ export class ParameterService implements ManagedService {
     const session = this.vehicles.getSession(vehicleKey);
 
     this.assertBackupIdentity(backup, vehicleKey, deviceSerial);
+    // Same backend gates as the guided restore path: firmware family must
+    // match, the live controller identity must be established when the
+    // backup recorded a device serial, and the current parameter set must
+    // be completely synced before anything is written.
+    this.assertRestoreFamilyCompatible(vehicleKey, backup);
+    const liveSerial = await this.assertLiveRestoreIdentity(vehicleKey, backup);
+    this.assertPostFirmwareRestoreBinding(vehicleKey, backup, installSessionId, liveSerial);
+    this.assertCompleteSyncForBackup(vehicleKey);
+    this.createBackup(vehicleKey, 'Before legacy parameter restore');
     const restored: string[] = [];
     const skippedReadOnly: string[] = [];
+    const skippedExcluded: string[] = [];
     const failed: Array<{ name: string; error: string }> = [];
 
     for (const [name, entry] of Object.entries(backup.params)) {
       const meta = session.adapter.getParameterMetadata(name);
       if (meta?.readOnly) {
         skippedReadOnly.push(name);
+        continue;
+      }
+      // Guided-restore policy applies here too: identity, calibration,
+      // actuator and safety parameters are never written by a restore.
+      if (classifyRestoreParameter(name).category !== 'general') {
+        skippedExcluded.push(name);
         continue;
       }
       const cur = session.parameterCache.get(name);
@@ -565,7 +690,7 @@ export class ParameterService implements ManagedService {
       }
     }
 
-    return { restored, skippedReadOnly, failed };
+    return { restored, skippedReadOnly, skippedExcluded, failed };
   }
 
   /**
@@ -652,7 +777,7 @@ export class ParameterService implements ManagedService {
     selectedNames: readonly string[] | undefined,
     revision: string,
     auth: AuthorizationContext,
-    options?: { includeCategories?: readonly RestoreParameterCategory[]; deviceSerial?: string },
+    options?: { includeCategories?: readonly RestoreParameterCategory[]; deviceSerial?: string; installSessionId?: string },
   ): Promise<RestorationReport> {
     const startedAtMs = Date.now();
     this.security.assertAuthorized(auth, `param_restore:${backupId}`, vehicleKey);
@@ -662,6 +787,23 @@ export class ParameterService implements ManagedService {
     });
     if (fresh.revision !== revision || this.importing.has(vehicleKey)) {
       throw new GcsError('CONFLICT', 'Review the current parameter changes before applying');
+    }
+    // Firmware compatibility must be established, not merely previewed:
+    // a family mismatch blocks the write entirely.
+    if (fresh.backupFamily && fresh.currentFamily && fresh.backupFamily !== fresh.currentFamily) {
+      throw new GcsError(
+        'PRECONDITION_FAILED',
+        `Firmware compatibility cannot be established: backup firmware family '${fresh.backupFamily}' differs from current '${fresh.currentFamily}'. Restoration blocked.`,
+      );
+    }
+    // Backend-derived live identity (shared with the legacy restore path):
+    // a mismatch — or an unresolvable serial on a serial link — blocks.
+    const backupRecord = this.repos.getParameterBackup(backupId);
+    const liveSerial = backupRecord
+      ? await this.assertLiveRestoreIdentity(vehicleKey, backupRecord)
+      : undefined;
+    if (backupRecord) {
+      this.assertPostFirmwareRestoreBinding(vehicleKey, backupRecord, options?.installSessionId, liveSerial);
     }
     this.checkWrite(vehicleKey);
     const safetyBackupId = this.createBackup(vehicleKey, 'Before guided parameter restore').backupId;

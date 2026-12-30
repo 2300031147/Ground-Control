@@ -46,6 +46,35 @@ export const firmwareInstallPhaseSchema = z.enum([
  */
 export const STARTUP_VERIFIED_STATUS_PREFIX = 'startup-verified';
 
+/**
+ * Canonical firmware version identity: release series plus prerelease kind
+ * ('4.7.3-beta1' and telemetry's '4.7.3-beta' canonicalize alike;
+ * '-official' collapses to the bare series). Sessions store the exact
+ * reviewed string; comparisons canonicalize both sides.
+ */
+/**
+ * A presented USB serial matches a session when it equals either recorded
+ * identity: the bootloader/DFU-mode serial from begin() or the
+ * application-mode serial observed after reboot.
+ */
+export function sessionSerialMatches(
+  rec: Pick<FirmwareInstallSessionRecord, 'controllerSerial' | 'applicationSerial'>,
+  presented?: string | null,
+): boolean {
+  if (!presented) return false;
+  const p = presented.trim().toLowerCase();
+  return [rec.controllerSerial, rec.applicationSerial].some(
+    (s) => !!s && s.toLowerCase() === p,
+  );
+}
+
+export function canonicalFirmwareVersion(raw?: string | null): string | undefined {
+  const m = raw?.match(/(\d+\.\d+\.\d+)(?:-([0-9A-Za-z.-]+))?/);
+  if (!m) return undefined;
+  const tag = m[2]?.toLowerCase().replace(/\d+$/, '').replace(/\.+$/, '');
+  return tag && tag !== 'official' ? `${m[1]}-${tag}` : m[1];
+}
+
 const optionalTrimmed = z
   .string()
   .trim()
@@ -61,11 +90,15 @@ export const beginFirmwareInstallSessionSchema = z.strictObject({
     (v) => (v === undefined ? undefined : String(v)),
   ),
   controllerSerial: optionalTrimmed,
+  applicationSerial: optionalTrimmed,
   firmwareSha256: z
     .string()
     .trim()
     .regex(/^[0-9a-f]{64}$/i, 'firmwareSha256 must be 64 hex characters'),
   firmwareVersion: optionalTrimmed,
+  vehicleType: optionalTrimmed,
+  manufacturer: optionalTrimmed,
+  hardwareRevision: optionalTrimmed,
 });
 
 export const updateFirmwareInstallSessionSchema = z.strictObject({
@@ -91,6 +124,8 @@ export interface FirmwareInstallSessionRepository {
       phase?: string;
       verificationStatus?: string | null;
       lastError?: string | null;
+      interruptedFromPhase?: string | null;
+      applicationSerial?: string | null;
       updatedAtMs?: number;
     },
   ): void;
@@ -170,13 +205,20 @@ function errorMessage(error: unknown): string {
  * Resume always requires fresh operator confirmation through the install
  * wizard; this guidance only tells the operator what to inspect or redo.
  */
+/** Phase to reason about: for restart-interrupted records, the phase the
+ * install had actually reached before the application died. */
+export function effectiveInstallPhase(rec: FirmwareInstallSessionRecord): string {
+  return rec.phase === 'interrupted' && rec.interruptedFromPhase ? rec.interruptedFromPhase : rec.phase;
+}
+
 export function firmwareInstallRecoveryGuidance(rec: FirmwareInstallSessionRecord): string {
   const target = [rec.kind, rec.stack, rec.target].filter(Boolean).join(' ');
   const fw = rec.firmwareVersion ? ` (firmware ${rec.firmwareVersion}, sha256 ${rec.firmwareSha256.slice(0, 12)}…)` : '';
-  switch (rec.phase as FirmwareInstallPhase) {
+  const phase = effectiveInstallPhase(rec);
+  switch (phase as FirmwareInstallPhase) {
     case 'prepared':
     case 'failed-before-erase':
-      return `Install of ${target}${fw} stopped before erase in phase "${rec.phase}". No flash was erased for this session. Inspect the controller connection and retry from the firmware install wizard; operator confirmation is required before any erase.`;
+      return `Install of ${target}${fw} stopped before erase in phase "${phase}". No flash was erased for this session. Inspect the controller connection and retry from the firmware install wizard; operator confirmation is required before any erase.`;
     case 'restart-requested':
       return `Install of ${target}${fw} was written and verified and a restart was requested, but completion was never confirmed. Do not reflash blindly: reconnect, inspect the running firmware/version via telemetry, and only reinstall from the wizard if it does not match.`;
     case 'completed-verified':
@@ -188,9 +230,9 @@ export function firmwareInstallRecoveryGuidance(rec: FirmwareInstallSessionRecor
     case 'verifying':
     case 'failed-after-erase':
     case 'interrupted':
-      return `PARTIAL / INTERRUPTED INSTALLATION of ${target}${fw} in phase "${rec.phase}" — DO NOT fly on this controller. Keep it in bootloader/DFU mode, read back / compare flash against sha256 ${rec.firmwareSha256} where the transport allows, then reinstall the complete verified image from the firmware install wizard with fresh operator confirmation. Never auto-resume an erase.${rec.lastError ? ` Last error: ${rec.lastError}` : ''}`;
+      return `PARTIAL / INTERRUPTED INSTALLATION of ${target}${fw} in phase "${phase}" — DO NOT fly on this controller. Keep it in bootloader/DFU mode, read back / compare flash against sha256 ${rec.firmwareSha256} where the transport allows, then reinstall the complete verified image from the firmware install wizard with fresh operator confirmation. Never auto-resume an erase.${rec.lastError ? ` Last error: ${rec.lastError}` : ''}`;
     default:
-      return `Install of ${target}${fw} is incomplete in phase "${rec.phase}". Inspect the controller and reinstall from the firmware install wizard with fresh operator confirmation; never auto-resume an erase.`;
+      return `Install of ${target}${fw} is incomplete in phase "${phase}". Inspect the controller and reinstall from the firmware install wizard with fresh operator confirmation; never auto-resume an erase.`;
   }
 }
 
@@ -233,8 +275,13 @@ export class FirmwareInstallSessionService {
       target: data.target ?? null,
       boardId: data.boardId ?? null,
       controllerSerial: data.controllerSerial ?? null,
+      applicationSerial: data.applicationSerial ?? null,
       firmwareSha256: data.firmwareSha256.toLowerCase(),
       firmwareVersion: data.firmwareVersion ?? null,
+      vehicleType: data.vehicleType ?? null,
+      manufacturer: data.manufacturer ?? null,
+      hardwareRevision: data.hardwareRevision ?? null,
+      interruptedFromPhase: null,
       phase: 'prepared',
       verificationStatus: null,
       lastError: null,
@@ -251,6 +298,21 @@ export class FirmwareInstallSessionService {
     details?: { verificationStatus?: string; lastError?: string | Error },
   ): FirmwareInstallSessionRecord {
     const parsedPhase = parseOrValidationError(firmwareInstallPhaseSchema, phase, 'Invalid firmware install phase');
+    // Completion is reserved for complete(): a generic phase update must
+    // never forge a verified install, and the startup-verified evidence
+    // prefix is only accepted through complete() after backend checks.
+    if (parsedPhase === 'completed-verified') {
+      throw new GcsError(
+        'VALIDATION_ERROR',
+        'Phase "completed-verified" cannot be set directly; completion requires backend startup verification (install-sessions/verify-complete).',
+      );
+    }
+    if (details?.verificationStatus?.startsWith(STARTUP_VERIFIED_STATUS_PREFIX)) {
+      throw new GcsError(
+        'VALIDATION_ERROR',
+        `Verification status "${STARTUP_VERIFIED_STATUS_PREFIX}..." is reserved for backend-confirmed completion; record progress via phase only.`,
+      );
+    }
     this.requireSession(sessionId);
     this.repo.updateFirmwareInstallSession(sessionId, {
       phase: parsedPhase,
@@ -273,9 +335,10 @@ export class FirmwareInstallSessionService {
   }
 
   /**
-   * Mark the session `completed-verified`, then clear (delete) the record.
-   * The phase write makes the intent durable before deletion in case the
-   * process dies between the two steps.
+   * Mark the session `completed-verified`. The record is RETAINED (phase
+   * `completed-verified` is excluded from incomplete-session listings) so
+   * post-firmware configuration restoration can bind itself to this exact
+   * backend-verified installation and physical controller afterwards.
    *
    * Only startup-verification evidence may complete an install: the status
    * must start with `startup-verified` (e.g. `startup-verified:msp`,
@@ -301,7 +364,6 @@ export class FirmwareInstallSessionService {
       verificationStatus: parsed.verificationStatus,
       updatedAtMs: this.now(),
     });
-    this.repo.deleteFirmwareInstallSession(sessionId);
     return { cleared: true, sessionId };
   }
 
@@ -357,9 +419,9 @@ export class FirmwareInstallSessionService {
     const rec = this.requireSession(sessionId);
     const guidance = firmwareInstallRecoveryGuidance(rec);
     const serialMismatch = !!(
-      rec.controllerSerial &&
+      (rec.controllerSerial || rec.applicationSerial) &&
       presented.controllerSerial &&
-      rec.controllerSerial.toLowerCase() !== presented.controllerSerial.trim().toLowerCase()
+      !sessionSerialMatches(rec, presented.controllerSerial)
     );
     const boardMismatch = !!(
       rec.boardId &&
@@ -369,7 +431,7 @@ export class FirmwareInstallSessionService {
     );
     const identityStatus: FirmwareInstallIdentityStatus = serialMismatch || boardMismatch
       ? 'mismatch'
-      : rec.controllerSerial
+      : rec.controllerSerial || rec.applicationSerial
         ? presented.controllerSerial
           ? 'matched'
           : 'unconfirmed'
@@ -398,7 +460,7 @@ export class FirmwareInstallSessionService {
         ],
       };
     }
-    switch (rec.phase as FirmwareInstallPhase) {
+    switch (effectiveInstallPhase(rec) as FirmwareInstallPhase) {
       case 'cleared':
         return { ...base, action: 'already-cleared', canCompleteOnStartupVerification: false, steps: ['This record was already cleared by the operator without startup verification. No recovery action remains.'] };
       case 'restart-requested':
@@ -453,22 +515,36 @@ export class FirmwareInstallSessionService {
   }
 
   /**
+   * Record the application-mode USB serial observed after reboot (it often
+   * differs from the DFU/bootloader serial recorded at begin). Both
+   * identities are preserved on the record for recovery matching.
+   */
+  noteApplicationSerial(sessionId: string, serial?: string | null): void {
+    if (!serial) return;
+    const rec = this.requireSession(sessionId);
+    if (rec.applicationSerial === serial) return;
+    this.repo.updateFirmwareInstallSession(sessionId, { applicationSerial: serial, updatedAtMs: this.now() });
+  }
+
+  /**
    * Guard against restoring/installing onto a different controller: when the
    * record carries a controller serial / board id and the presented identity
    * carries the same field with a different value, throw CONFLICT. Identity
    * fields absent from `presented` are not compared (the caller cannot
    * attest to them), but a present-and-different value always blocks.
+   * A presented serial matches when it equals EITHER recorded identity
+   * (bootloader-mode or application-mode USB serial).
    */
   assertResumable(sessionId: string, presented: PresentedControllerIdentity = {}): FirmwareInstallSessionRecord {
     const rec = this.requireSession(sessionId);
     if (
-      rec.controllerSerial &&
+      (rec.controllerSerial || rec.applicationSerial) &&
       presented.controllerSerial &&
-      rec.controllerSerial.toLowerCase() !== presented.controllerSerial.trim().toLowerCase()
+      !sessionSerialMatches(rec, presented.controllerSerial)
     ) {
       throw new GcsError(
         'CONFLICT',
-        `Firmware install session ${sessionId} belongs to controller ${rec.controllerSerial}, not presented controller ${presented.controllerSerial}. Refusing to restore to a different controller.`,
+        `Firmware install session ${sessionId} belongs to controller ${rec.controllerSerial ?? rec.applicationSerial}, not presented controller ${presented.controllerSerial}. Refusing to restore to a different controller.`,
       );
     }
     if (
@@ -493,7 +569,7 @@ export class FirmwareInstallSessionService {
    */
   resumeGuidance(sessionId: string, presented: PresentedControllerIdentity = {}): FirmwareInstallResumeGuidance {
     const rec = this.assertResumable(sessionId, presented);
-    switch (rec.phase as FirmwareInstallPhase) {
+    switch (effectiveInstallPhase(rec) as FirmwareInstallPhase) {
       case 'prepared':
       case 'failed-before-erase':
         return { action: 'inspect-first', guidance: firmwareInstallRecoveryGuidance(rec) };
@@ -525,8 +601,14 @@ export class FirmwareInstallSessionService {
     for (const rec of this.repo.listFirmwareInstallSessions({ incompleteOnly: true })) {
       if (!(ACTIVE_PHASES as readonly string[]).includes(rec.phase)) continue;
       if (nowMs - rec.updatedAtMs < staleMs) continue;
-      this.repo.updateFirmwareInstallSession(rec.sessionId, { phase: 'interrupted', updatedAtMs: nowMs });
-      const updated = this.repo.getFirmwareInstallSession(rec.sessionId) ?? { ...rec, phase: 'interrupted', updatedAtMs: nowMs };
+      // Preserve the phase the session was actually in: recovery guidance
+      // distinguishes interrupted programming from firmware that finished
+      // programming and only awaits startup verification.
+      this.repo.updateFirmwareInstallSession(rec.sessionId, {
+        phase: 'interrupted', interruptedFromPhase: rec.phase, updatedAtMs: nowMs,
+      });
+      const updated = this.repo.getFirmwareInstallSession(rec.sessionId) ??
+        { ...rec, phase: 'interrupted', interruptedFromPhase: rec.phase, updatedAtMs: nowMs };
       marked.push({ ...updated, recoveryGuidance: firmwareInstallRecoveryGuidance(updated) });
     }
     return marked;

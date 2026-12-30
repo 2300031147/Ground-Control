@@ -87,6 +87,43 @@ test('rebootStatus never silently picks one of two controllers sharing a serial 
   assert.match(msg!, /exact USB port/);
 });
 
+test('rebootStatus skips unspecified family/board expectations instead of mismatching', () => {
+  const base: Installed = {
+    started: 200,
+    serial: 'N',
+    image: {
+      boardId: 0, version: '', stack: 'ardupilot', model: '',
+      imageSize: 44, channel: '', family: '', integrity: '', sha256: '',
+    },
+  };
+  const vehicle: Vehicle = {
+    armed: false,
+    firstSeenAtMs: 210,
+    heartbeatAgeMs: 100,
+    connectionStatus: 'connected',
+    identity: {
+      vehicleKey: 'test',
+      mavType: 1,
+      componentId: 1,
+      autopilotCode: 3,
+      firmwareFamily: 'ardupilot',
+      linkId: 'new',
+      firmwareVersion: { major: 4, minor: 7, patch: 3, formatted: '4.7.3-official', releaseType: 'official' },
+      hardware: { apjBoardId: 56 },
+    },
+  };
+  const ports = [{ radio: false, linkId: 'new', path: 'COM8' }];
+  const devices = [{ path: 'COM8', serialNumber: 'N', vendorId: 'fff0' }];
+  const unknown = rebootStatus(base, devices, ports, [vehicle])!;
+  assert.match(unknown, /no release number to compare/);
+  assert.equal(isStartupConfirmedStatus(unknown), false);
+  // With a known version (family/board still unspecified), version+stack+serial confirm.
+  const versioned = { ...base, image: { ...base.image, version: '4.7.3' } };
+  const confirmed = rebootStatus(versioned, devices, ports, [vehicle])!;
+  assert.match(confirmed, /Running version confirmed/);
+  assert.equal(isStartupConfirmedStatus(confirmed), true);
+});
+
 test('isStartupConfirmedStatus accepts only the fully-confirmed reboot outcome', () => {
   assert.equal(isStartupConfirmedStatus('Running version confirmed · 4.7.3-official'), true);
   assert.equal(isStartupConfirmedStatus('Running version confirmed · 4.7.3-official. Board ID unavailable after restart.'), true);

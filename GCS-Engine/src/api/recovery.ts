@@ -80,6 +80,12 @@ const review = z.strictObject({
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
   base64: z.base64(),
   confirmBench: z.literal(true),
+  // Reviewed package identity, recorded on the persistent install session.
+  version: z.string().trim().max(32).optional(),
+  family: z.string().trim().min(1).max(64).optional(),
+  stack: z.enum(['ardupilot', 'px4', 'radiolink']).optional(),
+  manufacturer: z.string().trim().min(1).max(64).optional(),
+  hardwareRevision: z.string().trim().min(1).max(64).optional(),
 });
 const execute = z.strictObject({
   ticket: z.uuid(),
@@ -317,6 +323,22 @@ export class Recovery {
 
     if (!device?.vendorId || !classifyUsb(device).recoveryEligible || g.connections.serialInUse(device.path))
       throw new GcsError('PRECONDITION_FAILED', 'Reconnect the selected USB controller in bootloader mode.');
+    // Backend identity enforcement (never trust the frontend alone): a
+    // changed serial is accepted only with verified same-port topology or
+    // explicit operator confirmation of this exact port. Matching board ID
+    // after probing is necessary but never sufficient by itself.
+    if (reidentifiedBy) {
+      const initial = session.initialTopology;
+      const topologyKey = (d: { locationId?: string; pnpId?: string }) => d.locationId || d.pnpId;
+      const topologyMatches = !!initial && !!topologyKey(initial) &&
+        topologyKey(initial) === topologyKey(device);
+      if (!topologyMatches && !confirmIdentity) {
+        throw new GcsError(
+          'CONFLICT',
+          'The controller serial changed after reboot and same-port topology could not be verified. Confirm this exact physical controller with the operator before re-identification.',
+        );
+      }
+    }
     // Duplicate serials: only the operator-confirmed exact port may proceed, and its
     // USB topology (locationId) must still match the confirmed initial device when known.
     // Begin-time confirmation covered the pre-reboot device selection; a post-reboot
@@ -369,6 +391,15 @@ export class Recovery {
     geometry: { boardRev: number; blRev: number; flashSize: number; externalCapacity?: number };
     guidedAction?: 'update' | 'reinstall';
     radioLink?: RadioLinkSelection;
+    /** Normalized reviewed-package version (x.y.z) recorded at inspect time. */
+    firmwareVersion?: string;
+    /** Reviewed vehicle type/family (e.g. Copter), when the package declares one. */
+    vehicleType?: string;
+    /** Reviewed package provenance from the offline library, when declared. */
+    manufacturer?: string;
+    hardwareRevision?: string;
+    /** Reviewed firmware family hint (ardupilot/px4/radiolink), when declared. */
+    stackHint?: 'ardupilot' | 'px4' | 'radiolink';
     bytes: Buffer;
     boardId: number;
   };
@@ -603,12 +634,21 @@ export class Recovery {
         ? undefined
         : g.installSessions.begin({
             kind: 'serial',
-            stack: vendor ? 'radiolink' : String(image.format),
+            // Normalized firmware family (never the raw container format).
+            stack: vendor
+              ? 'radiolink'
+              : (previous?.stackHint ?? (image.format === 'apj' ? 'ardupilot' : String(image.format))),
             target: image.description ?? undefined,
             boardId: String(b?.boardId ?? previous!.boardId),
             controllerSerial: device.serialNumber,
+            // Application-mode serial is unknown while in the bootloader;
+            // backend verification records it on success.
+            applicationSerial: undefined,
             firmwareSha256: digest,
-            firmwareVersion: undefined,
+            firmwareVersion: previous?.firmwareVersion,
+            vehicleType: previous?.vehicleType,
+            manufacturer: previous?.manufacturer,
+            hardwareRevision: previous?.hardwareRevision,
           });
       const result = await g.firmwareFlash.flashFirmware({
         portPath: path,
@@ -673,6 +713,18 @@ export class Recovery {
         bytes,
         radioLink: selection,
         boardId: image.boardId,
+        firmwareVersion: (() => {
+          const v = b?.version?.trim().replace(/^v/i, '');
+          // Preserve the exact reviewed version including prerelease
+          // identifiers (4.7.3-beta1, 1.17.0-rc2). Backend startup
+          // verification canonicalizes both sides for comparison, but the
+          // session record keeps the exact string for recovery guidance.
+          return v && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(v) ? v : undefined;
+        })(),
+        vehicleType: b?.family,
+        manufacturer: b?.manufacturer,
+        hardwareRevision: b?.hardwareRevision,
+        stackHint: b?.stack,
       };
       this.state = matched ? 'matched' : 'review';
       return {

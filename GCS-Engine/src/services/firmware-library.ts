@@ -663,7 +663,23 @@ export class FirmwareLibraryService {
     assertOptionalLabel(input.hardwareRevision, 'hardwareRevision');
     assertOptionalLabel(input.vehicleType, 'vehicleType');
     assertOptionalLabel(input.mcu, 'mcu');
-    const packages = await this.repo.listPackages({ stack: input.stack, target: input.target });
+    // Target identity is normalized so catalog variant names (FMUv6) match
+    // library targets derived from download file names (px4_fmu-v6) — that
+    // normalized equality is the verified-alias check. A board ID match
+    // alone NEVER qualifies a package whose recorded target conflicts with
+    // the requested target: several products share one board ID (notably
+    // RadioLink CrossFlight/CrossRace on board 3), so target identity is
+    // required wherever a real target is known. Only the target-less
+    // board-ID query (legacy sentinel 'unknown' from the guided picker
+    // before model selection) qualifies by board ID alone, and there the
+    // operator picks the exact model from the displayed target names.
+    const normTarget = (t: string) =>
+      t.toLowerCase().replace(/^px4_/, '').replace(/[^a-z0-9]/g, '');
+    const wanted = normTarget(input.target);
+    const targetlessQuery = wanted === '' || wanted === 'unknown';
+    const packages = (await this.repo.listPackages({ stack: input.stack })).filter((p) =>
+      normTarget(p.target) === wanted ||
+      (targetlessQuery && input.boardId !== undefined && p.boardId === input.boardId));
     const sameLabel = (a: string | undefined, b: string | undefined) =>
       a === undefined || b === undefined || a.toLowerCase() === b.toLowerCase();
     // Recorded metadata that contradicts the connected controller excludes the

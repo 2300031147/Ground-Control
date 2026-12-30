@@ -78,7 +78,11 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
                   throw Error('Cached package board ID differs from the connected controller. Refusing to use it.');
                 if (!live.current) return;
                 onPackage(
-                  { base64: data.base64, boardId, sha256: data.package.sha256 },
+                  {
+                    base64: data.base64, boardId, sha256: data.package.sha256,
+                    version: data.package.version, family: data.package.vehicleType,
+                    manufacturer: data.package.manufacturer, hardwareRevision: data.package.hardwareRevision,
+                  },
                   data.package.fileName,
                 );
                 return { source: 'offline library (SHA-256 verified)', boardId, sha256: data.package.sha256 };
@@ -150,7 +154,10 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
                 });
                 if (image.boardId !== boardId) throw Error('Wrong board ID');
                 if (!live.current) return;
-                onPackage(image, model.board + '-' + model.family + '.apj');
+                onPackage(
+                  { ...image, version: version || image.version, family: model.family },
+                  model.board + '-' + model.family + '.apj',
+                );
                 download(
                   model.board + '-' + model.family + '-' + (version || 'stable') + '.apj',
                   image.base64,
@@ -217,7 +224,7 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
                     )
                       throw Error('Release changed. Reload the catalog.');
                     if (!live.current) return;
-                    onPackage(image, file);
+                    onPackage({ ...image, version: catalog.release }, file);
                     download(catalog.release + '-' + file, image.base64, true);
                     return { source: image.url, boardId, sha256: image.sha256 };
                   })
@@ -253,7 +260,7 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
                   if (image.boardId !== boardId || image.sha256 !== sha256)
                     throw Error('Board or checksum mismatch.');
                   if (!live.current) return;
-                  onPackage(image, legacy.file);
+                  onPackage({ ...image, version: release }, legacy.file);
                   download(release + '-' + legacy.file, image.base64, true);
                   return { source: image.url, boardId, sha256 };
                 })

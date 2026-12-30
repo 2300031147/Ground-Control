@@ -205,10 +205,13 @@ interface EraseReviewProps {
   locked: boolean;
   run: any;
   invalidate: any;
-  secure: (confirmed: boolean) => void;
+  /** Reports a completed write to the persistent parent, which owns the
+   *  post-installation verification panel. This component unmounts when
+   *  the review is invalidated, so it must not hold verification state. */
+  onInstalled: (info: { started: number; installSessionId?: string }) => void;
 }
 
-export function EraseReview({ review, device, file, now, locked, run, invalidate, secure }: EraseReviewProps) {
+export function EraseReview({ review, device, file, now, locked, run, invalidate, onInstalled }: EraseReviewProps) {
   const [backup, confirmBackup] = React.useState(false);
   if (!file || !review) return null;
   return (
@@ -251,10 +254,11 @@ export function EraseReview({ review, device, file, now, locked, run, invalidate
                 )
               )
                 return;
-              invalidate();
-              secure(false);
               if (!currentReview(review, device, Date.now()))
                 throw Error('Review expired. Inspect the board again.');
+              // Capture the start before programming: the rebooted vehicle
+              // is first seen after this point, never before it.
+              const started = Date.now();
               const result = await station('recovery/execute', {
                 ticket: review.ticket,
                 auth,
@@ -262,8 +266,9 @@ export function EraseReview({ review, device, file, now, locked, run, invalidate
                 confirmBackup: true,
               });
               if (!result.crcVerified) throw Error('Flash verification was not confirmed.');
+              onInstalled({ started, installSessionId: result.installSessionId });
               return 'Write checksum matched. ' + restartNotice(result) +
-                ' Startup remains unconfirmed until the controller reports its running version.';
+                ' Startup verification below must confirm the running version before this install is complete.';
             })
           }
         >

@@ -5,12 +5,14 @@ import {
   buildMultiRegionPlan,
   detectDfuStorageLayout,
   executeMultiRegionDfu,
+  mandatoryFlashProtection,
   parseMultiRegionDfuSe,
   parseMultiRegionHex,
   selectRecoveryMethod,
   STM32_INTERNAL_BASE,
   type DfuStorageDetection,
   type MultiRegionExecutionResult,
+  type MandatoryFlashProtection,
   type MultiRegionPayload,
   type PlannedRegion,
   type RecoveryMethodSelection,
@@ -19,7 +21,33 @@ import {
 import { station, useTask, base64 } from './Tools.tsx';
 import { post } from './ReleasePicker.tsx';
 import { saveBytes } from '../api/browserFiles.ts';
-import { restartNotice } from '../planning/firmwareUpdate.ts';
+import { restartNotice, type Stack } from '../planning/firmwareUpdate.ts';
+import { PostInstallVerification } from './PostInstallVerification.tsx';
+import { persistFirmwareBackup, verifyPersistedFirmwareBackup } from '../planning/backupStore.ts';
+
+/**
+ * Effective flash protection for multi-region recovery: the mandatory
+ * floor from the verified hardware profile for the detected layout, plus
+ * any operator-added reservation. Manual settings can only add protection;
+ * they can never weaken or remove the mandatory floor.
+ */
+function effectiveReserved(
+  detection: DfuStorageDetection,
+  extraKiB: number,
+): { reserved: ReservedRange[]; mandatory: MandatoryFlashProtection | null; error?: string } {
+  const m = mandatoryFlashProtection(detection);
+  if ('error' in m) return { reserved: [], mandatory: null, error: m.error };
+  const reserved: ReservedRange[] = [...m.reserved];
+  if (extraKiB > 0) {
+    reserved.push({
+      destination: 'internal',
+      startAddress: STM32_INTERNAL_BASE,
+      endAddress: STM32_INTERNAL_BASE + extraKiB * 1024,
+      label: `Operator-added bootloader reservation (${extraKiB} KiB beyond mandatory profile minimum)`,
+    });
+  }
+  return { reserved, mandatory: m };
+}
 
 async function isolated() {
   const [usb, links, recovery] = await Promise.all([station('usb'), station('links'), station('recovery/status')]);
@@ -82,6 +110,9 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
     [backup, setBackup] = useState<Fields | null | undefined>(null);
   const [progress, update] = useState(''),
     [confirmed, confirmBench] = useState(false);
+  const [verifyState, setVerifyState] = useState<{
+    serial: string; started: number; installSessionId?: string; stack: Stack;
+  }>();
   const [multiFile, setMultiFile] = useState<File | null>(null);
   const [multiHash, setMultiHash] = useState('');
   const [multiState, setMultiState] = useState<{
@@ -92,10 +123,13 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
     plan: PlannedRegion[];
     errors: string[];
     selection: RecoveryMethodSelection;
+    /** Mandatory bootloader protection from the verified hardware profile. */
+    mandatory: MandatoryFlashProtection | null;
   } | null>(null);
   const [multiConfirm, setMultiConfirm] = useState(false);
   const [multiResult, setMultiResult] = useState<MultiRegionExecutionResult | null>(null);
-  const [reserveBootloaderKb, setReserveBootloaderKb] = useState(128);
+  /** Operator-added reservation beyond the mandatory profile floor (KiB). */
+  const [extraReserveKiB, setExtraReserveKiB] = useState(0);
   const { run, busy, feedback } = useTask();
   function clear() {
     setStage(null);
@@ -156,7 +190,8 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
         await isolated();
         const begun = await post<{ sessionId: string }>('firmware/install-sessions', {
           kind: 'dfu',
-          stack: String(s.report?.format ?? 'dfu'),
+          stack: String(s.report?.format ?? 'dfu') === 'apj' ? 'ardupilot' : String(s.report?.format ?? 'dfu'),
+          target: file.name,
           controllerSerial: s.serial,
           firmwareSha256: await digest(bytes),
         });
@@ -195,7 +230,11 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
             sessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
           }).catch(() => undefined);
         }
-        update('Application readback verified. ' + restartNotice(restart) + ' Check startup and calibration. Not marked complete until startup is confirmed.');
+        setVerifyState({
+          serial: s.serial, started: Date.now(), installSessionId: sessionId,
+          stack: String(s.report?.format ?? '') === 'px4' ? 'px4' : 'ardupilot',
+        });
+        update('Application readback verified. ' + restartNotice(restart) + ' Confirm startup below before flying. Not marked complete until startup is verified.');
       } catch (e) {
         if (sessionId) {
           await post('firmware/install-sessions/fail', {
@@ -223,15 +262,9 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
       const device = await navigator.usb.requestDevice({ filters: [{ vendorId: 0x0483, productId: 0xdf11 }] });
       await isolated();
       await connectMultiRegion(device, async (detection) => {
-        const reserved: ReservedRange[] = reserveBootloaderKb > 0
-          ? [{
-              destination: 'internal',
-              startAddress: STM32_INTERNAL_BASE,
-              endAddress: STM32_INTERNAL_BASE + reserveBootloaderKb * 1024,
-              label: `Reserved bootloader (${reserveBootloaderKb} KiB)`,
-            }]
-          : [];
+        const { reserved, mandatory, error: mandatoryError } = effectiveReserved(detection, extraReserveKiB);
         const { plan, errors } = buildMultiRegionPlan(detection, payloads, reserved);
+        if (mandatoryError) errors.push(mandatoryError);
         const selection = selectRecoveryMethod(detection, payloads);
         setMultiState({
           device,
@@ -241,6 +274,7 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
           plan,
           errors,
           selection,
+          mandatory,
         });
         update(errors.length ? 'Validation blocked one or more regions.' : 'All storage regions validated independently.');
       });
@@ -257,6 +291,7 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
       const begun = await post<{ sessionId: string }>('firmware/install-sessions', {
         kind: 'dfu-multi-region',
         stack: 'dfu',
+        target: multiFile?.name,
         controllerSerial: multiState.serial,
         firmwareSha256: multiHash.toLowerCase(),
       });
@@ -270,18 +305,30 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
           if (detection.summary !== multiState.detection.summary) {
             throw Error('Storage layout changed before erase. Re-inspect device.');
           }
+          const mandatoryNow = mandatoryFlashProtection(detection);
+          if ('error' in mandatoryNow) throw Error(mandatoryNow.error);
           return executeMultiRegionDfu(multiState.device, multiState.plan, (label, pct) => {
             update(`${label} · ${pct}%`);
           }, {
-            // Persist every pre-erase backup to a local file before any
-            // sector is erased; execution aborts if persisting fails.
-            onBackup: (info, bytes) => {
+            // Persist every pre-erase backup (IndexedDB + downloadable copy)
+            // and read it back before any sector is erased; execution aborts
+            // if persistence or read-back verification fails.
+            onBackup: async (info, bytes) => {
+              const key = `${multiState.serial}-0x${info.address.toString(16)}-${info.sha256.slice(0, 16)}`;
+              const id = await persistFirmwareBackup(key, bytes);
               saveBytes(
                 `multiregion-backup-${info.regionName.replace(/[^\w.-]+/g, '_')}-0x${info.address.toString(16)}-${info.sha256.slice(0, 12)}.bin`,
                 bytes,
               );
-              update(`Backup saved for ${info.regionName} @ 0x${info.address.toString(16)} (SHA-256 ${info.sha256.slice(0, 12)}…).`);
+              update(`Backup persisted for ${info.regionName} @ 0x${info.address.toString(16)} (SHA-256 ${info.sha256.slice(0, 12)}…).`);
+              return id;
             },
+            verifyBackup: async (info, persistedId) => {
+              const ok = await verifyPersistedFirmwareBackup(persistedId, info.sha256);
+              if (ok) update(`Persisted backup read-back verified for ${info.regionName}.`);
+              return ok;
+            },
+            reserved: effectiveReserved(detection, extraReserveKiB).reserved,
           });
         });
         setMultiResult(result);
@@ -290,6 +337,7 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
           await post('firmware/install-sessions/phase', {
             sessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
           }).catch(() => undefined);
+          setVerifyState({ serial: multiState.serial, started: Date.now(), installSessionId: sessionId, stack: 'ardupilot' });
         } else {
           await post('firmware/install-sessions/fail', {
             sessionId, error: 'Multi-region programming did not verify every region.', beforeErase: false,
@@ -399,20 +447,33 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
                 placeholder="64 hexadecimal characters"
               />
             </label>
-            <label>
-              Preserve internal bootloader region (KiB from 0x08000000)
-              <input
-                type="number"
-                min={0}
-                max={512}
-                step={16}
-                value={reserveBootloaderKb}
-                onChange={(e) => {
-                  setReserveBootloaderKb(Math.max(0, Number(e.target.value) || 0));
-                  setMultiState(null);
-                }}
-              />
-            </label>
+            <div>
+              <p>
+                Bootloader protection is mandatory and derived from the verified hardware profile for the
+                detected flash geometry. It cannot be reduced or disabled; layouts with no verified profile
+                are blocked. You may reserve additional internal flash beyond that minimum.
+              </p>
+              {multiState?.mandatory && (
+                <p>
+                  Mandatory protection for this layout ({multiState.mandatory.processor}): first{' '}
+                  {multiState.mandatory.bootloaderKiB} KiB from 0x08000000.
+                </p>
+              )}
+              <label>
+                Additional reserved internal bootloader region beyond the mandatory minimum (KiB)
+                <input
+                  type="number"
+                  min={0}
+                  max={1024}
+                  step={16}
+                  value={extraReserveKiB}
+                  onChange={(e) => {
+                    setExtraReserveKiB(Math.max(0, Number(e.target.value) || 0));
+                    setMultiState(null);
+                  }}
+                />
+              </label>
+            </div>
           </div>
           <button
             disabled={!multiFile || !/^[0-9a-f]{64}$/i.test(multiHash)}
@@ -498,6 +559,14 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
         </fieldset>
       )}
       <p role="status">{progress}</p>
+      {verifyState && (
+        <PostInstallVerification
+          serial={verifyState.serial}
+          started={verifyState.started}
+          installSessionId={verifyState.installSessionId}
+          image={{ stack: verifyState.stack, version: '', family: '', channel: '', model: '', boardId: 0 }}
+        />
+      )}
       {feedback}
     </details>
   );

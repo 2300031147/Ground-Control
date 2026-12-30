@@ -198,13 +198,35 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
   // restarted controller confirmed the expected firmware over telemetry.
   // Flash readback alone left it in restart-requested.
   const completedSessions = useRef(new Set<string>());
+  // Backend startup verdict for the current install session. The frontend
+  // telemetry check alone never completes a session or enables restoration.
+  const [backendVerified, setBackendVerified] = useState<{ sessionId: string; detail?: string } | null>(null);
+  const [backendUnverified, setBackendUnverified] = useState<{ sessionId: string; detail?: string } | null>(null);
+  const verifyWithBackend = (sessionId: string) => {
+    completedSessions.current.add(sessionId);
+    return post<{ verified: boolean; detail?: string }>('firmware/install-sessions/verify-complete', { sessionId })
+      .then((res) => {
+        if (res?.verified) {
+          setBackendVerified({ sessionId, detail: res.detail });
+          setBackendUnverified(null);
+        } else {
+          completedSessions.current.delete(sessionId);
+          setBackendVerified(null);
+          setBackendUnverified({ sessionId, detail: res?.detail });
+        }
+        return res;
+      })
+      .catch((err) => {
+        completedSessions.current.delete(sessionId);
+        setBackendUnverified({ sessionId, detail: err instanceof Error ? err.message : String(err) });
+        throw err;
+      });
+  };
   useEffect(() => {
     const sessionId = installed?.installSessionId;
     if (!sessionId || !isStartupConfirmedStatus(reboot) || completedSessions.current.has(sessionId)) return;
-    completedSessions.current.add(sessionId);
-    void post('firmware/install-sessions/complete-verified', {
-      sessionId, controllerSerial: installed.serial, verificationStatus: 'startup-verified:telemetry',
-    }).catch(() => { completedSessions.current.delete(sessionId); });
+    void verifyWithBackend(sessionId).catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [installed, reboot]);
   useEffect(() => {
     alive.current = true;
@@ -225,6 +247,8 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
     setRestorePlan(null);
     setRestoreReport(null);
     setRestoreBlank(false);
+    setBackendVerified(null);
+    setBackendUnverified(null);
     setSession(undefined);
     identify(undefined);
     setStage(undefined);
@@ -445,6 +469,11 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
         confirmBench: true,
         skipMatching: true,
         offerReinstall: true,
+        version: image.version,
+        family: image.family,
+        stack: image.stack,
+        ...(image.manufacturer ? { manufacturer: image.manufacturer } : {}),
+        ...(image.hardwareRevision ? { hardwareRevision: image.hardwareRevision } : {}),
         ...(probe.radioLink && { radioLink: {
           model: image.model, releaseId: image.sha256, confirmModelAndBootloader: true,
           ...(image.legacy && { confirmLegacy: true }),
@@ -956,14 +985,32 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
               (restartOverdue
                 ? 'No confirmed startup. Do not fly or repeat the flash. Check the USB connection and manufacturer recovery instructions.'
                 : 'Write checksum matched. Waiting for the same controller to report its firmware version…')}
+            {isStartupConfirmedStatus(reboot) && !backendVerified &&
+              ' Frontend telemetry check only — awaiting backend startup confirmation before this installation is reported successful.'}
           </p>
           {!reboot && discovery.data?.enabled === false && (
             <p role="alert">Enable USB auto-detection in Connections to verify the running version.</p>
           )}
+          {backendVerified && backendVerified.sessionId === installed.installSessionId && (
+            <p role="status">Backend startup verification confirmed{backendVerified.detail ? ` — ${backendVerified.detail}` : ''}. Installation record completed.</p>
+          )}
+          {backendUnverified && backendUnverified.sessionId === installed.installSessionId && (
+            <p role="alert">
+              Backend startup verification did not confirm completion: {backendUnverified.detail ?? 'unconfirmed'}.
+              The installation record remains incomplete and configuration restoration stays disabled.
+            </p>
+          )}
+          {installed.installSessionId && isStartupConfirmedStatus(reboot) && !backendVerified && (
+            <div className="tool-row">
+              <button onClick={() => void verifyWithBackend(installed.installSessionId!).catch(() => undefined)}>
+                Verify startup with backend
+              </button>
+            </div>
+          )}
           {(reboot || restartOverdue) && <div><button onClick={reset}>Close</button></div>}
         </Section>
       )}
-      {installed && reboot && session && (
+      {installed && isStartupConfirmedStatus(reboot) && backendVerified?.sessionId === installed.installSessionId && session && (
         <Section title="Configuration restoration">
           {restoreReport ? (
             <p role={restoreReport.complete ? 'status' : 'alert'}>
@@ -1037,6 +1084,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
                         selectedNames: restoreSelected,
                         revision: restorePlan.revision,
                         deviceSerial: session.device.serialNumber,
+                        ...(installed.installSessionId ? { installSessionId: installed.installSessionId } : {}),
                         auth,
                       });
                       setRestoreReport(report);

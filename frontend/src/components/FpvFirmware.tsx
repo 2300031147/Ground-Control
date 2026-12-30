@@ -51,14 +51,23 @@ function CheckStartup({ installed }: { installed: Installed }) {
     vehicles.data?.vehicles ?? []);
   // Complete the persistent install session only after telemetry confirms
   // the expected firmware running on this serial — never on readback alone.
+  // The backend verdict decides: an unverified response keeps the session
+  // incomplete and is shown to the operator instead of assumed success.
   const completedSession = useRef<string | undefined>(undefined);
+  const [backendResult, setBackendResult] = useState<{ verified: boolean; detail?: string }>();
   useEffect(() => {
     const sessionId = installed.installSessionId;
     if (!sessionId || !isStartupConfirmedStatus(message) || completedSession.current === sessionId) return;
     completedSession.current = sessionId;
-    void post('firmware/install-sessions/complete-verified', {
-      sessionId, controllerSerial: installed.serial, verificationStatus: 'startup-verified:telemetry',
-    }).catch(() => { completedSession.current = undefined; });
+    void post<{ verified: boolean; detail?: string }>('firmware/install-sessions/verify-complete', { sessionId })
+      .then((res) => {
+        setBackendResult(res);
+        if (!res?.verified) completedSession.current = undefined;
+      })
+      .catch((err) => {
+        completedSession.current = undefined;
+        setBackendResult({ verified: false, detail: err instanceof Error ? err.message : String(err) });
+      });
   }, [installed, message]);
   return (
     <Section title="ArduPilot startup check">
@@ -69,6 +78,10 @@ function CheckStartup({ installed }: { installed: Installed }) {
         : 'Waiting for fresh telemetry from the same USB serial number…')}</p>
       {!message && discovery.data?.enabled === false &&
         <p role="alert">Enable USB auto-detection in Connections to check startup.</p>}
+      {backendResult?.verified &&
+        <p role="status">Backend startup verification confirmed{backendResult.detail ? ` — ${backendResult.detail}` : ''}. Installation record completed.</p>}
+      {backendResult && !backendResult.verified &&
+        <p role="alert">Backend startup verification did not confirm completion: {backendResult.detail ?? 'unconfirmed'}. The installation record remains incomplete; do not fly until startup is confirmed.</p>}
       <p>Keep propulsion disconnected until you verify the board, settings and calibration.</p>
     </Section>
   );
@@ -77,7 +90,7 @@ function CheckStartup({ installed }: { installed: Installed }) {
 export function MspStartupCheck({ expected, restart, onOutcome }: {
   expected?: PostDfuMspContext;
   restart?: { bootRequested: boolean; bootAcknowledged: boolean; bootError?: string };
-  onOutcome?: (outcome: EvaluatedMspStartup | undefined, classification?: InavOutcomeClassification) => void;
+  onOutcome?: (outcome: EvaluatedMspStartup | undefined, classification?: InavOutcomeClassification, port?: string) => void;
 }) {
   const devices = useRead('recovery/devices', 1500);
   const [port, setPort] = useState('');
@@ -90,10 +103,10 @@ export function MspStartupCheck({ expected, restart, onOutcome }: {
   const [attempt, setAttempt] = useState(0);
   const [statusNote, setStatusNote] = useState('');
   const [inavClassification, setInavClassification] = useState<InavOutcomeClassification>();
-  const reportOutcome = (outcome: EvaluatedMspStartup, classification?: InavOutcomeClassification) => {
+  const reportOutcome = (outcome: EvaluatedMspStartup, classification?: InavOutcomeClassification, portUsed?: string) => {
     setEvaluated(outcome);
     setInavClassification(classification);
-    onOutcome?.(outcome, classification);
+    onOutcome?.(outcome, classification, portUsed);
   };
   const { run, busy, feedback } = useTask();
   const ports: Device[] = devices.data?.devices ?? [];
@@ -112,7 +125,7 @@ export function MspStartupCheck({ expected, restart, onOutcome }: {
       const flat = flattenInavProbeResponse(res);
       setProbeData(flat);
       const outcome = evaluateInavStartupOutcome(res, expected);
-      reportOutcome(outcome.firmware, outcome.classification);
+      reportOutcome(outcome.firmware, outcome.classification, targetPort);
       setInavSensorHealth(outcome.sensorHealth);
       return { res: flat, outcome: outcome.firmware };
     }
@@ -147,7 +160,7 @@ export function MspStartupCheck({ expected, restart, onOutcome }: {
             ],
             autoReflashAllowed: false as const,
           };
-    reportOutcome(outcome);
+    reportOutcome(outcome, undefined, targetPort);
     return { res, outcome };
   };
 
@@ -378,6 +391,12 @@ function SelectImage({ board, identity, next, back }: {
   const [cloudHex, setCloudHex] = useState<{ base64: string; sha256: string; bytes: number; libraryPackage?: unknown }>();
   const cloudStartedAt = useRef(0);
   const cloudDownloadedFor = useRef('');
+  const cloudDownloadingFor = useRef('');
+  const cloudDownloadToken = useRef(0);
+  const cloudReadyFor = useRef('');
+  const cloudDownloadFailedFor = useRef('');
+  const cloudContextRef = useRef({ target, release: cloudRelease, manufacturer: identity.manufacturer, mcu: identity.mcu });
+  cloudContextRef.current = { target, release: cloudRelease, manufacturer: identity.manufacturer, mcu: identity.mcu };
   const [file, pick] = useState<File>();
   const [hash, setHash] = useState('');
   const [libraryPkgs, setLibraryPkgs] = useState<any[]>([]);
@@ -467,29 +486,16 @@ function SelectImage({ board, identity, next, back }: {
           return;
         }
         if (isCloudBuildDone(state)) {
+          // Hand off to the separate download effect: polling cleanup must
+          // never discard an in-flight download response.
           if (cloudDownloadedFor.current === cloudKey) { setCloudPhase('downloaded'); return; }
-          cloudDownloadedFor.current = cloudKey;
+          if (cloudDownloadFailedFor.current === cloudKey) {
+            setCloudStatus('Build succeeded; HEX download is pending — use “Retry HEX download”.');
+            return;
+          }
+          cloudReadyFor.current = cloudKey;
           setCloudPhase('downloading');
           setCloudStatus(`Build succeeded. Downloading HEX for ${target} ${cloudRelease}…`);
-          try {
-            const hex = await post<{ base64: string; sha256: string; bytes: number; libraryPackage?: unknown }>(
-              'firmware/betaflight-cloud/hex',
-              { buildKey: cloudKey, target, release: cloudRelease, ...(identity.manufacturer ? { manufacturer: identity.manufacturer } : {}), ...(identity.mcu ? { mcu: identity.mcu } : {}) },
-            );
-            if (stale) return;
-            setCloudHex(hex);
-            setCloudPhase('downloaded');
-            setCloudStatus(
-              `HEX downloaded and validated (${hex.bytes} bytes, SHA-256 ${hex.sha256.slice(0, 12)}…)` +
-              (hex.libraryPackage ? '. Saved to the offline firmware library.' : '.') +
-              ' Continue to review to verify it against this board before installing.',
-            );
-          } catch (e) {
-            if (stale) return;
-            cloudDownloadedFor.current = '';
-            setCloudPhase('waiting');
-            setCloudStatus(`Build succeeded but HEX download failed: ${e instanceof Error ? e.message : String(e)}. Retrying…`);
-          }
           return;
         }
         const elapsed = Math.round((Date.now() - cloudStartedAt.current) / 1000);
@@ -507,6 +513,54 @@ function SelectImage({ board, identity, next, back }: {
     const timer = setInterval(() => void poll(), 4000);
     return () => { stale = true; clearInterval(timer); };
   }, [cloudKey, cloudPhase, target, cloudRelease, identity.manufacturer]);
+  // Cloud Build HEX download: separate lifecycle from polling (effect cleanup
+  // of the poller cannot cancel it), bounded retries, duplicate prevention.
+  async function downloadCloudHex(buildKey: string) {
+    if (cloudDownloadingFor.current === buildKey || cloudDownloadedFor.current === buildKey) return;
+    cloudDownloadingFor.current = buildKey;
+    cloudDownloadFailedFor.current = '';
+    const token = ++cloudDownloadToken.current;
+    const { target: dlTarget, release: dlRelease, manufacturer, mcu } = cloudContextRef.current;
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      if (cloudDownloadToken.current !== token) return;
+      try {
+        const hex = await post<{ base64: string; sha256: string; bytes: number; libraryPackage?: unknown }>(
+          'firmware/betaflight-cloud/hex',
+          { buildKey, target: dlTarget, release: dlRelease, ...(manufacturer ? { manufacturer } : {}), ...(mcu ? { mcu } : {}) },
+        );
+        if (cloudDownloadToken.current !== token) return;
+        cloudDownloadedFor.current = buildKey;
+        cloudDownloadFailedFor.current = '';
+        setCloudHex(hex);
+        setCloudPhase('downloaded');
+        setCloudStatus(
+          `HEX downloaded and validated (${hex.bytes} bytes, SHA-256 ${hex.sha256.slice(0, 12)}…)` +
+          (hex.libraryPackage ? '. Saved to the offline firmware library.' : '.') +
+          ' Continue to review to verify it against this board before installing.',
+        );
+        return;
+      } catch (e) {
+        lastError = e;
+        if (attempt < 3) {
+          setCloudStatus(`HEX download attempt ${attempt} failed (${e instanceof Error ? e.message : String(e)}). Retrying…`);
+          await new Promise((resolve) => setTimeout(resolve, 1500 * attempt));
+        }
+      } finally {
+        if (attempt === 3 || cloudDownloadToken.current !== token) cloudDownloadingFor.current = '';
+      }
+    }
+    if (cloudDownloadToken.current !== token) return;
+    cloudDownloadFailedFor.current = buildKey;
+    setCloudPhase('waiting');
+    setCloudStatus(
+      `Build succeeded but HEX download failed after 3 attempts: ${lastError instanceof Error ? lastError.message : String(lastError)}. Use “Retry HEX download”.`,
+    );
+  }
+  useEffect(() => {
+    if (cloudPhase === 'downloading' && cloudKey) void downloadCloudHex(cloudKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cloudPhase, cloudKey]);
   const release = list?.find(r => r.sha256 === selected);
   async function prepare() {
     if (libraryId) {
@@ -535,17 +589,25 @@ function SelectImage({ board, identity, next, back }: {
     });
     cloudStartedAt.current = Date.now();
     cloudDownloadedFor.current = '';
+    cloudDownloadingFor.current = '';
+    cloudReadyFor.current = '';
+    cloudDownloadFailedFor.current = '';
+    cloudDownloadToken.current++;
     setCloudKey(submitted.buildKey);
     setCloudPhase('waiting');
     setCloudStatus(`Build queued (${submitted.buildKey}). Checking status automatically…`);
   }
   function resetCloudBuild() {
+    cloudDownloadToken.current++;
+    cloudDownloadingFor.current = '';
+    cloudDownloadedFor.current = '';
+    cloudReadyFor.current = '';
+    cloudDownloadFailedFor.current = '';
     setCloudKey('');
     setCloudPhase('idle');
     setCloudStatus('');
     setCloudLog('');
     setCloudHex(undefined);
-    cloudDownloadedFor.current = '';
   }
   const toggleCloudOption = (group: 'radio' | 'motor' | 'general', value: string) =>
     setCloudSelection((s) => ({
@@ -640,6 +702,11 @@ function SelectImage({ board, identity, next, back }: {
             {cloudKey && cloudPhase === 'idle' && (
               <button disabled={busy} onClick={() => { cloudStartedAt.current = Date.now(); setCloudPhase('waiting'); }}>
                 Check build status now
+              </button>
+            )}
+            {cloudKey && cloudPhase === 'waiting' && cloudReadyFor.current === cloudKey && (
+              <button disabled={busy} onClick={() => setCloudPhase('downloading')}>
+                Retry HEX download
               </button>
             )}
             {cloudPhase === 'downloaded' && cloudHex && (
@@ -781,6 +848,7 @@ export default function FpvFirmware({ back }: { back: () => void }) {
   const [installed, setInstalled] = useState<Installed>();
   const [mspCheck, setMspCheck] = useState<{ expected: PostDfuMspContext; installSessionId?: string; restart: { bootRequested: boolean; bootAcknowledged: boolean; bootError?: string } }>();
   const completedMspSession = useRef<string | undefined>(undefined);
+  const [backendMsp, setBackendMsp] = useState<{ verified: boolean; detail?: string }>();
   const [startupOutcome, setStartupOutcome] = useState<EvaluatedMspStartup>();
   const [inavClassification, setInavClassification] = useState<InavOutcomeClassification>();
   const [step, setStep] = useState(0);
@@ -825,6 +893,11 @@ export default function FpvFirmware({ back }: { back: () => void }) {
           controllerSerial: review.board.serial,
           firmwareSha256: review.sha256,
           firmwareVersion: review.plan.image.version,
+          ...('boardIdentifier' in review.plan.image && review.plan.image.boardIdentifier
+            ? { boardId: String(review.plan.image.boardIdentifier) }
+            : review.recovery?.stack === 'ardupilot'
+              ? { boardId: review.recovery.boardId }
+              : {}),
         });
         installSessionId = begun.sessionId;
         await post('firmware/install-sessions/phase', { sessionId: installSessionId, phase: 'programming' });
@@ -925,38 +998,50 @@ export default function FpvFirmware({ back }: { back: () => void }) {
       {step === 2 && review && <ConfirmImage review={review} install={write} back={() => { setReview(undefined); setStep(1); }} />}
       {step === 3 && !busy && (installed ? <CheckStartup installed={installed} /> : (
         <>
-          <Section title={startupOutcome?.state === 'confirmed' && inavClassification !== 'missing-sensors'
+          <Section title={backendMsp?.verified && startupOutcome?.state === 'confirmed' && inavClassification !== 'missing-sensors'
             ? 'Installation successful'
-            : inavClassification === 'missing-sensors'
+            : backendMsp?.verified && inavClassification === 'missing-sensors'
               ? 'Firmware running — sensor fault detected'
-              : startupOutcome
+              : startupOutcome && backendMsp && !backendMsp.verified
                 ? 'Startup verification failed'
-                : 'Programming verified — confirming startup'}>
+                : startupOutcome && startupOutcome.state !== 'confirmed'
+                  ? 'Startup verification failed'
+                  : 'Programming verified — confirming startup'}>
             {feedback}
-            {startupOutcome?.state === 'confirmed' && inavClassification !== 'missing-sensors' && (
-              <p role="status">Expected firmware confirmed running on the intended controller by read-only MSP identity verification.</p>
+            {backendMsp?.verified && startupOutcome?.state === 'confirmed' && inavClassification !== 'missing-sensors' && (
+              <p role="status">Expected firmware confirmed running on the intended controller by read-only MSP identity verification and backend startup verification.</p>
             )}
-            {inavClassification === 'missing-sensors' && (
+            {startupOutcome?.state === 'confirmed' && !backendMsp?.verified && (
+              <p role="status">Read-only MSP identity matches the expected firmware. Waiting for backend startup confirmation before this installation can be reported successful.</p>
+            )}
+            {backendMsp?.verified && inavClassification === 'missing-sensors' && (
               <p role="alert">Firmware is verified on the intended controller, but sensor health is degraded. Review the sensor section below before flying.</p>
             )}
           </Section>
-          <MspStartupCheck expected={mspCheck?.expected} restart={mspCheck?.restart} onOutcome={(outcome, classification) => {
+          <MspStartupCheck expected={mspCheck?.expected} restart={mspCheck?.restart} onOutcome={(outcome, classification, portUsed) => {
             setStartupOutcome(outcome);
             setInavClassification(classification);
-            // Complete the persistent session only on confirmed MSP startup
-            // (INAV sensor faults are reported separately; the firmware
-            // itself is verified, so completion records that distinction).
+            // Backend verification re-probes MSP itself and completes the
+            // session only on its own confirmed evidence (INAV sensor
+            // health stays reported separately in the outcome above).
             const sessionId = mspCheck?.installSessionId;
-            if (sessionId && outcome?.state === 'confirmed' && completedMspSession.current !== sessionId) {
+            if (sessionId && outcome?.state === 'confirmed' && portUsed && completedMspSession.current !== sessionId) {
               completedMspSession.current = sessionId;
-              void post('firmware/install-sessions/complete-verified', {
-                sessionId,
-                controllerSerial: mspCheck.expected.dfuSerial,
-                verificationStatus: classification === 'missing-sensors'
-                  ? 'startup-verified:msp-sensor-fault' : 'startup-verified:msp',
-              }).catch(() => { completedMspSession.current = undefined; });
+              void post<{ verified: boolean; detail?: string }>('firmware/install-sessions/verify-complete', {
+                sessionId, port: portUsed,
+              }).then((res) => {
+                setBackendMsp(res);
+                if (!res?.verified) completedMspSession.current = undefined;
+              }).catch((err) => {
+                completedMspSession.current = undefined;
+                setBackendMsp({ verified: false, detail: err instanceof Error ? err.message : String(err) });
+              });
             }
           }} />
+          {backendMsp?.verified &&
+            <p role="status">Backend startup verification confirmed{backendMsp.detail ? ` — ${backendMsp.detail}` : ''}. Installation record completed.</p>}
+          {backendMsp && !backendMsp.verified &&
+            <p role="alert">Backend startup verification did not confirm completion: {backendMsp.detail ?? 'unconfirmed'}. The installation record remains incomplete; do not fly until startup is confirmed.</p>}
         </>
       ))}
       {step !== 3 && feedback}

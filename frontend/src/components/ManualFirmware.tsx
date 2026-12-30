@@ -3,14 +3,58 @@ import React, { useState, useEffect } from 'react';
 import { boards, detectTarget } from '../planning/firmwareTargets.ts';
 import { ControllerBackup, BoardSelector, BootloaderCheck, EraseReview } from './FirmwareSteps.tsx';
 import { FirmwareLibrary } from './FirmwareLibrary.tsx';
+import { PostInstallVerification } from './PostInstallVerification.tsx';
 import { IncompleteInstallSessions } from './FirmwareLibraryPanel.tsx';
 import { Section, station, useTask, useRead, base64 } from './Tools.tsx';
 import { directUsb, readyForInspection, currentReview } from '../planning/firmwareReview.ts';
+
+export interface ManualInstalledInfo {
+  started: number;
+  installSessionId?: string;
+  serial: string;
+  image: { stack: 'ardupilot' | 'px4'; version: string; family: string; channel: string; model: string; boardId: number };
+}
+
+const MANUAL_INSTALLED_STORAGE_KEY = 'aerovhyn.manualFirmware.installed.v1';
+const MANUAL_INSTALLED_TTL_MS = 24 * 60 * 60 * 1000;
+
+function loadStoredInstalled(): ManualInstalledInfo | null {
+  try {
+    const raw = localStorage.getItem(MANUAL_INSTALLED_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ManualInstalledInfo;
+    if (!parsed || typeof parsed.started !== 'number' || typeof parsed.serial !== 'string' || !parsed.image)
+      return null;
+    if (Date.now() - parsed.started > MANUAL_INSTALLED_TTL_MS) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function storeInstalled(info: ManualInstalledInfo | null) {
+  try {
+    if (info) localStorage.setItem(MANUAL_INSTALLED_STORAGE_KEY, JSON.stringify(info));
+    else localStorage.removeItem(MANUAL_INSTALLED_STORAGE_KEY);
+  } catch {
+    // Storage unavailable (private mode): in-memory state still works.
+  }
+}
 
 export default function ManualFirmware({ controller }: { controller: Vehicle | null | undefined }) {
   // Retain the package through the deliberate disconnect into bootloader mode.
   // A different vehicle session remounts the complete workflow, including async feedback.
   const [last, setLast] = useState<Fields | null>(null);
+  // Post-installation verification state is owned here, ABOVE the keyed
+  // FirmwareSession below, and persisted to localStorage: the session
+  // remounts whenever the reconnected vehicle produces a new firstSeenAtMs,
+  // and verification must survive that (and even a full page reload) with
+  // the exact reviewed-package metadata and install session id intact.
+  const [installed, setInstalled] = useState<ManualInstalledInfo | null>(loadStoredInstalled);
+  const changeInstalled = (next: ManualInstalledInfo | null) => {
+    setInstalled(next);
+    storeInstalled(next);
+  };
   const session = controller ?? last;
   const id = session?.identity;
   const hw = id?.hardware;
@@ -26,10 +70,23 @@ export default function ManualFirmware({ controller }: { controller: Vehicle | n
   useEffect(() => {
     if (controller) setLast(controller);
   }, [controller]);
-  return <FirmwareSession key={key} controller={controller} identity={id} />;
+  return (
+    <FirmwareSession
+      key={key}
+      controller={controller}
+      identity={id}
+      installed={installed}
+      onInstalledChange={changeInstalled}
+    />
+  );
 }
 
-function FirmwareSession({ controller, identity }: { controller: Vehicle | null | undefined; identity: Fields }) {
+function FirmwareSession({ controller, identity, installed, onInstalledChange }: {
+  controller: Vehicle | null | undefined;
+  identity: Fields;
+  installed: ManualInstalledInfo | null;
+  onInstalledChange: (next: ManualInstalledInfo | null) => void;
+}) {
   const live = controller?.identity;
   const [chosen, chooseBoard] = useState('');
   const discovery = useRead('usb', 2500);
@@ -42,6 +99,14 @@ function FirmwareSession({ controller, identity }: { controller: Vehicle | null 
   const [port, setPort] = useState('');
   const [securedDevice, setSecuredDevice] = useState<Fields | null>(null);
   const [review, setReview] = useState<Fields | null>(null);
+  // Reviewed-package metadata captured from the catalog/library selection.
+  // Kept separate from `report` so an offline package inspection (whose
+  // manifest has no version/family) does not erase it before verification.
+  const [pkgMeta, setPkgMeta] = useState<Fields>({});
+  // Post-installation verification state is owned by the parent above the
+  // remount key (and persisted), not here and not in EraseReview: the
+  // review is invalidated as soon as the board leaves bootloader mode, and
+  // this session remounts when the rebooted vehicle is first seen.
   const [now, tick] = useState(Date.now);
   const [report, show] = useState<Fields | null>(null);
   const [source, setSource] = useState('Stable releases');
@@ -84,6 +149,8 @@ function FirmwareSession({ controller, identity }: { controller: Vehicle | null 
     pick(next);
     setHash('');
     show(null);
+    setPkgMeta({});
+    onInstalledChange(null);
   }
   useEffect(() => {
     if (!review) return;
@@ -105,8 +172,30 @@ function FirmwareSession({ controller, identity }: { controller: Vehicle | null 
     selectFile(new File([bytes], name));
     setBoard(String(image.boardId));
     show({ boardId: image.boardId, sha256: image.sha256, description: name });
+    setPkgMeta({
+      ...(image.version ? { version: String(image.version) } : {}),
+      ...(image.family ? { family: String(image.family) } : {}),
+      ...(image.manufacturer ? { manufacturer: String(image.manufacturer) } : {}),
+      ...(image.hardwareRevision ? { hardwareRevision: String(image.hardwareRevision) } : {}),
+    });
     setHash(image.sha256);
     setSource('Downloaded');
+  }
+  function handleInstalled(info: { started: number; installSessionId?: string }) {
+    if (!review) return;
+    onInstalledChange({
+      started: info.started,
+      installSessionId: info.installSessionId,
+      serial: String(review.serial ?? ''),
+      image: {
+        stack: review.format === 'px4' ? 'px4' : 'ardupilot',
+        version: typeof pkgMeta.version === 'string' ? pkgMeta.version : '',
+        family: typeof pkgMeta.family === 'string' ? pkgMeta.family : '',
+        channel: pkgMeta.version ? 'Library' : '',
+        model: target?.name ?? '',
+        boardId: Number(review.boardId ?? boardId ?? 0),
+      },
+    });
   }
   function inspect(compare: any) {
     invalidate();
@@ -119,6 +208,13 @@ function FirmwareSession({ controller, identity }: { controller: Vehicle | null 
         base64: await base64(file),
         confirmBench: secured,
         verifyInstalled: compare,
+        // Reviewed-package identity, recorded on the persistent install
+        // session so post-restart verification compares the exact package.
+        ...(typeof pkgMeta.version === 'string' ? { version: pkgMeta.version } : {}),
+        ...(typeof pkgMeta.family === 'string' ? { family: pkgMeta.family } : {}),
+        ...(identity?.firmwareFamily === 'ardupilot' || identity?.firmwareFamily === 'px4'
+          ? { stack: identity.firmwareFamily }
+          : {}),
       });
       if (compare)
         return result.crcVerified
@@ -381,8 +477,16 @@ function FirmwareSession({ controller, identity }: { controller: Vehicle | null 
             )}
           </fieldset>
         )}
-        {valid && (
-          <EraseReview key={review?.ticket} {...{ review, device, file, now, locked, run, invalidate, secure }} />
+        {valid && !installed && (
+          <EraseReview key={review?.ticket} {...{ review, device, file, now, locked, run, invalidate }} onInstalled={handleInstalled} />
+        )}
+        {installed && (
+          <PostInstallVerification
+            serial={installed.serial}
+            started={installed.started}
+            installSessionId={installed.installSessionId}
+            image={installed.image}
+          />
         )}
 
         {status.error && <p role="alert">{status.error}</p>}

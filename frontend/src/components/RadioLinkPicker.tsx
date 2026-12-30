@@ -3,6 +3,7 @@ import type { Package, RadioLinkModel, RadioLinkProbe, Release } from '../planni
 import { Section, base64 } from './Tools.tsx';
 import { digest } from '../planning/dfuse.ts';
 import { post } from './ReleasePicker.tsx';
+import { LibraryPackagePicker, type LibraryPackageSummary } from './LibraryPackagePicker.tsx';
 
 const names: Record<string, string> = {
   Copter: 'Multicopter', Plane: 'Airplane', Helicopter: 'Helicopter',
@@ -25,6 +26,7 @@ export function RadioLinkPicker({ probe, initialFamily, busy, stage, back }: {
   const [list, setList] = useState<Release[]>();
   const [error, setError] = useState('');
   const [retry, reload] = useState(0);
+  const [libraryPkg, setLibraryPkg] = useState<LibraryPackageSummary>();
   useEffect(() => {
     setList(undefined);
     setError('');
@@ -46,11 +48,33 @@ export function RadioLinkPicker({ probe, initialFamily, busy, stage, back }: {
   function resetRelease() {
     chooseRelease('');
     setLocal(undefined);
+    setLibraryPkg(undefined);
     confirmLegacy(false);
     confirm(false);
   }
   async function download() {
-    if (!confirmed || !selected || !model) throw Error('Check the RadioLink model before continuing.');
+    if (!confirmed || !model) throw Error('Check the RadioLink model before continuing.');
+    if (libraryPkg) {
+      const fam = libraryPkg.vehicleType ?? family;
+      if (!fam) throw Error('Choose the vehicle firmware for the offline package.');
+      const legacy = list?.find(r => r.id === libraryPkg.sha256)?.legacy ?? false;
+      if (legacy && !legacyConfirmed) throw Error('Confirm the older release before continuing.');
+      const data = await post<{ base64: string; package: { sha256: string } }>('firmware/library/package', {
+        packageId: libraryPkg.packageId,
+      });
+      if (data.package.sha256 !== libraryPkg.sha256) {
+        throw Error('Offline package integrity check failed. Refusing to use it.');
+      }
+      return {
+        model, family: fam, boardId: 3, channel: 'RadioLink', stack: 'ardupilot' as const,
+        version: libraryPkg.version, imageSize: libraryPkg.byteCount, legacy,
+        sha256: libraryPkg.sha256, base64: data.base64,
+        integrity: 'Offline library package (SHA-256 verified by engine)',
+        ...(libraryPkg.manufacturer ? { manufacturer: libraryPkg.manufacturer } : {}),
+        ...(libraryPkg.hardwareRevision ? { hardwareRevision: libraryPkg.hardwareRevision } : {}),
+      };
+    }
+    if (!selected) throw Error('Select a RadioLink release before continuing.');
     if (selected.legacy && !legacyConfirmed) throw Error('Confirm the older release before continuing.');
     if (local) {
       if (!/\.apj$/i.test(local.name) || local.size > 8 * 1024 * 1024 || !selected.size ||
@@ -115,6 +139,21 @@ export function RadioLinkPicker({ probe, initialFamily, busy, stage, back }: {
             </select>
           </label>
         )}
+        {model && (
+          <LibraryPackagePicker
+            stack="radiolink"
+            target={model}
+            boardId={3}
+            {...(family ? { vehicleType: family } : {})}
+            disabled={busy}
+            onUse={(pkg) => {
+              setLibraryPkg(pkg);
+              if (pkg.vehicleType) setFamily(pkg.vehicleType);
+              setLocal(undefined);
+              confirm(false);
+            }}
+          />
+        )}
       </fieldset>
       {model && !list && !error && <p role="status">Loading RadioLink releases…</p>}
       {selected && (
@@ -132,10 +171,10 @@ export function RadioLinkPicker({ probe, initialFamily, busy, stage, back }: {
       {model && (
         <>
           <p>Use RadioLink’s updater first if bootloader compatibility is unknown. Changing vehicle type can reset settings.</p>
-          {selected?.legacy && (
+          {(selected?.legacy || (libraryPkg && list?.find(r => r.id === libraryPkg.sha256)?.legacy)) && (
             <label className="fw-check" role="alert">
               <input type="checkbox" disabled={busy} checked={legacyConfirmed} onChange={e => confirmLegacy(e.target.checked)} />
-              I chose {selected.version}. Older firmware may change settings or lack newer features, including Remote ID.
+              I chose {libraryPkg?.version ?? selected?.version}. Older firmware may change settings or lack newer features, including Remote ID.
             </label>
           )}
           {model === 'CrossFlight' && (
@@ -154,8 +193,11 @@ export function RadioLinkPicker({ probe, initialFamily, busy, stage, back }: {
       )}
       <div className="tool-row">
         <button disabled={busy} onClick={back}>Cancel</button>
-        <button className="primary" disabled={busy || !selected || !confirmed || (selected.legacy && !legacyConfirmed)}
-          onClick={() => stage(download)}>{local ? 'Check file and review' : 'Download and review'}</button>
+        <button className="primary" disabled={busy || !confirmed ||
+          (libraryPkg
+            ? !(libraryPkg.vehicleType || family) || (!!list?.find(r => r.id === libraryPkg.sha256)?.legacy && !legacyConfirmed)
+            : !selected || (selected.legacy && !legacyConfirmed))}
+          onClick={() => stage(download)}>{libraryPkg ? 'Use offline package and review' : local ? 'Check file and review' : 'Download and review'}</button>
       </div>
     </Section>
   );

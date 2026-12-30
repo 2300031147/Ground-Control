@@ -176,6 +176,40 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE firmware_library_packages ADD COLUMN mcu TEXT;
     `,
   },
+  {
+    // Install-session fidelity: vehicle type recorded at begin(), and the
+    // phase a session was actually in when an app restart interrupted it, so
+    // recovery can distinguish interrupted programming from programmed
+    // firmware awaiting startup verification.
+    version: 5,
+    name: 'install_session_vehicle_and_interrupted_phase',
+    sql: `
+      ALTER TABLE firmware_install_sessions ADD COLUMN vehicle_type TEXT;
+      ALTER TABLE firmware_install_sessions ADD COLUMN interrupted_from_phase TEXT;
+    `,
+  },
+  {
+    // Reviewed-package provenance (manufacturer / hardware revision) recorded
+    // at begin() so an interrupted offline-library install can be matched to
+    // the exact package after an app restart.
+    version: 6,
+    name: 'install_session_manufacturer_hardware_revision',
+    sql: `
+      ALTER TABLE firmware_install_sessions ADD COLUMN manufacturer TEXT;
+      ALTER TABLE firmware_install_sessions ADD COLUMN hardware_revision TEXT;
+    `,
+  },
+  {
+    // Dual USB identities: a controller's DFU/bootloader USB serial often
+    // differs from its application-mode serial after reboot. Both are
+    // preserved so interrupted-install recovery and post-install
+    // verification can recognize the same physical controller either way.
+    version: 7,
+    name: 'install_session_application_serial',
+    sql: `
+      ALTER TABLE firmware_install_sessions ADD COLUMN application_serial TEXT;
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): number {

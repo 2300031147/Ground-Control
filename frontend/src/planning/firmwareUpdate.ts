@@ -75,6 +75,8 @@ export interface Package {
   channel: string;
   model: string;
   boardId: number;
+  manufacturer?: string;
+  hardwareRevision?: string;
 }
 export interface Review {
   externalSize?: number;
@@ -121,15 +123,15 @@ export function rebootStatus(
   ports: { radio: boolean; path: string; linkId: string }[],
   vehicles: Vehicle[],
 ) {
-  const matches = devices.filter((d) => d.serialNumber === installed.serial);
+  const matches = (devices ?? []).filter((d) => d.serialNumber === installed.serial);
   if (matches.length === 0) return null;
   if (matches.length > 1) {
     // Identical controllers sharing a serial: never silently pick one after restart.
     return 'Multiple controllers report the same USB serial number (' + installed.serial + '). Disconnect the extra controllers and confirm this controller by its exact USB port.';
   }
-  const link = ports.find((p) => !p.radio && p.path === matches[0]?.path);
+  const link = (ports ?? []).find((p) => !p.radio && p.path === matches[0]?.path);
   if (!link) return null;
-  const candidates = vehicles.filter(
+  const candidates = (vehicles ?? []).filter(
     (v) =>
       v.identity.componentId === 1 &&
       isLive(v) &&
@@ -145,11 +147,14 @@ export function rebootStatus(
       matches[0]?.firmwareModel === 'conflict' ||
       !radioLinkMatches(crossFlightUsb(matches[0]), image.model)))
     return 'RadioLink model differs after restart. Check the USB device.';
-  if (firmwareFamily !== image.stack || (hardware?.apjBoardId && hardware.apjBoardId !== image.boardId))
+  // Unspecified expectations (boardId 0 / family '') skip that comparison
+  // instead of mismatching every controller; they simply cannot confirm.
+  if (firmwareFamily !== image.stack ||
+      (image.boardId && hardware?.apjBoardId && hardware.apjBoardId !== image.boardId))
     return 'Controller identity differs after restart. Check the USB device.';
   if (image.channel === 'DFU' && !hardware?.apjBoardId)
     return 'Telemetry received. Board ID unavailable, so recovery remains unconfirmed.';
-  if (image.stack === 'ardupilot' && image.family !== 'Custom') {
+  if (image.stack === 'ardupilot' && image.family && image.family !== 'Custom') {
     const reported = vehicleFamily(vehicle.identity.mavType);
     if (!reported) return 'Reconnected. Vehicle type unavailable. Check the installed firmware.';
     if (reported !== image.family)

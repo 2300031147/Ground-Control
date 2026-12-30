@@ -11,6 +11,8 @@ import {
 import { StorageDatabase, StorageRepositories } from '../../src/storage/index.js';
 import { createGcsEngine } from '../../src/index.js';
 import { createArduPilotSimulator } from '../../simulations/ardupilot/index.js';
+import { ParameterService } from '../../src/services/parameters/index.js';
+import type { ParameterBackupRecord } from '../../src/storage/repositories/index.js';
 
 describe('classifyRestoreParameter', () => {
   it.each([
@@ -169,7 +171,7 @@ describe('parameter backup firmware metadata (migration v2)', () => {
 
       const versions = (db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>)
         .map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7]);
     } finally {
       storage.stop();
     }
@@ -350,4 +352,198 @@ describe('ParametersService guided restore (simulator harness)', () => {
         .toThrow(/Complete a parameter sync before creating a backup \(expected unknown parameter\(s\), received 0/);
     }, false);
   }, 20000);
+
+  it('applyRestore blocks a backup from a different firmware family', async () => {
+    await runHarness(async ({ gcs, key }) => {
+      const repos = new StorageRepositories(gcs.storage);
+      repos.saveParameterBackup({
+        backupId: 'foreign-family',
+        vehicleKey: key,
+        label: 'foreign',
+        createdAtMs: Date.now(),
+        paramCount: 1,
+        params: { BATT_CAPACITY: { value: 5200, wireType: 9 } },
+        firmwareVersion: '1.16.0',
+        firmwareFamily: 'px4',
+      });
+      const preview = gcs.parameters.previewRestore(key, 'foreign-family');
+      expect(preview.compatible).toBe(false);
+      expect(preview.note).toMatch(/differs from current/);
+      await expect(
+        gcs.parameters.applyRestore(key, 'foreign-family', ['BATT_CAPACITY'], preview.revision, auth),
+      ).rejects.toThrow(/Firmware compatibility cannot be established/);
+    });
+  }, 20000);
+
+  it('post-firmware restoration requires a backend-verified install session bound to the controller', async () => {
+    await runHarness(async ({ gcs, sim, key }) => {
+      const repos = new StorageRepositories(gcs.storage);
+      // Backup taken under a different firmware version than the simulator runs.
+      repos.saveParameterBackup({
+        backupId: 'cross-version',
+        vehicleKey: key,
+        label: 'pre-update',
+        createdAtMs: Date.now(),
+        paramCount: 1,
+        params: { BATT_CAPACITY: { value: 5200, wireType: 9 } },
+        firmwareVersion: '0.0.1',
+        firmwareFamily: 'ardupilot',
+      });
+      simSet(sim, 'BATT_CAPACITY', 6100);
+      expect((await gcs.parameters.syncParameters(key)).complete).toBe(true);
+      const preview = gcs.parameters.previewRestore(key, 'cross-version');
+
+      const seedSession = (sessionId: string, phase: string, verificationStatus: string | null) => {
+        repos.saveFirmwareInstallSession({
+          sessionId,
+          kind: 'serial',
+          stack: 'ardupilot',
+          target: null,
+          boardId: null,
+          controllerSerial: null,
+          firmwareSha256: 'a'.repeat(64),
+          firmwareVersion: null,
+          vehicleType: null,
+          manufacturer: null,
+          hardwareRevision: null,
+          applicationSerial: null,
+          interruptedFromPhase: null,
+          phase,
+          verificationStatus,
+          lastError: null,
+          createdAtMs: Date.now(),
+          updatedAtMs: Date.now(),
+        });
+      };
+
+      // No session presented: blocked even though the preview is compatible.
+      await expect(
+        gcs.parameters.applyRestore(key, 'cross-version', ['BATT_CAPACITY'], preview.revision, auth),
+      ).rejects.toThrow(/Post-firmware restoration blocked/);
+
+      // Unverified session: blocked.
+      seedSession('session-unverified', 'restart-requested', 'flash-readback-verified');
+      await expect(
+        gcs.parameters.applyRestore(key, 'cross-version', ['BATT_CAPACITY'], preview.revision, auth, {
+          installSessionId: 'session-unverified',
+        }),
+      ).rejects.toThrow(/not backend-verified/);
+
+      // Backend-verified session for this install: restoration proceeds.
+      seedSession('session-verified', 'completed-verified', 'startup-verified:telemetry-backend');
+      const report = await gcs.parameters.applyRestore(key, 'cross-version', ['BATT_CAPACITY'], preview.revision, auth, {
+        installSessionId: 'session-verified',
+      });
+      expect(report.complete).toBe(true);
+      expect(simGet(sim, 'BATT_CAPACITY')).toBe(5200);
+
+      // Legacy endpoint enforces the same binding.
+      simSet(sim, 'BATT_CAPACITY', 6100);
+      expect((await gcs.parameters.syncParameters(key)).complete).toBe(true);
+      await expect(
+        gcs.parameters.restoreBackup(key, 'cross-version', auth),
+      ).rejects.toThrow(/Post-firmware restoration blocked/);
+    });
+  }, 20000);
+
+  it('legacy restoreBackup applies the same gates: general-only writes, family block', async () => {
+    await runHarness(async ({ gcs, sim, key }) => {
+      const backup = gcs.parameters.createBackup(key, 'baseline');
+      simSet(sim, 'BATT_CAPACITY', 6100);
+      simSet(sim, 'SYSID_THISMAV', 7);
+      simSet(sim, 'FS_THR_ENABLE', 0);
+      expect((await gcs.parameters.syncParameters(key)).complete).toBe(true);
+
+      const backupsBefore = gcs.parameters.listBackups(key).length;
+      const result = await gcs.parameters.restoreBackup(key, backup.backupId, auth);
+      expect(result.restored).toContain('BATT_CAPACITY');
+      expect(result.skippedExcluded).toEqual(expect.arrayContaining(['SYSID_THISMAV', 'FS_THR_ENABLE']));
+      expect(result.restored).not.toContain('SYSID_THISMAV');
+      expect(result.restored).not.toContain('FS_THR_ENABLE');
+      expect(gcs.parameters.listBackups(key).length).toBeGreaterThan(backupsBefore);
+      // General value restored to the backup; identity/safety untouched.
+      expect(simGet(sim, 'BATT_CAPACITY')).toBe(5200);
+
+      const repos = new StorageRepositories(gcs.storage);
+      repos.saveParameterBackup({
+        backupId: 'foreign-family-legacy',
+        vehicleKey: key,
+        label: 'foreign',
+        createdAtMs: Date.now(),
+        paramCount: 1,
+        params: { BATT_CAPACITY: { value: 7777, wireType: 9 } },
+        firmwareVersion: '1.16.0',
+        firmwareFamily: 'px4',
+      });
+      await expect(
+        gcs.parameters.restoreBackup(key, 'foreign-family-legacy', auth),
+      ).rejects.toThrow(/Firmware compatibility cannot be established/);
+      expect(simGet(sim, 'BATT_CAPACITY')).toBe(5200);
+    });
+  }, 20000);
+});
+
+describe('ParameterService live-identity gate (stubbed resolver)', () => {
+  const vehicleKey = 'bench:1:1';
+  const backupRecord: ParameterBackupRecord = {
+    backupId: 'serial-backup',
+    vehicleKey,
+    label: 'serial',
+    createdAtMs: Date.now(),
+    paramCount: 1,
+    params: { BATT_CAPACITY: { value: 5200, wireType: 9 } },
+    firmwareVersion: '4.6.0',
+    firmwareFamily: 'ardupilot',
+    deviceSerial: 'USB-SER-42',
+  };
+
+  function serviceWithResolver(resolver: (k: string) => Promise<string | null | undefined>) {
+    const session = {
+      identity: { vehicleKey, firmwareFamily: 'ardupilot', linkId: 'bench', systemId: 1, componentId: 1 },
+      adapter: { family: 'ardupilot', getParameterMetadata: () => undefined },
+      parameterCache: new Map([
+        ['BATT_CAPACITY', { name: 'BATT_CAPACITY', value: 6000, wireType: 9, index: 0, count: 1 }],
+      ]),
+      parameterCountExpected: 1,
+    };
+    const vehicles = { getSession: () => session };
+    const repos = {
+      getParameterBackup: () => backupRecord,
+      saveParameterBackup: () => undefined,
+    };
+    const security = { assertAuthorized: () => undefined };
+    return new ParameterService(
+      vehicles as never,
+      {} as never,
+      security as never,
+      repos as never,
+      undefined,
+      resolver as never,
+    );
+  }
+
+  it('blocks restoration when the backend-resolved live serial differs', async () => {
+    const svc = serviceWithResolver(async () => 'OTHER-SER');
+    await expect(svc.restoreBackup(vehicleKey as never, 'serial-backup', auth as never))
+      .rejects.toThrow(/Live controller serial 'OTHER-SER' does not match/);
+  });
+
+  it('blocks restoration when a serial link serial cannot be resolved', async () => {
+    const svc = serviceWithResolver(async () => undefined);
+    await expect(svc.restoreBackup(vehicleKey as never, 'serial-backup', auth as never))
+      .rejects.toThrow(/Live controller identity cannot be established/);
+  });
+
+  it('does not block on identity for non-serial links (null)', async () => {
+    const svc = serviceWithResolver(async () => null);
+    // Identity gate passes; the stub then fails later in the write path
+    // (or per-entry failures are collected). Either outcome proves the
+    // identity gate did not block: only an identity error would fail here.
+    try {
+      await svc.restoreBackup(vehicleKey as never, 'serial-backup', auth as never);
+    } catch (err) {
+      expect(err instanceof Error ? err.message : String(err))
+        .not.toMatch(/identity cannot be established|does not match the backup device serial/);
+    }
+  });
 });

@@ -459,10 +459,18 @@ export default function BootloaderRecovery({
           if (verifiedInfo.installSessionId && match.matchMethod === 'usb-id-and-serial') {
             const sessionId = verifiedInfo.installSessionId;
             setVerifiedInfo({ ...verifiedInfo, installSessionId: undefined });
-            void post('firmware/install-sessions/complete-verified', {
-              sessionId, controllerSerial: verifiedInfo.serial,
-              verificationStatus: 'startup-verified:serial-bootloader-detected',
-            }).catch(() => undefined);
+            // Only a backend-verified response completes the session. On
+            // any other outcome restore the session id so completion can
+            // be retried (e.g. via Rescan) instead of silently dropped.
+            void post<{ verified: boolean; detail?: string }>('firmware/install-sessions/verify-complete', { sessionId })
+              .then((res) => {
+                if (!res?.verified) {
+                  setVerifiedInfo((v) => (v ? { ...v, installSessionId: sessionId } : v));
+                }
+              })
+              .catch(() => {
+                setVerifiedInfo((v) => (v ? { ...v, installSessionId: sessionId } : v));
+              });
           }
           return;
         }

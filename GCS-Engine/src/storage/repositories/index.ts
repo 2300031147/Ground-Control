@@ -47,6 +47,11 @@ export interface FirmwareInstallSessionRecord {
   controllerSerial: string | null;
   firmwareSha256: string;
   firmwareVersion: string | null;
+  vehicleType: string | null;
+  manufacturer: string | null;
+  hardwareRevision: string | null;
+  applicationSerial: string | null;
+  interruptedFromPhase: string | null;
   phase: string;
   verificationStatus: string | null;
   lastError: string | null;
@@ -441,9 +446,10 @@ export class StorageRepositories implements FirmwareLibraryRepository {
     db.prepare(`
       INSERT INTO firmware_install_sessions (
         session_id, kind, stack, target, board_id, controller_serial,
-        firmware_sha256, firmware_version, phase, verification_status,
+        firmware_sha256, firmware_version, vehicle_type, manufacturer, hardware_revision,
+        application_serial, interrupted_from_phase, phase, verification_status,
         last_error, created_at_ms, updated_at_ms
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(session_id) DO UPDATE SET
         kind=excluded.kind,
         stack=excluded.stack,
@@ -452,6 +458,11 @@ export class StorageRepositories implements FirmwareLibraryRepository {
         controller_serial=excluded.controller_serial,
         firmware_sha256=excluded.firmware_sha256,
         firmware_version=excluded.firmware_version,
+        vehicle_type=excluded.vehicle_type,
+        manufacturer=excluded.manufacturer,
+        hardware_revision=excluded.hardware_revision,
+        application_serial=excluded.application_serial,
+        interrupted_from_phase=excluded.interrupted_from_phase,
         phase=excluded.phase,
         verification_status=excluded.verification_status,
         last_error=excluded.last_error,
@@ -465,6 +476,11 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       rec.controllerSerial,
       rec.firmwareSha256,
       rec.firmwareVersion,
+      rec.vehicleType,
+      rec.manufacturer,
+      rec.hardwareRevision,
+      rec.applicationSerial,
+      rec.interruptedFromPhase,
       rec.phase,
       rec.verificationStatus,
       rec.lastError,
@@ -479,6 +495,8 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       phase?: string;
       verificationStatus?: string | null;
       lastError?: string | null;
+      interruptedFromPhase?: string | null;
+      applicationSerial?: string | null;
       updatedAtMs?: number;
     },
   ): void {
@@ -496,6 +514,14 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       sets.push('last_error = ?');
       values.push(patch.lastError);
     }
+    if (patch.interruptedFromPhase !== undefined) {
+      sets.push('interrupted_from_phase = ?');
+      values.push(patch.interruptedFromPhase);
+    }
+    if (patch.applicationSerial !== undefined) {
+      sets.push('application_serial = ?');
+      values.push(patch.applicationSerial);
+    }
     sets.push('updated_at_ms = ?');
     values.push(patch.updatedAtMs ?? Date.now());
     values.push(sessionId);
@@ -508,7 +534,8 @@ export class StorageRepositories implements FirmwareLibraryRepository {
     const row = db
       .prepare(`
         SELECT session_id, kind, stack, target, board_id, controller_serial,
-          firmware_sha256, firmware_version, phase, verification_status,
+          firmware_sha256, firmware_version, vehicle_type, manufacturer, hardware_revision,
+          application_serial, interrupted_from_phase, phase, verification_status,
           last_error, created_at_ms, updated_at_ms
         FROM firmware_install_sessions WHERE session_id = ?
       `)
@@ -522,6 +549,11 @@ export class StorageRepositories implements FirmwareLibraryRepository {
           controller_serial: string | null;
           firmware_sha256: string;
           firmware_version: string | null;
+          vehicle_type: string | null;
+          manufacturer: string | null;
+          hardware_revision: string | null;
+          application_serial: string | null;
+          interrupted_from_phase: string | null;
           phase: string;
           verification_status: string | null;
           last_error: string | null;
@@ -540,7 +572,8 @@ export class StorageRepositories implements FirmwareLibraryRepository {
         ? db
             .prepare(`
               SELECT session_id, kind, stack, target, board_id, controller_serial,
-                firmware_sha256, firmware_version, phase, verification_status,
+                firmware_sha256, firmware_version, vehicle_type, manufacturer, hardware_revision,
+                application_serial, interrupted_from_phase, phase, verification_status,
                 last_error, created_at_ms, updated_at_ms
               FROM firmware_install_sessions
               WHERE phase NOT IN ('completed-verified', 'failed-before-erase', 'cleared')
@@ -550,7 +583,8 @@ export class StorageRepositories implements FirmwareLibraryRepository {
         : db
             .prepare(`
               SELECT session_id, kind, stack, target, board_id, controller_serial,
-                firmware_sha256, firmware_version, phase, verification_status,
+                firmware_sha256, firmware_version, vehicle_type, manufacturer, hardware_revision,
+                application_serial, interrupted_from_phase, phase, verification_status,
                 last_error, created_at_ms, updated_at_ms
               FROM firmware_install_sessions
               ORDER BY created_at_ms DESC
@@ -565,6 +599,11 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       controller_serial: string | null;
       firmware_sha256: string;
       firmware_version: string | null;
+      vehicle_type: string | null;
+      manufacturer: string | null;
+      hardware_revision: string | null;
+      application_serial: string | null;
+      interrupted_from_phase: string | null;
       phase: string;
       verification_status: string | null;
       last_error: string | null;
@@ -672,6 +711,11 @@ function firmwareInstallSessionFromRow(row: {
   controller_serial: string | null;
   firmware_sha256: string;
   firmware_version: string | null;
+  vehicle_type: string | null;
+  manufacturer: string | null;
+  hardware_revision: string | null;
+  application_serial: string | null;
+  interrupted_from_phase: string | null;
   phase: string;
   verification_status: string | null;
   last_error: string | null;
@@ -687,6 +731,11 @@ function firmwareInstallSessionFromRow(row: {
     controllerSerial: row.controller_serial,
     firmwareSha256: row.firmware_sha256,
     firmwareVersion: row.firmware_version,
+    vehicleType: row.vehicle_type ?? null,
+    manufacturer: row.manufacturer ?? null,
+    hardwareRevision: row.hardware_revision ?? null,
+    applicationSerial: row.application_serial ?? null,
+    interruptedFromPhase: row.interrupted_from_phase ?? null,
     phase: row.phase,
     verificationStatus: row.verification_status,
     lastError: row.last_error,

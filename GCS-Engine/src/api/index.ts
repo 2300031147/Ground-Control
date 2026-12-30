@@ -103,6 +103,8 @@ export interface EngineService {
 
 export interface ConnectionService {
   serialInUse(path:string):boolean;
+  /** Serial device path bound to a link, when the link is a serial link. */
+  serialPathForLink(linkId:string):string|undefined;
   openUsb(path:string,id:string,baudRate?:number, factory?: SerialPortFactory):Promise<void>;
   identityConflict(id:string):boolean;
   identityChanged(id:string):boolean;
@@ -162,7 +164,7 @@ export interface ParameterServiceApi {
   listBackups(vehicleKey?: VehicleKey): Array<Omit<ParameterBackupRecord, 'params'>>;
   listBackupsForDevice(deviceSerial: string): Array<Omit<ParameterBackupRecord, 'params'>>;
   compareParameters(a: { vehicleKey?: VehicleKey; backupId?: string }, b: { vehicleKey?: VehicleKey; backupId?: string }): ParameterDiffEntry[];
-  restoreBackup(vehicleKey: VehicleKey, backupId: string, auth: AuthorizationContext, deviceSerial?: string): Promise<{ restored: string[]; skippedReadOnly: string[]; failed: Array<{ name: string; error: string }> }>;
+  restoreBackup(vehicleKey: VehicleKey, backupId: string, auth: AuthorizationContext, deviceSerial?: string, installSessionId?: string): Promise<{ restored: string[]; skippedReadOnly: string[]; skippedExcluded: string[]; failed: Array<{ name: string; error: string }> }>;
   previewRestore: ParameterService['previewRestore'];
   applyRestore: ParameterService['applyRestore'];
   getHistory(vehicleKey: VehicleKey, paramName?: string): ParameterHistoryRecord[];
@@ -318,7 +320,19 @@ export function createGcsEngine(
       staleThresholdMs: config.telemetryStaleMs,
     }),
   );
-  const parameters = registry.register(new ParameterService(vehicles, msParams, security, repos, msFiles));
+  const parameters = registry.register(new ParameterService(vehicles, msParams, security, repos, msFiles, async (vehicleKey) => {
+    try {
+      const linkId = vehicles.getSession(vehicleKey).identity.linkId;
+      const config = transport.getLink(linkId).config;
+      // Non-serial links have no backend USB identity to establish.
+      if (config.type !== 'serial') return null;
+      const devices = await transport.listSerialDevices();
+      // Serial link with no resolvable device serial: undefined (unresolved).
+      return devices.find((d) => d.path === config.path)?.serialNumber;
+    } catch {
+      return undefined;
+    }
+  }));
   const calibration = registry.register(
     new CalibrationService(vehicles, router, msCommands, security, repos, eventBus),
   );
@@ -376,6 +390,7 @@ export function createGcsEngine(
 
   const connectionsApi: ConnectionService = {
     serialInUse:path=>transport.serialInUse(path),
+    serialPathForLink:(id)=>{ const c=transport.getLink(id).config; return c.type==='serial' ? c.path : undefined; },
     openUsb:(path,id,baud,factory)=>transport.openUsb(path,id,baud,factory),
     identityConflict:id=>transport.identityConflict(id),
     identityChanged:id=>transport.identityChanged(id),
