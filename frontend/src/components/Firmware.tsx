@@ -4,10 +4,14 @@ import type { Vehicle } from '../contracts.ts';
 import { detectTarget, firmwareRestriction, vehicleFamily } from '../planning/firmwareTargets.ts';
 import { directUsb } from '../planning/firmwareReview.ts';
 import {
+  FIRMWARE_VERIFICATION_LABELS,
   isStartupConfirmedStatus,
+  parseFirmwareVerificationResponse,
   radioLinkMatches,
+  type FirmwareVerificationOutcome,
   restartNotice,
   rebootStatus,
+  verificationAttemptKey,
   type AutoRebootInfo,
   type Device,
   type Package,
@@ -217,28 +221,70 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
   const completedSessions = useRef(new Set<string>());
   // Backend startup verdict for the current install session. The frontend
   // telemetry check alone never completes a session or enables restoration.
-  const [backendVerified, setBackendVerified] = useState<{ sessionId: string; detail?: string; matchLevel?: string } | null>(null);
-  const [backendUnverified, setBackendUnverified] = useState<{ sessionId: string; detail?: string } | null>(null);
+  const [backendVerified, setBackendVerified] = useState<{ sessionId: string; detail: string; outcome: FirmwareVerificationOutcome; reasonCode: string } | null>(null);
+  const [backendUnverified, setBackendUnverified] = useState<{ sessionId: string; detail: string; outcome: FirmwareVerificationOutcome; reasonCode: string } | null>(null);
+  // Prompt 5: a new installation attempt (session/controller/firmware
+  // change) must never inherit the previous attempt's verification or
+  // restoration state — including while a verify request is in flight.
+  const installedAttemptKey = installed
+    ? verificationAttemptKey({
+        sessionId: installed.installSessionId,
+        serial: installed.serial,
+        firmware: `${installed.image.stack}@${installed.image.version}#${installed.image.boardId}@${installed.started}`,
+        method: 'guided',
+      })
+    : '';
+  const installedAttemptKeyRef = useRef(installedAttemptKey);
+  installedAttemptKeyRef.current = installedAttemptKey;
+  const prevInstalledAttemptKeyRef = useRef(installedAttemptKey);
+  if (prevInstalledAttemptKeyRef.current !== installedAttemptKey) {
+    prevInstalledAttemptKeyRef.current = installedAttemptKey;
+    if (backendVerified) setBackendVerified(null);
+    if (backendUnverified) setBackendUnverified(null);
+    if (restorePlan) setRestorePlan(null);
+    if (restoreReport) setRestoreReport(null);
+    if (restoreBlank) setRestoreBlank(false);
+    if (restoreConfirmed) setRestoreConfirmed(false);
+    if (restoreSelected.length) setRestoreSelected([]);
+  }
   const verifyWithBackend = (sessionId: string, confirmSerial?: string) => {
+    const capturedAttemptKey = installedAttemptKeyRef.current;
     completedSessions.current.add(sessionId);
-    return post<{ verified: boolean; detail?: string; matchLevel?: string }>('firmware/install-sessions/verify-complete', {
+    return post<unknown>('firmware/install-sessions/verify-complete', {
       sessionId,
       ...(confirmSerial ? { confirmApplicationSerial: confirmSerial, operatorConfirmedSerial: true } : {}),
     })
-      .then((res) => {
-        if (res?.verified) {
-          setBackendVerified({ sessionId, detail: res.detail, matchLevel: res.matchLevel });
+      .then((raw) => {
+        const res = parseFirmwareVerificationResponse(raw);
+        // Ignore late responses from an earlier attempt: the installed
+        // identity has changed since this request was issued.
+        if (installedAttemptKeyRef.current !== capturedAttemptKey) return res;
+        if (res.verified) {
+          setBackendVerified({ sessionId, detail: res.detail, outcome: res.outcome, reasonCode: res.reasonCode });
           setBackendUnverified(null);
+          // Prompt 4 sync: adopt the backend-confirmed session identities
+          // so rebootStatus/restoration recognize this controller even
+          // when its USB serial changed across reboot. Session-scoped:
+          // a late response for another session never mutates this one.
+          if (res.confirmedSerials?.length) {
+            const confirmed = res.confirmedSerials;
+            finish((cur) => cur && cur.installSessionId === sessionId
+              ? { ...cur, serialAliases: [...new Set([cur.serial, ...(cur.serialAliases ?? []), ...confirmed].filter(Boolean))] as string[] }
+              : cur);
+          }
         } else {
           completedSessions.current.delete(sessionId);
           setBackendVerified(null);
-          setBackendUnverified({ sessionId, detail: res?.detail });
+          setBackendUnverified({ sessionId, detail: res.detail, outcome: res.outcome, reasonCode: res.reasonCode });
         }
         return res;
       })
       .catch((err) => {
         completedSessions.current.delete(sessionId);
-        setBackendUnverified({ sessionId, detail: err instanceof Error ? err.message : String(err) });
+        if (installedAttemptKeyRef.current === capturedAttemptKey) {
+          const detail = err instanceof Error ? err.message : String(err);
+          setBackendUnverified({ sessionId, detail, outcome: 'unavailable', reasonCode: 'insufficient-evidence' });
+        }
         throw err;
       });
   };
@@ -1027,22 +1073,22 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
               (restartOverdue
                 ? 'No confirmed startup. Do not fly or repeat the flash. Check the USB connection and manufacturer recovery instructions.'
                 : 'Write checksum matched. Waiting for the same controller to report its firmware version…')}
-            {isStartupConfirmedStatus(reboot) && !backendVerified &&
+            {isStartupConfirmedStatus(reboot) && !(backendVerified && backendVerified.sessionId === installed.installSessionId) &&
               ' Frontend telemetry check only — awaiting backend startup confirmation before this installation is reported successful.'}
           </p>
           {!reboot && discovery.data?.enabled === false && (
             <p role="alert">Enable USB auto-detection in Connections to verify the running version.</p>
           )}
           {backendVerified && backendVerified.sessionId === installed.installSessionId && (
-            <p role="status">Backend startup verification confirmed{backendVerified.detail ? ` — ${backendVerified.detail}` : ''}{backendVerified.matchLevel ? ` (${backendVerified.matchLevel} version match)` : ''}. Installation record completed.</p>
+            <p role="status">Backend startup verification confirmed ({FIRMWARE_VERIFICATION_LABELS[backendVerified.outcome]}){backendVerified.detail ? ` — ${backendVerified.detail}` : ''}. Installation record completed.</p>
           )}
           {backendUnverified && backendUnverified.sessionId === installed.installSessionId && (
             <p role="alert">
-              Backend startup verification did not confirm completion: {backendUnverified.detail ?? 'unconfirmed'}.
+              Backend startup verification did not confirm completion ({FIRMWARE_VERIFICATION_LABELS[backendUnverified.outcome]}): {backendUnverified.detail || 'unconfirmed'}.
               The installation record remains incomplete and configuration restoration stays disabled.
             </p>
           )}
-          {installed.installSessionId && !backendVerified && (
+          {installed.installSessionId && !(backendVerified && backendVerified.sessionId === installed.installSessionId) && (
             <div className="tool-row">
               <button onClick={() => void verifyWithBackend(installed.installSessionId!).catch(() => undefined)}>
                 Verify startup with backend
@@ -1222,6 +1268,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
                     const plan: any = await vehicle(vk, 'parameters/restore-preview', {
                       backupId,
                       deviceSerial: backup.deviceSerial ?? aliasSerials[0],
+                      ...(installed.installSessionId ? { installSessionId: installed.installSessionId } : {}),
                     });
                     setRestorePlan(plan);
                     setRestoreConfirmed(false);

@@ -4,6 +4,7 @@ import {StationRuntime} from './station-runtime.js';
 import { listFirmware, fetchFirmware, listUnverifiedPx4OlderTags } from './firmwareCatalog.js';
 import { fpvFirmware } from './fpvFirmware.js';
 import { fetchRadioLink } from './radiolinkFirmware.js';
+import { radioLinkModels } from '../services/firmware-flash/radiolink.js';
 import {
   submitBetaflightBuild,
   getBetaflightBuildStatus,
@@ -14,13 +15,21 @@ import {
   getBetaflightBuildOptions,
 } from './betaflightCloud.js';
 import { probeMspStartup } from '../services/firmware-flash/msp-probe.js';
+import { radioLinkModelConsistent, usbFirmwareModel } from '../services/firmware-flash/compatibility.js';
 import { probeInavStartup } from '../services/firmware-flash/inav-probe.js';
 import {
   beginFirmwareInstallSessionSchema,
-  canonicalFirmwareVersion,
   effectiveInstallPhase,
+  exactFirmwareVersion,
+  firmwareVerificationOutcomeFor,
+  firmwareVersionMatchLevel,
+  isKnownVehicleType,
+  type FirmwareVerificationOutcome,
+  type FirmwareVerificationReasonCode,
+  type FirmwareVersionMatchLevel,
   sessionSerialMatches,
   updateFirmwareInstallSessionSchema,
+  vehicleTypeFromMavType,
 } from '../services/firmware-flash/install-sessions.js';
 import {
   firmwareStackSchema,
@@ -271,18 +280,42 @@ export class LocalApiServer {
     const checks: Record<string, boolean> = {};
     // Exact-build vs release-series verification level, set by the branch
     // that gathered the evidence before calling succeed().
-    let matchLevel: 'exact' | 'series' | 'none' = 'none';
+    let matchLevel: FirmwareVersionMatchLevel = 'insufficient';
     const done = (kind: string) =>
       this.gcs.installSessions.completeWithStartupVerification(
         sessionId,
         rec.controllerSerial ? { controllerSerial: rec.controllerSerial } : {},
         `startup-verified:${kind}-backend:${matchLevel}`,
       );
-    const succeed = (kind: string, detail: string) => ({
-      verified: true, kind, detail, checks, matchLevel,
-      completion: done(kind),
-    });
-    const fail = (kind: string, detail: string) => ({ verified: false, kind, detail, checks, matchLevel, completion: null });
+    // Structured verification contract (Prompt 3): every outcome carries a
+    // canonical FirmwareVerificationOutcome + reason code alongside the
+    // legacy verified/kind/detail fields, so all frontend workflows share
+    // identical semantics. Defaults derive from the version match level;
+    // call sites pass explicit codes where the cause is known.
+    const succeed = (
+      kind: string,
+      detail: string,
+      outcomeOverride?: FirmwareVerificationOutcome,
+      reasonCodeOverride?: FirmwareVerificationReasonCode,
+    ) => {
+      const outcome = outcomeOverride ?? firmwareVerificationOutcomeFor(true, matchLevel);
+      const reasonCode: FirmwareVerificationReasonCode = reasonCodeOverride ??
+        (outcome === 'exact' ? 'confirmed-exact'
+          : outcome === 'bootloader-verified' ? 'bootloader-verified'
+          : 'confirmed-series-only');
+      return { verified: true, outcome, reasonCode, kind, detail, checks, matchLevel, confirmedSerials: this.gcs.installSessions.serialIdentitiesFor(sessionId), completion: done(kind) };
+    };
+    const fail = (
+      kind: string,
+      detail: string,
+      reasonCode?: FirmwareVerificationReasonCode,
+      outcome?: FirmwareVerificationOutcome,
+    ) => {
+      const resolvedOutcome = outcome ?? firmwareVerificationOutcomeFor(false, matchLevel);
+      const resolvedReason: FirmwareVerificationReasonCode = reasonCode ??
+        (resolvedOutcome === 'mismatch' ? 'version-mismatch' : 'insufficient-evidence');
+      return { verified: false, outcome: resolvedOutcome, reasonCode: resolvedReason, kind, detail, checks, matchLevel, confirmedSerials: this.gcs.installSessions.serialIdentitiesFor(sessionId), completion: null };
+    };
     // Programming must have completed successfully (restart-requested phase
     // with its completion timestamp) before any startup evidence is
     // accepted. Legacy sessions without the timestamp stay unconfirmed.
@@ -297,55 +330,34 @@ export class LocalApiServer {
       return fail(
         gateKind,
         `No completed flash-verification phase is recorded (phase: ${rec.phase}, effective phase: ${effectivePhase}, programming-completion timestamp: ${rec.flashVerifiedAtMs ?? 'missing'}); startup verification requires successful programming followed by fresh telemetry or MSP evidence.`,
+        'programming-incomplete', 'unavailable',
       );
     }
     const devices = await this.gcs.connections.listSerialDevices().catch(() => []);
     const serialForPath = (p: string | undefined) =>
       p ? devices.find((d) => d.path === p)?.serialNumber : undefined;
-    // Canonical version identity (shared with install sessions): release
-    // series plus prerelease kind. Sessions store the exact reviewed
-    // string; comparison canonicalizes both sides.
-    const canonicalVersion = canonicalFirmwareVersion;
-    const expectedVersion = canonicalVersion(rec.firmwareVersion);
-    // Exact version string: series plus the FULL prerelease tag
-    // ('4.7.3-beta1'), with '-official' collapsing to the bare series.
-    // Tag separators are normalized away ('beta.1' ≡ 'beta1' ≡ 'beta-1')
-    // and a missing dash ('4.7.3beta1', as some telemetry reports) is
-    // accepted, so exact matching is consistent with
-    // canonicalFirmwareVersion's series+kind comparison.
-    const exactVersionOf = (raw?: string | null) => {
-      const m = raw?.match(/(\d+\.\d+\.\d+)(?:-?([A-Za-z][0-9A-Za-z.-]*))?/);
-      if (!m) return undefined;
-      const tag = m[2]?.toLowerCase().replace(/[.-]+/g, '');
-      return tag && tag !== 'official' ? `${m[1]}-${tag}` : m[1];
-    };
-    const expectedExact = exactVersionOf(rec.firmwareVersion);
-    // Distinguish exact-build verification from release-series-only
-    // verification. MSP_FC_VERSION carries only the series, so for MSP a
-    // prerelease tag must additionally appear verbatim in build info to
-    // count as exact; otherwise a series+kind match is reported 'series'.
-    const versionMatchLevelFor = (reported?: string | null, buildInfo?: string | null) => {
-      if (!expectedVersion || !expectedExact || !reported) return 'none' as const;
-      if (exactVersionOf(reported) === expectedExact) return 'exact' as const;
-      if (canonicalVersion(reported) !== expectedVersion) return 'none' as const;
-      const tag = expectedExact.split('-')[1];
-      if (tag && buildInfo?.toLowerCase().includes(tag.toLowerCase())) return 'exact' as const;
-      return 'series' as const;
-    };
+    // Shared version identity (install-sessions parser — the same one used
+    // at package inspection and session creation): exact vs series level,
+    // with a different numbered prerelease reported as 'mismatch'. MSP
+    // FC_VERSION carries only the series, so build-info evidence naming
+    // the expected numbered prerelease counts as exact there.
+    const expectedVersion = exactFirmwareVersion(rec.firmwareVersion);
+    const versionMatchLevelFor = (reported?: string | null, buildInfo?: string | null) =>
+      firmwareVersionMatchLevel(rec.firmwareVersion, reported, buildInfo);
 
     if (stack === 'betaflight' || stack === 'inav') {
       const kind = 'msp';
-      if (!port) return fail(kind, 'A serial port is required for backend MSP verification.');
+      if (!port) return fail(kind, 'A serial port is required for backend MSP verification.', 'insufficient-evidence', 'unavailable');
       checks.portDevice = true;
       // Incomplete recorded identity can never confirm startup: serial,
       // exact firmware version and hardware target are all required.
       // The serial may match either recorded USB identity (bootloader-mode
       // or application-mode).
       if (!rec.controllerSerial && !rec.applicationSerial) {
-        return fail(kind, 'Session recorded no controller serial; MSP evidence cannot be bound to this install.');
+        return fail(kind, 'Session recorded no controller serial; MSP evidence cannot be bound to this install.', 'identity-unavailable', 'unavailable');
       }
       if (!expectedVersion || !rec.target) {
-        return fail(kind, 'Session firmware identity is incomplete (recorded firmware version and hardware target are required); startup remains unconfirmed.');
+        return fail(kind, 'Session firmware identity is incomplete (recorded firmware version and hardware target are required); startup remains unconfirmed.', 'expectation-unknown', 'unavailable');
       }
       checks.serialMatchesSession = sessionSerialMatches(rec, serialForPath(port));
       if (!checks.serialMatchesSession) {
@@ -357,53 +369,94 @@ export class LocalApiServer {
           checks.serialMatchesSession = true;
           checks.serialConfirmedByOperator = true;
         } else {
-          return fail(kind, `Port ${port} does not belong to the recorded controller serial.`);
+          return fail(kind, `Port ${port} does not belong to the recorded controller serial.`, 'serial-mismatch', 'mismatch');
         }
       }
       if (stack === 'betaflight') {
-        const probe = await probeMspStartup({
-          port,
-          expectedVariant: 'BTFL',
-          ...(rec.firmwareVersion && /^\d+\.\d+\.\d+$/.test(rec.firmwareVersion) ? { expectedVersion: rec.firmwareVersion } : {}),
-          ...(rec.target && /^[A-Z0-9][A-Z0-9_-]{2,63}$/i.test(rec.target) ? { expectedTarget: rec.target } : {}),
-        });
+        let probe: Awaited<ReturnType<typeof probeMspStartup>>;
+        try {
+          probe = await probeMspStartup({
+            port,
+            expectedVariant: 'BTFL',
+            ...(rec.firmwareVersion && /^\d+\.\d+\.\d+$/.test(rec.firmwareVersion) ? { expectedVersion: rec.firmwareVersion } : {}),
+            ...(rec.target && /^[A-Z0-9][A-Z0-9_-]{2,63}$/i.test(rec.target) ? { expectedTarget: rec.target } : {}),
+          });
+        } catch (e) {
+          return fail(kind, `MSP probe on ${port} failed: ${e instanceof Error ? e.message : String(e)}`, 'probe-timeout', 'timeout');
+        }
         checks.responded = probe.responded;
         checks.variantMatches = probe.variant === 'BTFL';
         matchLevel = versionMatchLevelFor(probe.version, probe.buildInfo);
-        checks.versionMatches = matchLevel !== 'none';
+        checks.versionMatches = matchLevel === 'exact' || matchLevel === 'series';
         checks.versionExact = matchLevel === 'exact';
-        checks.targetMatches = [probe.targetName, probe.boardName]
-          .some((t) => t?.toUpperCase() === rec.target!.toUpperCase());
+        const reportedTargets = [probe.targetName, probe.boardName].filter((t) => t?.trim());
+        checks.targetMatches = reportedTargets
+          .some((t) => t!.toUpperCase() === rec.target!.toUpperCase());
+        // Tri-state target outcome: a probe reporting neither target nor
+        // board name is 'unknown', not a mismatch — startup stays
+        // unconfirmed (fail-closed) but is reported as insufficient
+        // evidence rather than a contradicted target.
+        checks.targetKnown = reportedTargets.length > 0;
+        if (!probe.responded) {
+          return fail(kind, `No MSP response on ${port} within the probe timeout; startup remains unconfirmed.`, 'probe-timeout', 'timeout');
+        }
         if (!checks.variantMatches || !checks.versionMatches || !checks.targetMatches) {
-          return fail(kind, `MSP identity does not fully match the recorded firmware (variant=${checks.variantMatches}, version=${checks.versionMatches}, target=${checks.targetMatches}); startup remains unconfirmed.`);
+          if (checks.variantMatches && checks.versionMatches && !checks.targetKnown) {
+            return fail(kind, `MSP probe on ${port} reported no hardware target or board name; the recorded target '${rec.target}' cannot be confirmed or contradicted, so startup remains unconfirmed.`, 'insufficient-evidence', 'unavailable');
+          }
+          const reason: FirmwareVerificationReasonCode = !checks.variantMatches
+            ? 'family-mismatch'
+            : !checks.targetMatches ? 'target-mismatch' : 'version-mismatch';
+          return fail(kind, `MSP identity does not fully match the recorded firmware (variant=${checks.variantMatches}, version=${checks.versionMatches}, target=${checks.targetMatches}); startup remains unconfirmed.`, matchLevel === 'mismatch' ? 'version-mismatch' : reason, 'mismatch');
         }
         if (probe.status !== 'confirmed') {
-          return fail(kind, `MSP probe did not confirm the expected firmware (${probe.status}${probe.mismatchReason ? `: ${probe.mismatchReason}` : ''}).`);
+          return fail(kind, `MSP probe did not confirm the expected firmware (${probe.status}${probe.mismatchReason ? `: ${probe.mismatchReason}` : ''}).`,
+            probe.status === 'mismatch' ? 'target-mismatch' : 'insufficient-evidence', probe.status === 'mismatch' ? 'mismatch' : 'unavailable');
         }
         this.gcs.installSessions.noteApplicationSerial(sessionId, serialForPath(port));
         return succeed(kind, `MSP confirmed ${probe.variant} ${probe.version ?? ''} on ${port}.`);
       }
-      const probe = await probeInavStartup({
-        port,
-        ...(rec.firmwareVersion && /^\d+\.\d+\.\d+$/.test(rec.firmwareVersion) ? { expectedVersion: rec.firmwareVersion } : {}),
-        ...(rec.target ? { expectedTarget: rec.target } : {}),
-        ...(rec.boardId && /^[A-Za-z0-9]{4}$/.test(rec.boardId) ? { expectedBoardId: rec.boardId } : {}),
-      });
+      let probe: Awaited<ReturnType<typeof probeInavStartup>>;
+      try {
+        probe = await probeInavStartup({
+          port,
+          ...(rec.firmwareVersion && /^\d+\.\d+\.\d+$/.test(rec.firmwareVersion) ? { expectedVersion: rec.firmwareVersion } : {}),
+          ...(rec.target ? { expectedTarget: rec.target } : {}),
+          ...(rec.boardId && /^[A-Za-z0-9]{4}$/.test(rec.boardId) ? { expectedBoardId: rec.boardId } : {}),
+        });
+      } catch (e) {
+        return fail(kind, `INAV MSP probe on ${port} failed: ${e instanceof Error ? e.message : String(e)}`, 'probe-timeout', 'timeout');
+      }
       checks.responded = probe.responded;
       checks.firmwareConfirmed = probe.firmware.status === 'confirmed';
       matchLevel = versionMatchLevelFor(probe.firmware.version, probe.firmware.buildInfo);
-      checks.versionMatches = matchLevel !== 'none';
+      checks.versionMatches = matchLevel === 'exact' || matchLevel === 'series';
       checks.versionExact = matchLevel === 'exact';
       checks.boardMatches = rec.boardId
         ? !!probe.firmware.boardId && probe.firmware.boardId.toUpperCase() === rec.boardId.toUpperCase()
         : true;
-      checks.targetMatches = [probe.firmware.targetName, probe.firmware.boardName]
-        .some((t) => t?.toUpperCase() === rec.target!.toUpperCase());
+      const reportedTargets = [probe.firmware.targetName, probe.firmware.boardName].filter((t) => t?.trim());
+      checks.targetMatches = reportedTargets
+        .some((t) => t!.toUpperCase() === rec.target!.toUpperCase());
+      checks.targetKnown = reportedTargets.length > 0;
+      if (!probe.responded) {
+        return fail(kind, `No MSP response on ${port} within the probe timeout; startup remains unconfirmed.`, 'probe-timeout', 'timeout');
+      }
       if (!checks.versionMatches || !checks.boardMatches || !checks.targetMatches) {
-        return fail(kind, `INAV MSP identity does not fully match the recorded firmware (version=${checks.versionMatches}, board=${checks.boardMatches}, target=${checks.targetMatches}); startup remains unconfirmed.`);
+        // Unknown target evidence (probe reported no target/board name)
+        // is insufficient evidence, not a contradicted target — but
+        // startup still cannot confirm without it (fail-closed).
+        if (checks.versionMatches && checks.boardMatches && !checks.targetKnown) {
+          return fail(kind, `INAV MSP probe on ${port} reported no hardware target or board name; the recorded target '${rec.target}' cannot be confirmed or contradicted, so startup remains unconfirmed.`, 'insufficient-evidence', 'unavailable');
+        }
+        const reason: FirmwareVerificationReasonCode = !checks.boardMatches
+          ? 'board-mismatch'
+          : !checks.targetMatches ? 'target-mismatch' : 'version-mismatch';
+        return fail(kind, `INAV MSP identity does not fully match the recorded firmware (version=${checks.versionMatches}, board=${checks.boardMatches}, target=${checks.targetMatches}); startup remains unconfirmed.`, matchLevel === 'mismatch' ? 'version-mismatch' : reason, 'mismatch');
       }
       if (probe.firmware.status !== 'confirmed') {
-        return fail(kind, `INAV MSP probe did not confirm the expected firmware (${probe.firmware.status}${probe.firmware.mismatchReason ? `: ${probe.firmware.mismatchReason}` : ''}).`);
+        return fail(kind, `INAV MSP probe did not confirm the expected firmware (${probe.firmware.status}${probe.firmware.mismatchReason ? `: ${probe.firmware.mismatchReason}` : ''}).`,
+          probe.firmware.status === 'mismatch' ? 'target-mismatch' : 'insufficient-evidence', probe.firmware.status === 'mismatch' ? 'mismatch' : 'unavailable');
       }
       const sensorNote = probe.sensorHealth?.state && probe.sensorHealth.state !== 'healthy'
         ? ` Sensor health: ${probe.sensorHealth.state} (reported separately; firmware verified).`
@@ -421,27 +474,49 @@ export class LocalApiServer {
       const kind = 'serial-bootloader';
       const matches = devices.filter((d) => sessionSerialMatches(rec, d.serialNumber));
       checks.devicePresent = matches.length === 1;
-      if (!checks.devicePresent) {
-        return fail(kind, 'No uniquely identified restored-bootloader device with the recorded serial is present.');
+      let device = matches[0];
+      if (!device) {
+        // Verified replacement serial (Prompt 7): only an explicit
+        // operator confirmation naming a serial that uniquely identifies
+        // exactly one present device — while NO recorded identity matches
+        // any present device — may substitute. The fresh identify()
+        // probe + recorded board check below still decide, and success
+        // persists the replacement against this session (serialAliases).
+        const confirmed = confirm && matches.length === 0
+          ? devices.filter((d) => !!d.serialNumber && !sessionSerialMatches(rec, d.serialNumber) &&
+              d.serialNumber.toLowerCase() === confirm.serial.trim().toLowerCase())
+          : [];
+        if (confirmed.length === 1) {
+          device = confirmed[0]!;
+          checks.devicePresent = true;
+          checks.serialConfirmedByOperator = true;
+        } else {
+          return fail(kind, 'No uniquely identified restored-bootloader device with the recorded serial is present. If the USB serial changed during recovery, confirm the new serial explicitly to bind it.', 'identity-unavailable', 'unavailable');
+        }
       }
-      const device = matches[0]!;
       if (this.gcs.connections.serialInUse(device.path)) {
-        return fail(kind, 'The device port is held by a telemetry link, so no bootloader probe can be made.');
+        return fail(kind, 'The device port is held by a telemetry link, so no bootloader probe can be made.', 'identity-unavailable', 'unavailable');
       }
       try {
         const info = await this.gcs.firmwareFlash.identify(device.path);
         checks.bootloaderResponded = true;
         checks.boardMatches = rec.boardId ? info.boardId === Number(rec.boardId) : false;
         if (!checks.boardMatches) {
-          return fail(kind, `Restored bootloader reports board ID ${info.boardId}, expected ${rec.boardId ?? 'recorded board'}.`);
+          return fail(kind, `Restored bootloader reports board ID ${info.boardId}, expected ${rec.boardId ?? 'recorded board'}.`, 'board-mismatch', 'mismatch');
         }
-        matchLevel = 'exact';
-        checks.versionExact = true;
+        // Prompt 8 separation: this probe evidences bootloader
+        // responsiveness, board identity and reported protocol revision
+        // ONLY. It does not read back image contents and carries no
+        // firmware version — never report an exact version match from it.
+        checks.protocolRevisionReported = info.blRev !== undefined;
+        checks.imageVerified = false;
+        checks.versionMatches = false;
+        checks.versionExact = false;
         this.gcs.installSessions.noteApplicationSerial(sessionId, device.serialNumber);
-        return succeed(kind, `Restored bootloader answered on ${device.path}: board ${info.boardId}, rev ${info.boardRev}, flash ${info.flashSize} bytes.`);
+        return succeed(kind, `Restored bootloader answered on ${device.path}: board ${info.boardId}, rev ${info.boardRev}, bootloader protocol rev ${info.blRev ?? 'unknown'}, flash ${info.flashSize} bytes. Bootloader responsiveness and board identity verified; image contents and exact firmware version are not checked by this probe.${checks.serialConfirmedByOperator ? ' Operator-confirmed replacement serial bound to this session.' : ''}`, 'bootloader-verified', 'bootloader-verified');
       } catch (e) {
         checks.bootloaderResponded = false;
-        return fail(kind, `Bootloader probe failed: ${e instanceof Error ? e.message : String(e)}`);
+        return fail(kind, `Bootloader probe failed: ${e instanceof Error ? e.message : String(e)}`, 'probe-timeout', 'timeout');
       }
     }
 
@@ -456,7 +531,7 @@ export class LocalApiServer {
       }
     };
     if (!rec.controllerSerial && !rec.applicationSerial) {
-      return fail(kind, 'Session recorded no controller serial; live telemetry cannot be bound to this install.');
+      return fail(kind, 'Session recorded no controller serial; live telemetry cannot be bound to this install.', 'identity-unavailable', 'unavailable');
     }
     const candidates = vehicles.filter((v) => sessionSerialMatches(rec, liveSerialOf(v.identity.linkId)));
     checks.liveVehicleOnRecordedSerial = candidates.length === 1;
@@ -476,7 +551,7 @@ export class LocalApiServer {
         vehicle = confirmed[0]!;
         checks.serialConfirmedByOperator = true;
       } else {
-        return fail(kind, 'No live telemetry vehicle is bound to the recorded controller serial. If the USB serial changed across reboot, confirm the new serial explicitly to bind it.');
+        return fail(kind, 'No live telemetry vehicle is bound to the recorded controller serial. If the USB serial changed across reboot, confirm the new serial explicitly to bind it.', 'telemetry-unavailable', 'unavailable');
       }
     }
     checks.connected = vehicle.connectionStatus === 'connected' && vehicle.heartbeatAgeMs < 20000;
@@ -494,18 +569,67 @@ export class LocalApiServer {
     // can never be confirmed by telemetry alone. The match level
     // distinguishes exact-build from release-series evidence.
     matchLevel = versionMatchLevelFor(vehicle.identity.firmwareVersion?.formatted);
-    checks.versionMatches = matchLevel !== 'none';
+    checks.versionMatches = matchLevel === 'exact' || matchLevel === 'series';
     checks.versionExact = matchLevel === 'exact';
+    // Vehicle type: when the session recorded a known vehicle type
+    // (Copter/Plane/Rover/...), live MAV_TYPE must confirm that same type.
+    // Unknown recorded values ('PX4' family labels) are not compared.
+    const recordedVehicleType = isKnownVehicleType(rec.vehicleType) ? rec.vehicleType!.trim().toLowerCase().replace(/[\s_-]+/g, '') : undefined;
+    const reportedVehicleType = vehicleTypeFromMavType(vehicle.identity.mavType)?.toLowerCase().replace(/[\s_-]+/g, '');
+    checks.vehicleTypeMatches = recordedVehicleType === undefined
+      ? true
+      : reportedVehicleType !== undefined && reportedVehicleType === recordedVehicleType;
     const expectedBoard = rec.boardId ? Number(rec.boardId) : undefined;
     const reportedBoard = vehicle.identity.hardware?.apjBoardId;
-    // ArduPilot telemetry reports the APJ board ID, so it must match the
-    // recorded board exactly. PX4/RadioLink telemetry may not carry one;
-    // there the board is validated whenever it is reported.
+    const reportedPx4Board = vehicle.identity.hardware?.px4BoardId;
+    // ArduPilot telemetry reports the APJ board ID and PX4 telemetry
+    // reports its PX4 board ID (decoded by the registry from the genuine
+    // USB-PID board_version via the reviewed mapping; absent when the USB
+    // identity is ambiguous or unreviewed) — both are REQUIRED to match
+    // the recorded board (consistent with the frontend DFU requirement).
+    // RadioLink telemetry may not carry one; there the board is validated
+    // whenever it is reported.
     checks.boardMatches = stack === 'ardupilot'
       ? expectedBoard !== undefined && reportedBoard === expectedBoard
-      : expectedBoard === undefined || reportedBoard === undefined || reportedBoard === expectedBoard;
-    if (!checks.connected || !checks.freshSession || !checks.familyMatches || !checks.versionMatches || !checks.boardMatches) {
-      return fail(kind, `Live telemetry does not yet confirm the installed firmware (connected=${checks.connected}, fresh=${checks.freshSession}, family=${checks.familyMatches}, version=${checks.versionMatches}, board=${checks.boardMatches}).`);
+      : stack === 'px4'
+        ? expectedBoard !== undefined && reportedPx4Board === expectedBoard
+        : expectedBoard === undefined || reportedBoard === undefined || reportedBoard === expectedBoard;
+    // RadioLink model (Prompt 12): when the session recorded the validated
+    // model, the reconnected controller's USB identity must be consistent
+    // with it — board ID 3 and the ArduPilot family alone cannot tell
+    // CrossFlight from CrossRace. No USB model evidence is unavailable
+    // (fail-closed), a contradicting label is a model mismatch. Sessions
+    // recorded before the model field existed keep the legacy behaviour.
+    const recordedRadioLinkModel = rec.radioLinkModel ?? undefined;
+    const liveSerial = liveSerialOf(vehicle.identity.linkId);
+    const liveDevice = recordedRadioLinkModel && liveSerial
+      ? devices.find((d) => d.serialNumber?.toLowerCase() === liveSerial.toLowerCase())
+      : undefined;
+    const liveUsbModel = liveDevice ? usbFirmwareModel(liveDevice) : undefined;
+    const radioLinkModelLevel = recordedRadioLinkModel
+      ? radioLinkModelConsistent(recordedRadioLinkModel, liveUsbModel)
+      : 'match';
+    checks.radioLinkModelMatches = radioLinkModelLevel === 'match';
+    if (!checks.connected || !checks.freshSession || !checks.familyMatches || !checks.versionMatches || !checks.boardMatches || !checks.vehicleTypeMatches || !checks.radioLinkModelMatches) {
+      // Priority-ordered cause: stale/absent fresh telemetry is a timeout,
+      // contradictory identity is a mismatch, missing board evidence is
+      // unavailable, and a pure version-level failure falls back to the
+      // match-level derivation (mismatch vs insufficient-evidence).
+      let reasonCode: FirmwareVerificationReasonCode | undefined;
+      let outcome: FirmwareVerificationOutcome | undefined;
+      if (!checks.connected || !checks.freshSession) { reasonCode = 'telemetry-stale'; outcome = 'timeout'; }
+      else if (!checks.familyMatches) { reasonCode = 'family-mismatch'; outcome = 'mismatch'; }
+      else if (!checks.vehicleTypeMatches) { reasonCode = 'vehicle-type-mismatch'; outcome = 'mismatch'; }
+      else if (!checks.boardMatches) {
+        if (expectedBoard !== undefined && (reportedBoard === undefined && reportedPx4Board === undefined)) {
+          reasonCode = 'identity-unavailable'; outcome = 'unavailable';
+        } else { reasonCode = 'board-mismatch'; outcome = 'mismatch'; }
+      }
+      else if (!checks.radioLinkModelMatches) {
+        if (radioLinkModelLevel === 'unknown') { reasonCode = 'identity-unavailable'; outcome = 'unavailable'; }
+        else { reasonCode = 'model-mismatch'; outcome = 'mismatch'; }
+      }
+      return fail(kind, `Live telemetry does not yet confirm the installed firmware (connected=${checks.connected}, fresh=${checks.freshSession}, family=${checks.familyMatches}, version=${checks.versionMatches}, board=${checks.boardMatches}, vehicleType=${checks.vehicleTypeMatches}, radioLinkModel=${checks.radioLinkModelMatches}).`, reasonCode, outcome);
     }
     this.gcs.installSessions.noteApplicationSerial(sessionId, liveSerialOf(vehicle.identity.linkId));
     return succeed(
@@ -626,10 +750,12 @@ export class LocalApiServer {
           sessionId: z.uuid(),
           controllerSerial: z.string().max(128).optional(),
           boardId: z.union([z.string().max(64), z.number().int().positive()]).optional(),
+          radioLinkModel: z.enum(radioLinkModels).optional(),
         }).parse(await this.readJsonBody(req));
         this.sendJson(res, 200, this.gcs.installSessions.resumeGuidance(body.sessionId, {
           ...(body.controllerSerial ? { controllerSerial: body.controllerSerial } : {}),
           ...(body.boardId !== undefined ? { boardId: body.boardId } : {}),
+          ...(body.radioLinkModel ? { radioLinkModel: body.radioLinkModel } : {}),
         }));
         return;
       }
@@ -644,11 +770,13 @@ export class LocalApiServer {
           controllerSerial: z.string().max(128).optional(),
           boardId: z.union([z.string().max(64), z.number().int().positive()]).optional(),
           operatorConfirmedSerial: z.literal(true).optional(),
+          radioLinkModel: z.enum(radioLinkModels).optional(),
         }).parse(await this.readJsonBody(req));
         this.sendJson(res, 200, this.gcs.installSessions.assessRecovery(body.sessionId, {
           ...(body.controllerSerial ? { controllerSerial: body.controllerSerial } : {}),
           ...(body.boardId !== undefined ? { boardId: body.boardId } : {}),
           ...(body.operatorConfirmedSerial ? { operatorConfirmedSerial: true } : {}),
+          ...(body.radioLinkModel ? { radioLinkModel: body.radioLinkModel } : {}),
         }));
         return;
       }
@@ -1201,10 +1329,12 @@ export class LocalApiServer {
             backupId: z.string().min(1),
             includeCategories: z.array(z.enum(['identity', 'calibration', 'actuator', 'safety', 'general'])).optional(),
             deviceSerial: z.string().max(128).optional(),
+            installSessionId: z.uuid().optional(),
           }).parse(await this.readJsonBody(req));
-          this.sendJson(res, 200, this.gcs.parameters.previewRestore(vKey, body.backupId, {
+          this.sendJson(res, 200, await this.gcs.parameters.previewRestore(vKey, body.backupId, {
             ...(body.includeCategories ? { includeCategories: body.includeCategories } : {}),
             ...(body.deviceSerial ? { deviceSerial: body.deviceSerial } : {}),
+            ...(body.installSessionId ? { installSessionId: body.installSessionId } : {}),
           }));
           return;
         }

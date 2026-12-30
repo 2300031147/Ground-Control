@@ -11,7 +11,9 @@ import {
   type InavProbeResponse,
 } from '../planning/inavStartup.ts';
 import {
+  FIRMWARE_VERIFICATION_LABELS,
   isStartupConfirmedStatus,
+  parseFirmwareVerificationResponse,
   rebootStatus,
   type Device,
   type Installed,
@@ -54,7 +56,7 @@ function InterruptedSessionRecovery({ session: s }: { session: any }) {
   const [serialConfirmed, setSerialConfirmed] = useState(false);
   const { run, busy, feedback } = useTask();
 
-  const recordedSerials: string[] = [s.controllerSerial, s.applicationSerial].filter(Boolean);
+  const recordedSerials: string[] = [s.controllerSerial, s.applicationSerial, ...((s.serialAliases as string[] | undefined) ?? [])].filter(Boolean);
   const recordedSerial: string = recordedSerials.join(' / ');
   const deviceList: Device[] = (devices.data?.devices as Device[] | undefined) ?? [];
   const matchingDevices = recordedSerials.length
@@ -96,7 +98,9 @@ function InterruptedSessionRecovery({ session: s }: { session: any }) {
       version: String(s.firmwareVersion ?? ''),
       family: '',
       channel: isRadioLink ? 'RadioLink' : '',
-      model: String(s.target ?? ''),
+      // Validated RadioLink model when recorded (Prompt 12) — the generic
+      // container description in `target` cannot distinguish the models.
+      model: String(s.radioLinkModel ?? s.target ?? ''),
       boardId: Number.isFinite(boardNum) ? boardNum : 0,
     },
   };
@@ -127,6 +131,13 @@ function InterruptedSessionRecovery({ session: s }: { session: any }) {
         // Explicit operator confirmation that the presented (changed) serial
         // is the same physical controller — without it the backend blocks.
         ...(needsSerialConfirm && serialConfirmed ? { operatorConfirmedSerial: true } : {}),
+        // USB-evidenced RadioLink model of the matched controller (Prompt 12):
+        // a different model blocking here protects against board-ID-3 mix-ups.
+        ...(firstMatch?.firmwareModel &&
+        (['CrossFlight', 'CrossFlight-CE', 'CrossRace', 'CrossRace-Pro'] as const).includes(
+          firstMatch.firmwareModel as never)
+          ? { radioLinkModel: firstMatch.firmwareModel }
+          : {}),
       });
       setAssessment(res);
       return `Identity: ${res.identityStatus}. Recommended: ${res.action}.`;
@@ -185,13 +196,13 @@ function InterruptedSessionRecovery({ session: s }: { session: any }) {
       const confirmSerial = presented.trim() &&
         !recordedSerials.some((r) => r.toLowerCase() === presented.trim().toLowerCase())
         ? presented.trim() : undefined;
-      const res = await post<{ verified: boolean; detail?: string }>('firmware/install-sessions/verify-complete', {
+      const res = parseFirmwareVerificationResponse(await post<unknown>('firmware/install-sessions/verify-complete', {
         sessionId: s.sessionId,
         ...(isMsp && probePort ? { port: probePort } : {}),
         ...(confirmSerial ? { confirmApplicationSerial: confirmSerial, operatorConfirmedSerial: true } : {}),
-      });
+      }));
       if (!res.verified) {
-        throw Error(`Backend startup verification did not confirm completion: ${res.detail ?? 'unconfirmed'}`);
+        throw Error(`Backend startup verification did not confirm completion (${FIRMWARE_VERIFICATION_LABELS[res.outcome]}): ${res.detail || 'unconfirmed'}`);
       }
       return 'Installation marked complete: backend-verified startup on the intended controller.';
     });
@@ -210,7 +221,7 @@ function InterruptedSessionRecovery({ session: s }: { session: any }) {
     <div key={s.sessionId}>
       <p role="alert">
         <strong>
-          Step 1 · Review the interrupted install: {s.stack} {s.firmwareVersion ?? ''} · {s.target ?? 'target unknown'} ·
+          Step 1 · Review the interrupted install: {s.stack} {s.firmwareVersion ?? ''} · {s.radioLinkModel ?? s.target ?? 'target unknown'} ·
           phase {s.phase}
         </strong>{' '}
         · controller serial {recordedSerial || 'not recorded'} · firmware SHA-256{' '}
@@ -237,7 +248,15 @@ function InterruptedSessionRecovery({ session: s }: { session: any }) {
             aria-label="Presented controller serial"
             placeholder={recordedSerial || 'USB serial of the reconnected controller'}
             value={presented}
-            onChange={(e) => setPresented(e.target.value)}
+            onChange={(e) => {
+              setPresented(e.target.value);
+              // Identity changed: any confirmation, assessment or probe
+              // result from the previous serial is stale and must reset.
+              setSerialConfirmed(false);
+              setAssessment(undefined);
+              setProbeNote('');
+              setProbeConfirmed(false);
+            }}
           />
         </label>
         <button disabled={busy} onClick={assess}>Check identity &amp; assess recovery</button>

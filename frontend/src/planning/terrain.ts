@@ -36,6 +36,19 @@ export function elevation(tiles: Tiles, lat: number, lon: number) {
   const row = (r: number) => mix(read(r, i), read(r, Math.ceil(x)), x - i);
   return mix(row(j), row(Math.ceil(y)), y - j);
 }
+// Normalize one waypoint altitude into metres above planned home, retaining
+// the original above-terrain offset for terrain-relative frames (10/11) so
+// sampling can follow terrain along those legs. Frames 0/5 are AMSL and lose
+// the home elevation; frames 3/6 are already above home. The caller's item
+// is never mutated, and upload keeps the original item's frame semantics —
+// normalization is local to clearance calculation.
+function normalizeWaypointAltitude(p: Fields, tiles: Tiles, homeM: number): Fields {
+  if ([3, 6].includes(p.frame)) return { ...p, terrainAltM: null };
+  if ([10, 11].includes(p.frame))
+    return { ...p, frame: 3, altM: elevation(tiles, p.latDeg, p.lonDeg) + p.altM - homeM, terrainAltM: p.altM };
+  return { ...p, frame: 3, altM: p.altM - homeM, terrainAltM: null };
+}
+
 export function terrainProfile(items: Fields[], tiles: Tiles, config: Fields, speed: number) {
   const { homeM, clearanceM, intervalM, climbMS, descentMS } = config;
   if (items.length < 2) throw Error('Place at least two waypoints.');
@@ -54,6 +67,27 @@ export function terrainProfile(items: Fields[], tiles: Tiles, config: Fields, sp
   }
   items = nav;
   if (items.length < 2) throw Error('Place at least two navigation points.');
+  if (!Number.isFinite(homeM)) throw Error('Enter planned home elevation in metres AMSL.');
+  if (
+    ![speed, clearanceM, intervalM, climbMS, descentMS].every((x) => Number.isFinite(x) && x > 0) ||
+    intervalM > 30
+  )
+    throw Error('Use positive speed, clearance and rates, and spacing up to 30 m.');
+  if (
+    items.some(
+      (p: Fields) =>
+        p.command !== 16 ||
+        ![0, 3, 5, 6, 10, 11].includes(p.frame) ||
+        ![p.altM, p.latDeg, p.lonDeg].every(Number.isFinite) ||
+        Math.abs(p.latDeg) > 85 ||
+        Math.abs(p.lonDeg) > 180,
+    )
+  )
+    throw Error('Use global, relative-home or terrain waypoints only. Check coordinates and heights.');
+  // Landing geometry below compares and copies altitudes, so it must run in
+  // normalized space; capture the original above-home eligibility first.
+  const endAboveHome = [3, 6].includes(items.at(-1)!.frame);
+  items = items.map((p: Fields) => normalizeWaypointAltitude(p, tiles, homeM));
   const vertical = items.at(-1)?.command === 85;
   const landing = vertical || items.at(-1)?.command === 21;
   if (landing) {
@@ -66,13 +100,13 @@ export function terrainProfile(items: Fields[], tiles: Tiles, config: Fields, sp
     if (vertical && config.orbitRadiusM) {
       const r = config.orbitRadiusM;
       const count = Math.max(48, Math.ceil((2 * Math.PI * r) / intervalM));
-      if (!(r > 0 && count < 4000 && approach.altM > end.altM && end.altM > 0 && [3, 6].includes(end.frame)))
+      if (!(r > 0 && count < 4000 && approach.altM > end.altM && end.altM > 0 && endAboveHome))
         throw Error('Check QuadPlane loiter height, radius and sample interval.');
       const lat = 111195,
         lon = lat * Math.cos((end.latDeg * Math.PI) / 180);
       const bearing = Math.atan2((approach.latDeg - end.latDeg) * lat, (approach.lonDeg - end.lonDeg) * lon);
       // Screen the complete commanded orbit and inbound leg at the lower altitude.
-      path.push({ ...approach, altM: end.altM });
+      path.push({ ...approach, altM: end.altM, terrainAltM: end.terrainAltM });
       for (let j = 0; j <= count; j++) {
         const angle = bearing + (2 * Math.PI * j) / count;
         path.push({
@@ -80,6 +114,7 @@ export function terrainProfile(items: Fields[], tiles: Tiles, config: Fields, sp
           latDeg: end.latDeg + (r * Math.sin(angle)) / lat,
           lonDeg: end.lonDeg + (r * Math.cos(angle)) / lon,
           altM: end.altM,
+          terrainAltM: end.terrainAltM,
         });
       }
     } else if (approach.command === 31) {
@@ -105,31 +140,14 @@ export function terrainProfile(items: Fields[], tiles: Tiles, config: Fields, sp
     items = [
       ...prefix,
       ...path,
-      { ...end, command: 16, altM: vertical && !config.orbitRadiusM ? approach.altM : end.altM },
+      {
+        ...end,
+        command: 16,
+        altM: vertical && !config.orbitRadiusM ? approach.altM : end.altM,
+        terrainAltM: vertical && !config.orbitRadiusM ? approach.terrainAltM : end.terrainAltM,
+      },
     ];
   }
-  if (!Number.isFinite(homeM)) throw Error('Enter planned home elevation in metres AMSL.');
-  if (
-    ![speed, clearanceM, intervalM, climbMS, descentMS].every((x) => Number.isFinite(x) && x > 0) ||
-    intervalM > 30
-  )
-    throw Error('Use positive speed, clearance and rates, and spacing up to 30 m.');
-  if (
-    items.some(
-      (p: Fields) =>
-        p.command !== 16 ||
-        ![0, 3, 5, 6, 10, 11].includes(p.frame) ||
-        ![p.altM, p.latDeg, p.lonDeg].every(Number.isFinite) ||
-        Math.abs(p.latDeg) > 85 ||
-        Math.abs(p.lonDeg) > 180,
-    )
-  )
-    throw Error('Use global, relative-home or terrain waypoints only. Check coordinates and heights.');
-  items = items.map((p: Fields) => {
-    if ([3, 6].includes(p.frame)) return p;
-    const base = [10, 11].includes(p.frame) ? elevation(tiles, p.latDeg, p.lonDeg) : 0;
-    return { ...p, frame: 3, altM: base + p.altM - homeM };
-  });
   const samples = [];
   let distance = 0;
   for (let i = 1; i < items.length; i++) {
@@ -147,7 +165,13 @@ export function terrainProfile(items: Fields[], tiles: Tiles, config: Fields, sp
         latDeg = a.latDeg + dy * f,
         lonDeg = a.lonDeg + dx * f;
       const ground = elevation(tiles, latDeg, lonDeg);
-      const planned = homeM + a.altM + (b.altM - a.altM) * f;
+      // Terrain-relative endpoints follow the terrain along the leg; other
+      // endpoints hold their AMSL altitude. Blending the endpoint-side
+      // altitudes keeps endpoints exact and never credits a terrain sag
+      // below the endpoint chord as extra clearance.
+      const aSide = a.terrainAltM != null ? ground + a.terrainAltM : homeM + a.altM;
+      const bSide = b.terrainAltM != null ? ground + b.terrainAltM : homeM + b.altM;
+      const planned = aSide + (bSide - aSide) * f;
       samples.push({
         latDeg,
         lonDeg,
@@ -227,7 +251,9 @@ export function followTerrain(profile: any, homeM: number) {
         const altM = target - homeM;
         if (altM <= 0 || altM > 50000)
           throw Error('Proposed relative altitude outside (0, 50000] m. Check home and clearance.');
-        return [{ ...(original ?? waypoint(latDeg, lonDeg, altM)), seq, altM }, ...(actions ?? [])];
+        const base = { ...(original ?? waypoint(latDeg, lonDeg, altM)) };
+        delete base.terrainAltM;
+        return [{ ...base, seq, altM }, ...(actions ?? [])];
       },
     )
     .map((item: any, seq: number) => ({ ...item, seq }));
@@ -238,4 +264,69 @@ export function patternRoute(preview: any) {
   return preview.legs
     .flatMap((leg: any, i: number) => [...(preview.connectors?.[i] ?? []), ...leg])
     .map(([lat, lon, alt]: any[], seq: number) => ({ ...waypoint(lat, lon, alt), seq }));
+}
+
+export type HomeElevationGateReason =
+  | 'missing-controller-home'
+  | 'home-elevation-mismatch'
+  | 'clearance-not-met';
+export type HomeElevationGate =
+  | { ok: true }
+  | { ok: false; reason: HomeElevationGateReason; message: string };
+
+/**
+ * Upload gate for missions whose clearance was sampled against the planned
+ * home elevation. `controllerHomeAltM` must be the freshness-filtered live
+ * value (the caller passes null when home position evidence is missing or
+ * stale), so missing evidence and stale evidence both fail closed here:
+ * a clearance result computed against planned home must never be presented
+ * as verified against the controller's actual home elevation.
+ */
+export function homeElevationUploadGate(args: {
+  terrainEnabled: boolean;
+  buildingsPresent: boolean;
+  controllerHomeAltM: number | null | undefined;
+  plannedHomeM: number;
+  landing: boolean;
+  minClearanceM: number;
+  clearanceM: number;
+}): HomeElevationGate {
+  const { terrainEnabled, buildingsPresent, plannedHomeM, landing, minClearanceM, clearanceM } = args;
+  if (!terrainEnabled && !buildingsPresent) return { ok: true };
+  const home = args.controllerHomeAltM;
+  if (typeof home !== 'number' || !Number.isFinite(home)) {
+    return {
+      ok: false,
+      reason: 'missing-controller-home',
+      message:
+        'No fresh controller home elevation is available, so terrain clearance cannot be verified for upload. ' +
+        'Connect the controller, wait for a current home position, then recheck. ' +
+        'Planning screens may use the planned home elevation, but upload requires fresh controller evidence.',
+    };
+  }
+  if (buildingsPresent && Math.abs(home - plannedHomeM) > 0.01) {
+    return {
+      ok: false,
+      reason: 'home-elevation-mismatch',
+      message: 'Match planned home to the current controller elevation and recheck buildings.',
+    };
+  }
+  if (terrainEnabled) {
+    if (landing) {
+      if (Math.abs(home - plannedHomeM) > 0.5) {
+        return {
+          ok: false,
+          reason: 'home-elevation-mismatch',
+          message: 'Controller home elevation does not match the planned landing home elevation. Reconcile the elevations and recheck.',
+        };
+      }
+    } else if (minClearanceM + home - plannedHomeM < clearanceM - 1e-6) {
+      return {
+        ok: false,
+        reason: 'clearance-not-met',
+        message: 'Controller home elevation does not support the requested clearance. Reconcile the elevations and recheck.',
+      };
+    }
+  }
+  return { ok: true };
 }

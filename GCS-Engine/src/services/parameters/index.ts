@@ -24,6 +24,7 @@ import {
 import { parseParameterXmlCatalog } from './xml-catalog.js';
 import {
   canonicalFirmwareVersion,
+  firmwareVersionCompatibleWithLimitedEvidence,
   sessionSerialMatches,
   STARTUP_VERIFIED_STATUS_PREFIX,
 } from '../firmware-flash/install-sessions.js';
@@ -497,6 +498,10 @@ export class ParameterService implements ManagedService {
       deviceSerial: opts?.deviceSerial ?? null,
       // Backend-observed board identity from live telemetry (not client input).
       boardId: session.identity.hardware?.apjBoardId ?? null,
+      // Validated PX4 board identity (Prompt 16): the registry only sets
+      // px4BoardId when the reviewed USB-PID mapping is unambiguous, so
+      // null here honestly means unknown — never inferred.
+      px4BoardId: session.identity.hardware?.px4BoardId ?? null,
     };
     this.repos.saveParameterBackup(rec);
     return rec;
@@ -546,11 +551,48 @@ export class ParameterService implements ManagedService {
     backup: ParameterBackupRecord,
     vehicleKey: VehicleKey,
     deviceSerial?: string,
+    installSessionId?: string,
   ): void {
     if (backup.vehicleKey === vehicleKey) return;
     if (backup.deviceSerial && deviceSerial &&
         backup.deviceSerial.trim().toLowerCase() === deviceSerial.trim().toLowerCase()) return;
+    // Changed-serial alias (Prompt 4): after a reinstall the vehicle key
+    // and USB serial may both differ from backup time. The presented
+    // serial qualifies only when it is a verified identity bound to the
+    // backup's (or presented) backend-completed install session — an
+    // unrelated controller's serial never matches a session record.
+    const sessionId = installSessionId ?? backup.installSessionId;
+    if (sessionId && !(installSessionId && backup.installSessionId && installSessionId !== backup.installSessionId) &&
+        deviceSerial) {
+      const ses = this.repos.getFirmwareInstallSession(sessionId);
+      if (ses && ses.phase === 'completed-verified' &&
+          !!ses.verificationStatus?.startsWith(STARTUP_VERIFIED_STATUS_PREFIX) &&
+          sessionSerialMatches(ses, deviceSerial)) return;
+    }
     throw new GcsError('VALIDATION_ERROR', 'Backup belongs to another vehicle');
+  }
+
+  /**
+   * Identity establishment for the read-only preview: the synchronous
+   * presented-evidence check first; when it fails, fall back to the
+   * backend-resolved live serial (the same evidence the write paths use),
+   * matched against the backup serial or its verified session aliases.
+   */
+  private async assertBackupIdentityWithLiveFallback(
+    backup: ParameterBackupRecord,
+    vehicleKey: VehicleKey,
+    deviceSerial?: string,
+    installSessionId?: string,
+  ): Promise<void> {
+    try {
+      this.assertBackupIdentity(backup, vehicleKey, deviceSerial, installSessionId);
+      return;
+    } catch (err) {
+      if (!this.liveDeviceSerialResolver) throw err;
+      const liveSerial = await this.liveDeviceSerialResolver(vehicleKey).catch(() => undefined);
+      if (typeof liveSerial !== 'string') throw err;
+      this.assertBackupIdentity(backup, vehicleKey, liveSerial, installSessionId);
+    }
   }
 
   /**
@@ -567,6 +609,7 @@ export class ParameterService implements ManagedService {
   private async assertLiveRestoreIdentity(
     vehicleKey: VehicleKey,
     backup: ParameterBackupRecord,
+    installSessionId?: string,
   ): Promise<string | null | undefined> {
     if (!backup.deviceSerial || !this.liveDeviceSerialResolver) return undefined;
     const liveSerial = await this.liveDeviceSerialResolver(vehicleKey).catch(() => undefined);
@@ -578,10 +621,26 @@ export class ParameterService implements ManagedService {
       );
     }
     if (liveSerial.toLowerCase() !== backup.deviceSerial.toLowerCase()) {
-      throw new GcsError(
-        'CONFLICT',
-        `Live controller serial '${liveSerial}' does not match the backup device serial '${backup.deviceSerial}'. Restoration blocked.`,
-      );
+      // Changed-serial alias: the live serial may instead match a verified
+      // USB identity preserved on the bound install session (bootloader
+      // serial, pre-flash application serial, or the post-reboot serial
+      // noted at startup verification). Only a backend-verified session
+      // (completed-verified + startup-verified) can confer an alias, and
+      // assertPostFirmwareRestoreBinding re-checks the same binding —
+      // unrelated controllers still block here.
+      const aliasSessionId = installSessionId ?? backup.installSessionId;
+      const aliasSession = aliasSessionId
+        ? this.repos.getFirmwareInstallSession(aliasSessionId)
+        : null;
+      const aliasVerified = !!aliasSession &&
+        aliasSession.phase === 'completed-verified' &&
+        !!aliasSession.verificationStatus?.startsWith(STARTUP_VERIFIED_STATUS_PREFIX);
+      if (!aliasVerified || !sessionSerialMatches(aliasSession!, liveSerial)) {
+        throw new GcsError(
+          'CONFLICT',
+          `Live controller serial '${liveSerial}' does not match the backup device serial '${backup.deviceSerial}'. Restoration blocked.`,
+        );
+      }
     }
     return liveSerial;
   }
@@ -605,6 +664,11 @@ export class ParameterService implements ManagedService {
     const backupVersion = canonicalFirmwareVersion(backup.firmwareVersion);
     const session = this.vehicles.getSession(vehicleKey);
     const liveVersion = canonicalFirmwareVersion(session.identity.firmwareVersion?.formatted);
+    // Telemetry cannot report a fourth version component (Prompt 17):
+    // a recorded '4.3.7.6' vs live '4.3.7' is series-compatible, not a
+    // firmware change.
+    const backupVersionMismatch = !!backupVersion &&
+      !firmwareVersionCompatibleWithLimitedEvidence(backup.firmwareVersion, session.identity.firmwareVersion?.formatted);
     // Ordinary restoration (no install session presented, backup recorded
     // under the same firmware now running) keeps the normal authorized
     // workflow. Binding is REQUIRED when: a session is presented (this is
@@ -614,7 +678,7 @@ export class ParameterService implements ManagedService {
     const sessionRequired =
       !!installSessionId ||
       !!backup.installSessionId ||
-      (!!backupVersion && backupVersion !== liveVersion) ||
+      backupVersionMismatch ||
       (!backupVersion && !!backup.deviceSerial);
     if (!sessionRequired) return;
     const block = (reason: string) => {
@@ -649,25 +713,46 @@ export class ParameterService implements ManagedService {
       block('Controller identity cannot be independently established for this post-firmware restoration (no backup serial, no presented serial, and no backend-resolved live serial).');
     }
     const recVersion = canonicalFirmwareVersion(rec!.firmwareVersion);
-    if (recVersion && liveVersion && recVersion !== liveVersion) {
+    if (recVersion && liveVersion &&
+        !firmwareVersionCompatibleWithLimitedEvidence(rec!.firmwareVersion, session.identity.firmwareVersion?.formatted)) {
       block(`Verified installation session firmware '${rec!.firmwareVersion}' does not match the running firmware.`);
     }
   }
 
   /**
-   * Backend-observed board identity gate: when the backup recorded the APJ
-   * board ID the backend itself saw at backup time, the live vehicle's
-   * telemetry-reported board ID must match. This evidence comes from the
-   * controller's own telemetry, never from a client-provided serial.
+   * Backend-observed board identity comparison (shared by the throwing
+   * restoration gate and the non-throwing preview): when the backup
+   * recorded a board ID the backend itself saw at backup time (APJ or
+   * validated PX4), a live telemetry-reported board ID of the same kind
+   * must match. Evidence comes from the controller's own telemetry,
+   * never from a client-provided serial; absent live evidence of that
+   * kind does not block (mirrors the long-standing APJ policy), and
+   * backups recorded before a kind was captured carry null for it.
    */
+  private backupBoardIdentityMismatch(
+    backup: ParameterBackupRecord,
+    hardware: { apjBoardId?: number; px4BoardId?: number } | undefined,
+  ): string | undefined {
+    if (backup.boardId !== undefined && backup.boardId !== null) {
+      const liveBoard = hardware?.apjBoardId;
+      if (liveBoard !== undefined && liveBoard !== backup.boardId) {
+        return `Live controller board ID '${liveBoard}' does not match the backup board ID '${backup.boardId}'`;
+      }
+    }
+    if (backup.px4BoardId !== undefined && backup.px4BoardId !== null) {
+      const livePx4Board = hardware?.px4BoardId;
+      if (livePx4Board !== undefined && livePx4Board !== backup.px4BoardId) {
+        return `Live controller PX4 board ID '${livePx4Board}' does not match the backup PX4 board ID '${backup.px4BoardId}'`;
+      }
+    }
+    return undefined;
+  }
+
   private assertBackupBoardIdentity(vehicleKey: VehicleKey, backup: ParameterBackupRecord): void {
-    if (backup.boardId === undefined || backup.boardId === null) return;
-    const liveBoard = this.vehicles.getSession(vehicleKey).identity.hardware?.apjBoardId;
-    if (liveBoard !== undefined && liveBoard !== backup.boardId) {
-      throw new GcsError(
-        'CONFLICT',
-        `Live controller board ID '${liveBoard}' does not match the backup board ID '${backup.boardId}'. Restoration blocked.`,
-      );
+    const mismatch = this.backupBoardIdentityMismatch(
+      backup, this.vehicles.getSession(vehicleKey).identity.hardware);
+    if (mismatch) {
+      throw new GcsError('CONFLICT', `${mismatch}. Restoration blocked.`);
     }
   }
 
@@ -720,13 +805,13 @@ export class ParameterService implements ManagedService {
     }
     const session = this.vehicles.getSession(vehicleKey);
 
-    this.assertBackupIdentity(backup, vehicleKey, deviceSerial);
+    this.assertBackupIdentity(backup, vehicleKey, deviceSerial, installSessionId);
     // Same backend gates as the guided restore path: firmware family must
     // match, the live controller identity must be established when the
     // backup recorded a device serial, and the current parameter set must
     // be completely synced before anything is written.
     this.assertRestoreFamilyCompatible(vehicleKey, backup);
-    const liveSerial = await this.assertLiveRestoreIdentity(vehicleKey, backup);
+    const liveSerial = await this.assertLiveRestoreIdentity(vehicleKey, backup, installSessionId);
     this.assertBackupBoardIdentity(vehicleKey, backup);
     this.assertPostFirmwareRestoreBinding(vehicleKey, backup, installSessionId, liveSerial, deviceSerial);
     this.assertCompleteSyncForBackup(vehicleKey);
@@ -768,16 +853,16 @@ export class ParameterService implements ManagedService {
    * vehicle's current (completely synced) parameters under the selective
    * policy in ./restore.ts. Writes nothing.
    */
-  previewRestore(
+  async previewRestore(
     vehicleKey: VehicleKey,
     backupId: string,
-    opts?: BuildRestorePlanOptions & { deviceSerial?: string },
-  ): RestorePreview {
+    opts?: BuildRestorePlanOptions & { deviceSerial?: string; installSessionId?: string },
+  ): Promise<RestorePreview> {
     const backup = this.repos.getParameterBackup(backupId);
     if (!backup) {
       throw new GcsError('VALIDATION_ERROR', `Parameter backup '${backupId}' not found`);
     }
-    this.assertBackupIdentity(backup, vehicleKey, opts?.deviceSerial);
+    await this.assertBackupIdentityWithLiveFallback(backup, vehicleKey, opts?.deviceSerial, opts?.installSessionId);
     const session = this.vehicles.getSession(vehicleKey);
     const params = this.listParameters(vehicleKey);
     if (!params.length || session.parameterCountExpected == null ||
@@ -807,7 +892,10 @@ export class ParameterService implements ManagedService {
     const currentFamily = session.adapter.family ?? session.identity.firmwareFamily ?? null;
     const missingCount = baseEntries.filter((e) => e.status === 'missing-in-current').length;
     const familyMismatch = backupFamily !== null && currentFamily !== null && backupFamily !== currentFamily;
-    const compatible = missingCount === 0 && !familyMismatch;
+    // Board identity (APJ + validated PX4, Prompt 16) is part of preview
+    // compatibility, using the same comparison restoration enforces.
+    const boardMismatch = this.backupBoardIdentityMismatch(backup, session.identity.hardware);
+    const compatible = missingCount === 0 && !familyMismatch && !boardMismatch;
     const note = compatible
       ? backupFamily === null
         ? 'Backup predates firmware recording; compatibility checked by parameter presence only.'
@@ -815,6 +903,7 @@ export class ParameterService implements ManagedService {
       : [
           missingCount ? `${missingCount} backup parameter(s) absent from current firmware` : null,
           familyMismatch ? `Backup firmware family '${backupFamily}' differs from current '${currentFamily}'` : null,
+          boardMismatch ?? null,
         ].filter(Boolean).join('; ');
 
     return {
@@ -851,9 +940,10 @@ export class ParameterService implements ManagedService {
   ): Promise<RestorationReport> {
     const startedAtMs = Date.now();
     this.security.assertAuthorized(auth, `param_restore:${backupId}`, vehicleKey);
-    const fresh = this.previewRestore(vehicleKey, backupId, {
+    const fresh = await this.previewRestore(vehicleKey, backupId, {
       includeCategories: options?.includeCategories,
       deviceSerial: options?.deviceSerial,
+      installSessionId: options?.installSessionId,
     });
     if (fresh.revision !== revision || this.importing.has(vehicleKey)) {
       throw new GcsError('CONFLICT', 'Review the current parameter changes before applying');
@@ -870,7 +960,7 @@ export class ParameterService implements ManagedService {
     // a mismatch — or an unresolvable serial on a serial link — blocks.
     const backupRecord = this.repos.getParameterBackup(backupId);
     const liveSerial = backupRecord
-      ? await this.assertLiveRestoreIdentity(vehicleKey, backupRecord)
+      ? await this.assertLiveRestoreIdentity(vehicleKey, backupRecord, options?.installSessionId)
       : undefined;
     if (backupRecord) {
       this.assertBackupBoardIdentity(vehicleKey, backupRecord);

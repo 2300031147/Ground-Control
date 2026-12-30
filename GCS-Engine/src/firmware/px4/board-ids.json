@@ -1,0 +1,509 @@
+{
+ "source": "Official PX4-Autopilot main defconfigs (boards/*/nuttx-config/nsh/defconfig CONFIG_CDCACM_VENDORID/PRODUCTID); boardId from src/api/px4Targets.json (v1.18.0). Genuine PX4 AUTOPILOT_VERSION.board_version is the USB product id (px4_board_version() returns CONFIG_CDCACM_PRODUCTID). Pairs mapping to multiple boardIds are ambiguous and rejected by the decoder.",
+ "entries": [
+  {
+   "vendorId": 1155,
+   "productId": 55,
+   "boardId": 55,
+   "target": "sky-drones_smartap-airlink_default.px4"
+  },
+  {
+   "vendorId": 1155,
+   "productId": 41775,
+   "boardId": 41775,
+   "target": "modalai_fc-v1_default.px4"
+  },
+  {
+   "vendorId": 1155,
+   "productId": 41776,
+   "boardId": 41776,
+   "target": "modalai_fc-v2_default.px4"
+  },
+  {
+   "vendorId": 2106,
+   "productId": 7120,
+   "boardId": 7120,
+   "target": "accton-godwit_ga1_default.px4"
+  },
+  {
+   "vendorId": 4617,
+   "productId": 4115,
+   "boardId": 1013,
+   "target": "matek_h743-slim_default.px4"
+  },
+  {
+   "vendorId": 5840,
+   "productId": 5318,
+   "boardId": 1302,
+   "target": "cbunmanned_h753-som_default.px4"
+  },
+  {
+   "vendorId": 5840,
+   "productId": 5374,
+   "boardId": 1198,
+   "target": "aedrox_aedroxh7_default.px4"
+  },
+  {
+   "vendorId": 5840,
+   "productId": 5387,
+   "boardId": 1229,
+   "target": "corvon_743v2_default.px4"
+  },
+  {
+   "vendorId": 5840,
+   "productId": 5418,
+   "boardId": 1211,
+   "target": "corvon_v5_default.px4"
+  },
+  {
+   "vendorId": 7052,
+   "productId": 54,
+   "boardId": 54,
+   "target": "px4_fmu-v6u_default.px4"
+  },
+  {
+   "vendorId": 7052,
+   "productId": 54,
+   "boardId": 1013,
+   "target": "hkust_nxt-dual_default.px4"
+  },
+  {
+   "vendorId": 7052,
+   "productId": 54,
+   "boardId": 1013,
+   "target": "hkust_nxt-v1_default.px4"
+  },
+  {
+   "vendorId": 7052,
+   "productId": 54,
+   "boardId": 1013,
+   "target": "matek_h743-mini_default.px4"
+  },
+  {
+   "vendorId": 7052,
+   "productId": 54,
+   "boardId": 1013,
+   "target": "matek_h743_default.px4"
+  },
+  {
+   "vendorId": 7052,
+   "productId": 54,
+   "boardId": 1166,
+   "target": "micoair_h743_default.px4"
+  },
+  {
+   "vendorId": 7052,
+   "productId": 54,
+   "boardId": 1176,
+   "target": "micoair_h743-aio_default.px4"
+  },
+  {
+   "vendorId": 7052,
+   "productId": 54,
+   "boardId": 1179,
+   "target": "micoair_h743-v2_default.px4"
+  },
+  {
+   "vendorId": 7052,
+   "productId": 54,
+   "boardId": 1189,
+   "target": "corvon_743v1_default.px4"
+  },
+  {
+   "vendorId": 7052,
+   "productId": 54,
+   "boardId": 1200,
+   "target": "x-mav_ap-h743v2_default.px4"
+  },
+  {
+   "vendorId": 7052,
+   "productId": 54,
+   "boardId": 1202,
+   "target": "micoair_h743-lite_default.px4"
+  },
+  {
+   "vendorId": 7052,
+   "productId": 54,
+   "boardId": 1203,
+   "target": "x-mav_ap-h743r1_default.px4"
+  },
+  {
+   "vendorId": 8137,
+   "productId": 28,
+   "boardId": 28,
+   "target": "nxp_fmuk66-v3_default.px4"
+  },
+  {
+   "vendorId": 8137,
+   "productId": 28,
+   "boardId": 30,
+   "target": "nxp_fmuk66-e_default.px4"
+  },
+  {
+   "vendorId": 8137,
+   "productId": 36,
+   "boardId": 36,
+   "target": "nxp_tropic-community_default.px4"
+  },
+  {
+   "vendorId": 8137,
+   "productId": 37,
+   "boardId": 37,
+   "target": "nxp_mr-tropic_default.px4"
+  },
+  {
+   "vendorId": 8355,
+   "productId": 16888,
+   "boardId": 6110,
+   "target": "svehicle_e2_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 1,
+   "boardId": 42,
+   "target": "diatone_mamba-f405-mk2_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 1,
+   "boardId": 42,
+   "target": "flywoo_gn-f405_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 1,
+   "boardId": 42,
+   "target": "omnibus_f4sd_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 17,
+   "boardId": 9,
+   "target": "px4_fmu-v2_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 17,
+   "boardId": 9,
+   "target": "px4_fmu-v3_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 18,
+   "boardId": 11,
+   "target": "px4_fmu-v4_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 18,
+   "boardId": 20,
+   "target": "uvify_core_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 19,
+   "boardId": 13,
+   "target": "px4_fmu-v4pro_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 22,
+   "boardId": 12,
+   "target": "bitcraze_crazyflie_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 22,
+   "boardId": 14,
+   "target": "bitcraze_crazyflie21_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 33,
+   "boardId": 33,
+   "target": "mro_x21_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 48,
+   "boardId": 88,
+   "target": "airmind_mindpx-v2_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 50,
+   "boardId": 50,
+   "target": "px4_fmu-v5_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 50,
+   "boardId": 1410,
+   "target": "radiolink_PIX6_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 80,
+   "boardId": 123,
+   "target": "holybro_kakutef7_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 80,
+   "boardId": 1209,
+   "target": "gearup_airbrainh743_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 97,
+   "boardId": 97,
+   "target": "atl_mantis-edu_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 136,
+   "boardId": 136,
+   "target": "mro_x21-777_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 141,
+   "boardId": 141,
+   "target": "mro_ctrl-zero-f7-oem_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 141,
+   "boardId": 141,
+   "target": "mro_ctrl-zero-f7_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 142,
+   "boardId": 200,
+   "target": "saam_saampixv1_1_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 4119,
+   "boardId": 1017,
+   "target": "mro_pixracerpro_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 4130,
+   "boardId": 1022,
+   "target": "mro_ctrl-zero-classic_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 4131,
+   "boardId": 1023,
+   "target": "mro_ctrl-zero-h7_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 4132,
+   "boardId": 1024,
+   "target": "mro_ctrl-zero-h7-oem_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 4388,
+   "boardId": 1124,
+   "target": "3dr_ctrl-zero-h7-oem-revg_default.px4"
+  },
+  {
+   "vendorId": 9900,
+   "productId": 4486,
+   "boardId": 1186,
+   "target": "3dr_ctrl-n1_default.px4"
+  },
+  {
+   "vendorId": 11694,
+   "productId": 4114,
+   "boardId": 120,
+   "target": "cubepilot_cubeyellow_default.px4"
+  },
+  {
+   "vendorId": 11694,
+   "productId": 4118,
+   "boardId": 140,
+   "target": "cubepilot_cubeorange_default.px4"
+  },
+  {
+   "vendorId": 11694,
+   "productId": 4184,
+   "boardId": 1063,
+   "target": "cubepilot_cubeorangeplus_default.px4"
+  },
+  {
+   "vendorId": 12642,
+   "productId": 75,
+   "boardId": 139,
+   "target": "holybro_durandal-v1_default.px4"
+  },
+  {
+   "vendorId": 12642,
+   "productId": 75,
+   "boardId": 139,
+   "target": "spracing_h7extreme_default.px4"
+  },
+  {
+   "vendorId": 12642,
+   "productId": 78,
+   "boardId": 78,
+   "target": "holybro_pix32v5_default.px4"
+  },
+  {
+   "vendorId": 12642,
+   "productId": 80,
+   "boardId": 1048,
+   "target": "holybro_kakuteh7_default.px4"
+  },
+  {
+   "vendorId": 12642,
+   "productId": 80,
+   "boardId": 1053,
+   "target": "holybro_kakuteh7v2_default.px4"
+  },
+  {
+   "vendorId": 12642,
+   "productId": 80,
+   "boardId": 1058,
+   "target": "holybro_kakuteh7mini_default.px4"
+  },
+  {
+   "vendorId": 12642,
+   "productId": 80,
+   "boardId": 5409,
+   "target": "holybro_kakuteh7dualimu_default.px4"
+  },
+  {
+   "vendorId": 12642,
+   "productId": 81,
+   "boardId": 1105,
+   "target": "holybro_kakuteh7-wing_default.px4"
+  },
+  {
+   "vendorId": 12643,
+   "productId": 76,
+   "boardId": 1009,
+   "target": "cuav_nora_default.px4"
+  },
+  {
+   "vendorId": 12643,
+   "productId": 76,
+   "boardId": 1010,
+   "target": "cuav_x7pro_default.px4"
+  },
+  {
+   "vendorId": 12643,
+   "productId": 76,
+   "boardId": 1183,
+   "target": "narinfc_h7_default.px4"
+  },
+  {
+   "vendorId": 12643,
+   "productId": 76,
+   "boardId": 7000,
+   "target": "cuav_7-nano_default.px4"
+  },
+  {
+   "vendorId": 12643,
+   "productId": 76,
+   "boardId": 7001,
+   "target": "cuav_fmu-v6x_default.px4"
+  },
+  {
+   "vendorId": 12643,
+   "productId": 76,
+   "boardId": 7002,
+   "target": "cuav_x25-evo_default.px4"
+  },
+  {
+   "vendorId": 12643,
+   "productId": 76,
+   "boardId": 7003,
+   "target": "cuav_x25-super_default.px4"
+  },
+  {
+   "vendorId": 12643,
+   "productId": 76,
+   "boardId": 7004,
+   "target": "cuav_x25-mega_default.px4"
+  },
+  {
+   "vendorId": 12677,
+   "productId": 51,
+   "boardId": 51,
+   "target": "px4_fmu-v5x_default.px4"
+  },
+  {
+   "vendorId": 12677,
+   "productId": 53,
+   "boardId": 53,
+   "target": "px4_fmu-v6x_default.px4"
+  },
+  {
+   "vendorId": 12677,
+   "productId": 56,
+   "boardId": 56,
+   "target": "px4_fmu-v6c_default.px4"
+  },
+  {
+   "vendorId": 12677,
+   "productId": 57,
+   "boardId": 57,
+   "target": "ark_fmu-v6x_default.px4"
+  },
+  {
+   "vendorId": 12677,
+   "productId": 58,
+   "boardId": 58,
+   "target": "ark_pi6x_default.px4"
+  },
+  {
+   "vendorId": 12677,
+   "productId": 59,
+   "boardId": 59,
+   "target": "ark_fpv_default.px4"
+  },
+  {
+   "vendorId": 12677,
+   "productId": 60,
+   "boardId": 61,
+   "target": "ark_fmu-v6s_default.px4"
+  },
+  {
+   "vendorId": 13735,
+   "productId": 1,
+   "boardId": 212,
+   "target": "thepeach_k1_default.px4"
+  },
+  {
+   "vendorId": 13735,
+   "productId": 2,
+   "boardId": 213,
+   "target": "thepeach_r1_default.px4"
+  },
+  {
+   "vendorId": 13891,
+   "productId": 29,
+   "boardId": 35,
+   "target": "px4_fmu-v6xrt_default.px4"
+  },
+  {
+   "vendorId": 13891,
+   "productId": 1200,
+   "boardId": 1123,
+   "target": "siyi_n7_default.px4"
+  },
+  {
+   "vendorId": 13891,
+   "productId": 5600,
+   "boardId": 5600,
+   "target": "zeroone_x6_default.px4"
+  }
+ ]
+}

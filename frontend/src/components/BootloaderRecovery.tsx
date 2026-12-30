@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { saveBytes } from '../api/browserFiles.ts';
 import { installBootloaderDfu, readController, type Board } from '../planning/fpvDfu.ts';
-import { restartNotice, type Device } from '../planning/firmwareUpdate.ts';
+import { parseFirmwareVerificationResponse, restartNotice, type Device, type RebootOutcome } from '../planning/firmwareUpdate.ts';
 import { inspectAuthorizedDfuDevices, probeWebUsbDevice, type WebUsbProbeResult } from '../planning/dfuAccess.ts';
 import {
   inspectPx4BootloaderFlash,
@@ -17,6 +17,7 @@ import {
 } from '../planning/radiolinkBootloader.ts';
 import { Section, base64, station, useTask } from './Tools.tsx';
 import { post } from './ReleasePicker.tsx';
+import { postMandatory } from '../planning/installSessionPersistence.ts';
 
 export interface RestoredBootloaderHandoff {
   device: Device;
@@ -353,6 +354,12 @@ export default function BootloaderRecovery({
   const [typedSerial, setTypedSerial] = useState('');
   const [typedTarget, setTypedTarget] = useState('');
   const [confirmRevision, setConfirmRevision] = useState(false);
+  // Readback-verified bootloader whose session recording failed
+  // (Prompt 14): re-flashing is blocked until the same idempotent
+  // transition is recorded — retry recording only.
+  const [unrecordedReadback, setUnrecordedReadback] = useState<{
+    sessionId: string; retry: () => Promise<void>;
+  } | undefined>();
   const [confirmBl, setConfirmBl] = useState(false);
   const [progress, setProgress] = useState({ label: '', percent: 0 });
   const [outcome, setOutcome] = useState('');
@@ -365,7 +372,9 @@ export default function BootloaderRecovery({
     stack: 'px4' | 'radiolink';
     expectedUsbIds: string[];
     baselinePaths: string[];
-    bootRequested: boolean;
+    // Typed restart outcome (Prompt 15); HC32 external recovery is
+    // 'unknown' (no restart attempted by this flow), never a false claim.
+    rebootOutcome: RebootOutcome;
     installSessionId?: string;
   }>();
   const [serialMatch, setSerialMatch] = useState<RestoredBootloaderResult>();
@@ -397,6 +406,7 @@ export default function BootloaderRecovery({
         setOutcome('');
         setVerifiedInfo(undefined);
         setSerialMatch(undefined);
+        setConfirmedNewSerial('');
       })
       .catch(() => {});
     return () => {
@@ -462,9 +472,10 @@ export default function BootloaderRecovery({
             // Only a backend-verified response completes the session. On
             // any other outcome restore the session id so completion can
             // be retried (e.g. via Rescan) instead of silently dropped.
-            void post<{ verified: boolean; detail?: string }>('firmware/install-sessions/verify-complete', { sessionId })
+            void post<unknown>('firmware/install-sessions/verify-complete', { sessionId })
+              .then((raw) => parseFirmwareVerificationResponse(raw))
               .then((res) => {
-                if (!res?.verified) {
+                if (!res.verified) {
                   setVerifiedInfo((v) => (v ? { ...v, installSessionId: sessionId } : v));
                 }
               })
@@ -497,6 +508,39 @@ export default function BootloaderRecovery({
       clearTimeout(timer);
     };
   }, [verifiedInfo, pollAttempt]);
+
+  // Prompt 7: an operator-confirmed replacement serial is verified by the
+  // backend (unique device + fresh bootloader identify + recorded board)
+  // and persisted against the original install session on success — the
+  // checkbox alone never completes the record.
+  const replacementVerifyStarted = useRef('');
+  const confirmReplacementSerial = (serial: string) => {
+    setConfirmedNewSerial(serial);
+    const sessionId = verifiedInfo?.installSessionId;
+    if (!sessionId) return;
+    const key = `${sessionId}|${serial.toLowerCase()}`;
+    if (replacementVerifyStarted.current === key) return;
+    replacementVerifyStarted.current = key;
+    void post<unknown>('firmware/install-sessions/verify-complete', {
+      sessionId,
+      confirmApplicationSerial: serial,
+      operatorConfirmedSerial: true,
+    })
+      .then((raw) => parseFirmwareVerificationResponse(raw))
+      .then((res) => {
+        if (res.verified) {
+          setVerifiedInfo((v) => (v && v.installSessionId === sessionId ? { ...v, installSessionId: undefined } : v));
+          setOutcome((o) => `${o} Backend verified the restored bootloader on the operator-confirmed replacement serial and bound it to the install record.`);
+        } else {
+          replacementVerifyStarted.current = '';
+          setOutcome((o) => `${o} Backend did not confirm the replacement serial (${res.outcome}: ${res.detail}). The install record remains unconfirmed; you may retry after reconnecting.`);
+        }
+      })
+      .catch((err) => {
+        replacementVerifyStarted.current = '';
+        setOutcome((o) => `${o} Backend replacement-serial verification failed: ${err instanceof Error ? err.message : String(err)}`);
+      });
+  };
 
   async function identifyBoard() {
     const result = await readController((label, percent) => setProgress({ label, percent }));
@@ -558,7 +602,7 @@ export default function BootloaderRecovery({
       stack: 'radiolink',
       expectedUsbIds: selected.bootloaderUsbIds,
       baselinePaths: [],
-      bootRequested: false,
+      rebootOutcome: 'unknown',
     });
     setOutcome(
       `Waiting for restored ${selected.model} serial bootloader (${selected.bootloaderUsbIds.join(', ').toUpperCase()}) after manufacturer recovery…`,
@@ -577,6 +621,9 @@ export default function BootloaderRecovery({
   }
 
   async function flash() {
+    if (unrecordedReadback) {
+      throw Error('A verified bootloader readback is not yet recorded on its install session. Retry recording below — do not reflash (that would re-erase a verified bootloader).');
+    }
     if (!board || !inspected || !backupFile || !selected) return;
     if (!detection?.canRecover) {
       throw Error('Recovery blocked for the detected flash state.');
@@ -593,6 +640,12 @@ export default function BootloaderRecovery({
       kind: 'dfu-bootloader',
       stack: inspected.stack,
       target: inspected.target,
+      // Validated RadioLink model persisted independently of generic
+      // descriptions (Prompt 12) when this is a RadioLink DFU target.
+      ...(inspected.stack === 'radiolink' &&
+      (['CrossFlight', 'CrossFlight-CE', 'CrossRace', 'CrossRace-Pro'] as const).includes(inspected.target as never)
+        ? { radioLinkModel: inspected.target }
+        : {}),
       boardId: String(inspected.boardId),
       controllerSerial: board.serial,
       firmwareSha256: inspected.sha256,
@@ -621,36 +674,70 @@ export default function BootloaderRecovery({
         (label, percent) => setProgress({ label, percent }),
       );
     } catch (e) {
-      await post('firmware/install-sessions/fail', {
-        sessionId: installSessionId, error: e instanceof Error ? e.message : String(e), beforeErase: false,
-      }).catch(() => undefined);
+      try {
+        await postMandatory(() => post('firmware/install-sessions/fail', {
+          sessionId: installSessionId, error: e instanceof Error ? e.message : String(e), beforeErase: false,
+        }), { label: 'Bootloader DFU failure state', attempts: 2 });
+      } catch (recordError) {
+        throw new Error(
+          (e instanceof Error ? e.message : String(e)) +
+          ' Also, the failure state could not be recorded on the install session: ' +
+          (recordError instanceof Error ? recordError.message : String(recordError)),
+        );
+      }
       throw e;
     }
-    await post('firmware/install-sessions/phase', {
-      sessionId: installSessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
-    }).catch(() => undefined);
-    setOutcome(
-      `Complete flash readback verified (${board.layout.size.toLocaleString()} bytes) after writing at 0x08000000. ${restartNotice(restart)}`,
-    );
-    setVerifiedInfo({
-      serial: board.serial,
-      target: inspected.target,
-      model: inspected.model,
-      boardId: inspected.boardId,
-      firmwareTarget: inspected.firmwareTarget,
-      stack: inspected.stack,
-      expectedUsbIds: inspected.bootloaderUsbIds,
-      baselinePaths: baseline,
-      bootRequested: restart.bootRequested,
-      installSessionId,
-    });
-    setSerialMatch({
-      status: 'waiting',
-      message: `Waiting for restored serial bootloader (${inspected.bootloaderUsbIds.join(', ').toUpperCase()})…`,
-    });
-    setInspected(undefined);
-    setConfirmBl(false);
-    setConfirmRevision(false);
+    const finishRecorded = () => {
+      setOutcome(
+        `Complete flash readback verified (${board.layout.size.toLocaleString()} bytes) after writing at 0x08000000. ${restartNotice(restart)}`,
+      );
+      setVerifiedInfo({
+        serial: board.serial,
+        target: inspected.target,
+        model: inspected.model,
+        boardId: inspected.boardId,
+        firmwareTarget: inspected.firmwareTarget,
+        stack: inspected.stack,
+        expectedUsbIds: inspected.bootloaderUsbIds,
+        baselinePaths: baseline,
+        rebootOutcome: restart.outcome,
+        installSessionId,
+      });
+      setSerialMatch({
+        status: 'waiting',
+        message: `Waiting for restored serial bootloader (${inspected.bootloaderUsbIds.join(', ').toUpperCase()})…`,
+      });
+      setInspected(undefined);
+      setConfirmBl(false);
+      setConfirmRevision(false);
+    };
+    // Mandatory idempotent recording of the readback evidence
+    // (Prompt 14): on failure the verified bootloader stays on the
+    // controller, the continuation does not run, and only recording
+    // may be retried — never a reflash.
+    try {
+      await postMandatory(() => post('firmware/install-sessions/phase', {
+        sessionId: installSessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
+      }), { label: 'Bootloader DFU readback verification' });
+    } catch (recordError) {
+      setUnrecordedReadback({
+        sessionId: installSessionId,
+        retry: async () => {
+          await postMandatory(() => post('firmware/install-sessions/phase', {
+            sessionId: installSessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
+          }), { label: 'Bootloader DFU readback verification retry' });
+          setUnrecordedReadback(undefined);
+          finishRecorded();
+        },
+      });
+      setOutcome(
+        `Complete flash readback verified (${board.layout.size.toLocaleString()} bytes) on the controller, but recording it on the install session failed: ` +
+        `${recordError instanceof Error ? recordError.message : String(recordError)} ` +
+        'The verified bootloader stays on the controller — do not reflash. Retry recording below.',
+      );
+      return;
+    }
+    finishRecorded();
   }
 
   return (
@@ -944,6 +1031,31 @@ export default function BootloaderRecovery({
         </Section>
       )}
 
+      {unrecordedReadback && (
+        <Section title="Readback verified — recording failed">
+          <p role="alert">
+            The bootloader on the controller passed complete flash readback, but writing that evidence to
+            install session <code>{unrecordedReadback.sessionId.slice(0, 8)}…</code> failed. Startup/bootloader
+            verification cannot complete until it is recorded. Do not reflash or re-erase — retry the recording only.
+          </p>
+          <div className="tool-row">
+            <button type="button" disabled={busy} onClick={() => run(async () => unrecordedReadback.retry())}>
+              Retry recording readback
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                if (window.confirm('Leave this verified bootloader unrecorded on its install session? Flashing stays blocked in this view until you dismiss.')) {
+                  setUnrecordedReadback(undefined);
+                }
+              }}
+            >
+              Dismiss recording
+            </button>
+          </div>
+        </Section>
+      )}
       {outcome && (
         <Section title="5 · Restored serial bootloader detection">
           <p role="status">{outcome}</p>
@@ -965,7 +1077,10 @@ export default function BootloaderRecovery({
                         <input
                           type="checkbox"
                           checked={confirmedNewSerial === serialMatch.device.serialNumber}
-                          onChange={(e) => setConfirmedNewSerial(e.target.checked ? serialMatch.device.serialNumber : '')}
+                          onChange={(e) => {
+                            if (e.target.checked) confirmReplacementSerial(serialMatch.device.serialNumber);
+                            else setConfirmedNewSerial('');
+                          }}
                         />
                         I confirm this is the same physical controller (its serial changed after recovery).
                       </label>

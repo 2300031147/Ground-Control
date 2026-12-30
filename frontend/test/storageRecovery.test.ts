@@ -146,6 +146,7 @@ test('executeMultiRegionDfu backs up all, writes external before internal, commi
   assert.equal(res.overallStatus, 'complete-verified');
   assert.ok(res.regions.every((r) => r.status === 'verified'));
   assert.equal(res.restart?.bootAcknowledged, true);
+  assert.equal(res.restart?.outcome, 'acknowledged');
   const extErase = fx.events.indexOf('erase:alt1@0x90000000');
   const intErase = fx.events.indexOf('erase:alt0@0x8020000');
   assert.ok(extErase >= 0 && intErase > extErase, 'external must be erased/written before internal');

@@ -1,5 +1,5 @@
 import type { ManagedService, TaskScheduler, TypedEventBus } from '../../core/index.js';
-import { decodeBaseModeArmed, selectFirmwareAdapter } from '../../firmware/index.js';
+import { decodeBaseModeArmed, decodePx4BoardVersion, selectFirmwareAdapter } from '../../firmware/index.js';
 import {
   GcsError,
   makeVehicleKey,
@@ -163,9 +163,18 @@ export class VehicleRegistry implements ManagedService {
       const caps = Number(packet.fields.capabilities ?? 0);
       const sw = Number(packet.fields.flight_sw_version ?? 0);
       const boardVersion = Number(packet.fields.board_version ?? 0) >>> 0;
-      // ArduPilot publishes APJ_BOARD_ID in the high word. PX4 uses a different encoding.
+      // AUTOPILOT_VERSION.board_version encodings differ by stack:
+      // ArduPilot publishes APJ_BOARD_ID in the high 16 bits, while genuine
+      // PX4 publishes its USB product ID as the plain value
+      // (px4_board_version() == CONFIG_CDCACM_PRODUCTID), which the reviewed
+      // (VID,PID) mapping resolves to a PX4 board ID. Ambiguous or
+      // unreviewed PX4 identities decode to undefined and stay unconfirmed.
+      const vendorId=Number(packet.fields.vendor_id??0);
+      const productId=Number(packet.fields.product_id??0);
       const apjBoardId=session.identity.firmwareFamily==='ardupilot' ? boardVersion>>>16 : 0;
-      session.identity.hardware={boardVersion,vendorId:Number(packet.fields.vendor_id??0),productId:Number(packet.fields.product_id??0),...(apjBoardId?{apjBoardId}:{})};
+      const px4BoardId=session.identity.firmwareFamily==='px4'
+        ? decodePx4BoardVersion(boardVersion, vendorId, productId) ?? 0 : 0;
+      session.identity.hardware={boardVersion,vendorId,productId,...(apjBoardId?{apjBoardId}:{}),...(px4BoardId?{px4BoardId}:{})};
       session.identity.capabilities = decodeCapabilities(caps);
       session.identity.firmwareVersion = session.adapter.decodeFirmwareVersion(sw);
       this.eventBus.emit('VehicleStateUpdated', {

@@ -1,6 +1,6 @@
 import type { Fields } from '../contracts.ts';
-import React, { useState } from 'react';
-import { DfuTransport, applicationPlan, digest } from '../planning/dfuse.ts';
+import React, { useEffect, useRef, useState } from 'react';
+import { DfuTransport, applicationPlan, digest, type Restart } from '../planning/dfuse.ts';
 import {
   buildMultiRegionPlan,
   detectDfuStorageLayout,
@@ -24,6 +24,10 @@ import { station, useTask, base64 } from './Tools.tsx';
 import { post } from './ReleasePicker.tsx';
 import { saveBytes } from '../api/browserFiles.ts';
 import { compatibleLibraryQuery } from '../planning/firmwareLibrary.ts';
+import {
+  DFU_VEHICLE_TYPES, effectiveDfuVehicleType, normalizeDfuVehicleType,
+} from '../planning/dfuVehicleType.ts';
+import { postMandatory } from '../planning/installSessionPersistence.ts';
 
 /**
  * Associate a raw .dfu/.hex package with verified library metadata by exact
@@ -35,7 +39,7 @@ async function libraryVersionForSha(
   stack: string,
   boardId: number | undefined,
   sha256: string,
-): Promise<{ version?: string; libraryPackageId?: string } | undefined> {
+): Promise<{ version?: string; libraryPackageId?: string; vehicleType?: string } | undefined> {
   try {
     const query = compatibleLibraryQuery({
       stack,
@@ -43,10 +47,19 @@ async function libraryVersionForSha(
       ...(boardId !== undefined ? { boardId } : {}),
     });
     const res = await station(`firmware/library/compatible?${query}`) as any;
-    const pkg = (res?.packages ?? []).find(
+    const matches = (res?.packages ?? []).filter(
       (p: any) => p.sha256?.toLowerCase() === sha256.toLowerCase(),
     );
-    return pkg ? { version: pkg.version, libraryPackageId: pkg.packageId } : undefined;
+    // Identical bytes under several records (Prompt 10): claim an identity
+    // only when every sha match records the same version/target/type —
+    // never guess the first match's provenance for the install session.
+    if (!matches.length) return undefined;
+    const identities = new Set(matches.map((p: any) =>
+      `${p.target ?? ''}|${p.version ?? ''}|${normalizeDfuVehicleType(p.vehicleType) ?? ''}`));
+    if (identities.size > 1) return undefined;
+    const pkg = matches[0];
+    const vehicleType = normalizeDfuVehicleType(pkg?.vehicleType);
+    return pkg ? { version: pkg.version, libraryPackageId: pkg.packageId, ...(vehicleType ? { vehicleType } : {}) } : undefined;
   } catch {
     return undefined;
   }
@@ -167,6 +180,7 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
     serial: string; started: number; installSessionId?: string; stack: Stack;
     version?: string; family?: string; channel?: string; model?: string; boardId?: number;
     recoveryKind?: 'dfu-single-region' | 'dfu-multi-region';
+    restart?: Restart;
   }>();
   const [multiFile, setMultiFile] = useState<File | null>(null);
   const [multiHash, setMultiHash] = useState('');
@@ -195,22 +209,57 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
   // still needs revision confirmation must keep its selectors reachable.
   const [multiCandidates, setMultiCandidates] = useState<BoardFlashProfile[]>([]);
   const [singleFamily, setSingleFamily] = useState<'ardupilot' | 'px4' | ''>('');
+  // Operator-selected aircraft type for raw packages with no library
+  // claim (Prompt 13); recorded on the session and compared against
+  // the post-restart MAV_TYPE. Reset whenever the attempt is cleared.
+  const [singleVehicleType, setSingleVehicleType] = useState('');
+  const [multiVehicleType, setMultiVehicleType] = useState('');
   const [singleBoardId, setSingleBoardId] = useState('');
   const [singleRevision, setSingleRevision] = useState('');
   const [singleCandidates, setSingleCandidates] = useState<BoardFlashProfile[]>([]);
+  // A readback-verified flash whose restart-requested recording failed
+  // (Prompt 14): programming/erasing is blocked until the SAME
+  // idempotent transition is recorded — never reflash a verified image
+  // because the session write transiently failed.
+  const [unrecordedReadback, setUnrecordedReadback] = useState<{
+    sessionId: string; retry: () => Promise<void>;
+  } | undefined>();
+  function assertRecordable() {
+    if (unrecordedReadback) {
+      throw Error(
+        'A verified DFU readback is not yet recorded on its install session. ' +
+        'Retry recording below — do not inspect or program again (that would re-erase a verified flash).',
+      );
+    }
+  }
   const [multiConfirm, setMultiConfirm] = useState(false);
   const [multiResult, setMultiResult] = useState<MultiRegionExecutionResult | null>(null);
   /** Operator-added reservation beyond the mandatory profile floor (KiB). */
   const [extraReserveKiB, setExtraReserveKiB] = useState(0);
   const { run, busy, feedback } = useTask();
+  // Prompt 5: attempt generation. Every new inspection/selection change
+  // invalidates in-flight completions from earlier attempts, and prior
+  // verification results never survive into a new attempt.
+  const attemptRef = useRef(0);
   function clear() {
+    attemptRef.current += 1;
     setStage(null);
     setBackup(null);
+    setVerifyState(undefined);
+    setMultiResult(null);
+    setSingleVehicleType('');
+    setMultiVehicleType('');
     confirmBench(false);
     update('');
   }
+  // Multi-region selection changes start a new attempt: drop any previous
+  // attempt's startup-verification panel immediately.
+  useEffect(() => {
+    setVerifyState(undefined);
+  }, [multiFile, multiHash, multiFamily, chosenBoardId, chosenRevision, extraReserveKiB]);
   const inspect = () =>
     run(async () => {
+      assertRecordable();
       clear();
       const device = await navigator.usb.requestDevice({ filters: [{ vendorId: 0x0483, productId: 0xdf11 }] });
       await isolated();
@@ -266,11 +315,13 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
     });
   const program = () =>
     run(async () => {
+      assertRecordable();
       // Persistent install session recorded before erase: an interrupted
       // WebUSB recovery is found again after an app restart. Session
       // completion still requires post-restart startup verification.
       let sessionId: string | undefined;
       let erased = false;
+      const attempt = attemptRef.current;
       try {
         const s = stage;
         setStage(null);
@@ -297,12 +348,17 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
         const singleSha = await digest(bytes);
         const singleLibraryPkg = await libraryVersionForSha(singleFamily, singleProfileBoardId, singleSha);
         const singleLibraryVersion = singleLibraryPkg?.version;
+        // Validated aircraft type (Prompt 13): digest-bound library claim
+        // or explicit operator selection, recorded so startup
+        // verification compares it against the live MAV_TYPE.
+        const singleVehicleTypeResolved = effectiveDfuVehicleType(singleLibraryPkg?.vehicleType, singleVehicleType);
         const begun = await post<{ sessionId: string }>('firmware/install-sessions', {
           kind: 'dfu',
           stack: singleFamily,
           target: file.name,
           ...(singleProfileBoardId !== undefined ? { boardId: String(singleProfileBoardId) } : {}),
           ...(singleLibraryVersion ? { firmwareVersion: singleLibraryVersion } : {}),
+          ...(singleVehicleTypeResolved ? { vehicleType: singleVehicleTypeResolved } : {}),
           ...(singleLibraryPkg?.libraryPackageId ? { libraryPackageId: singleLibraryPkg.libraryPackageId } : {}),
           controllerSerial: s.serial,
           firmwareSha256: singleSha,
@@ -342,26 +398,65 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
             } : undefined,
           );
         });
-        if (sessionId) {
-          await post('firmware/install-sessions/phase', {
-            sessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
-          }).catch(() => undefined);
-        }
-        setVerifyState({
+        const showVerifyState = () => setVerifyState({
           serial: s.serial, started: Date.now(), installSessionId: sessionId,
           stack: singleFamily === 'px4' ? 'px4' : 'ardupilot',
           version: singleLibraryVersion ?? '',
+          family: singleVehicleTypeResolved ?? '',
           boardId: singleProfileBoardId ?? 0,
           model: singleBoard?.model ?? '',
           channel: 'DFU single-region',
           recoveryKind: 'dfu-single-region',
+          restart,
         });
-        update('Application readback verified. ' + restartNotice(restart) + ' Confirm startup below before flying. Not marked complete until startup is verified.');
+        const showVerified = () => update('Application readback verified. ' + restartNotice(restart) + ' Confirm startup below before flying. Not marked complete until startup is verified.');
+        if (sessionId) {
+          // Mandatory, idempotent recording of the readback evidence
+          // (Prompt 14): retried, never swallowed. On ultimate failure
+          // the verified image is preserved as evidence in the UI and
+          // only the recording may be retried — no reflash, and NOT the
+          // fail path (the flash succeeded).
+          try {
+            await postMandatory(() => post('firmware/install-sessions/phase', {
+              sessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
+            }), { label: 'DFU readback verification (single-region)' });
+          } catch (recordError) {
+            if (attemptRef.current === attempt) {
+              setUnrecordedReadback({
+                sessionId,
+                retry: async () => {
+                  await postMandatory(() => post('firmware/install-sessions/phase', {
+                    sessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
+                  }), { label: 'DFU readback verification (single-region) retry' });
+                  setUnrecordedReadback(undefined);
+                  if (attemptRef.current === attempt) { showVerifyState(); showVerified(); }
+                },
+              });
+            }
+            update('Application readback verified on the controller, but recording it on the install session failed: ' +
+              (recordError instanceof Error ? recordError.message : String(recordError)) +
+              ' The verified image stays on the controller — do not reflash. Retry recording below.');
+            return;
+          }
+        }
+        if (attemptRef.current === attempt) showVerifyState();
+        showVerified();
       } catch (e) {
         if (sessionId) {
-          await post('firmware/install-sessions/fail', {
-            sessionId, error: e instanceof Error ? e.message : String(e), beforeErase: !erased,
-          }).catch(() => undefined);
+          // Failure recording is mandatory too, but must not mask the
+          // original error: combine both if recording also fails.
+          try {
+            await postMandatory(() => post('firmware/install-sessions/fail', {
+              sessionId, error: e instanceof Error ? e.message : String(e), beforeErase: !erased,
+            }), { label: 'DFU failure state (single-region)', attempts: 2 });
+          } catch (recordError) {
+            update('Recovery stopped. Check the board before rebooting.');
+            throw new Error(
+              (e instanceof Error ? e.message : String(e)) +
+              ' Also, the failure state could not be recorded on the install session: ' +
+              (recordError instanceof Error ? recordError.message : String(recordError)),
+            );
+          }
         }
         update('Recovery stopped. Check the board before rebooting.');
         throw e;
@@ -370,6 +465,9 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
 
   const inspectMulti = () =>
     run(async () => {
+      assertRecordable();
+      attemptRef.current += 1;
+      setVerifyState(undefined);
       setMultiState(null);
       setMultiResult(null);
       setMultiConfirm(false);
@@ -425,6 +523,8 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
 
   const programMulti = () =>
     run(async () => {
+      assertRecordable();
+      const attempt = attemptRef.current;
       if (!multiState || multiState.selection.method === 'blocked' || multiState.errors.length || !multiConfirm || !multiState.plan.length) {
         throw Error('Resolve validation errors and confirm all regions before programming.');
       }
@@ -452,12 +552,14 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
         : multiState.mandatory?.board.ardupilotBoardId;
       const libraryPkg = await libraryVersionForSha(multiFamily, profileBoardId, multiHash.toLowerCase());
       const libraryVersion = libraryPkg?.version;
+      const multiVehicleTypeResolved = effectiveDfuVehicleType(libraryPkg?.vehicleType, multiVehicleType);
       const begun = await post<{ sessionId: string }>('firmware/install-sessions', {
         kind: 'dfu-multi-region',
         stack: multiFamily,
         target: multiFile?.name,
         ...(profileBoardId !== undefined ? { boardId: String(profileBoardId) } : {}),
         ...(libraryVersion ? { firmwareVersion: libraryVersion } : {}),
+        ...(multiVehicleTypeResolved ? { vehicleType: multiVehicleTypeResolved } : {}),
         ...(libraryPkg?.libraryPackageId ? { libraryPackageId: libraryPkg.libraryPackageId } : {}),
         controllerSerial: multiState.serial,
         firmwareSha256: multiHash.toLowerCase(),
@@ -504,28 +606,63 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
             onFlashModified: () => { flashModified = true; },
           });
         });
-        setMultiResult(result);
+        if (attemptRef.current === attempt) setMultiResult(result);
         setMultiConfirm(false);
+        const showMultiVerifyState = () => setVerifyState({
+          serial: multiState.serial, started: Date.now(), installSessionId: sessionId,
+          stack: multiFamily,
+          version: libraryVersion ?? '',
+          family: multiVehicleTypeResolved ?? '',
+          boardId: profileBoardId ?? 0,
+          model: multiState.mandatory?.board.model ?? '',
+          channel: 'DFU multi-region',
+          recoveryKind: 'dfu-multi-region',
+          ...(result.restart ? { restart: result.restart } : {}),
+        });
         if (result.overallStatus === 'complete-verified') {
-          await post('firmware/install-sessions/phase', {
-            sessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
-          }).catch(() => undefined);
-          setVerifyState({
-            serial: multiState.serial, started: Date.now(), installSessionId: sessionId,
-            stack: multiFamily,
-            version: libraryVersion ?? '',
-            boardId: profileBoardId ?? 0,
-            model: multiState.mandatory?.board.model ?? '',
-            channel: 'DFU multi-region',
-            recoveryKind: 'dfu-multi-region',
-          });
+          // Mandatory idempotent recording (Prompt 14), as in the
+          // single-region flow: failure keeps the verified result
+          // visible and offers recording-retry only — never reflash.
+          try {
+            await postMandatory(() => post('firmware/install-sessions/phase', {
+              sessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
+            }), { label: 'DFU readback verification (multi-region)' });
+          } catch (recordError) {
+            if (attemptRef.current === attempt) {
+              setUnrecordedReadback({
+                sessionId,
+                retry: async () => {
+                  await postMandatory(() => post('firmware/install-sessions/phase', {
+                    sessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
+                  }), { label: 'DFU readback verification (multi-region) retry' });
+                  setUnrecordedReadback(undefined);
+                  if (attemptRef.current === attempt) {
+                    showMultiVerifyState();
+                    update(`All ${result.regions.length} region(s) verified. ${result.restart ? restartNotice(result.restart) : 'Restart manually.'} Not marked complete until startup is confirmed.`);
+                  }
+                },
+              });
+            }
+            update('All regions verified on the controller, but recording it on the install session failed: ' +
+              (recordError instanceof Error ? recordError.message : String(recordError)) +
+              ' The verified image stays on the controller — do not reflash. Retry recording below.');
+            return;
+          }
+          if (attemptRef.current === attempt) showMultiVerifyState();
         } else {
-          await post('firmware/install-sessions/fail', {
-            sessionId, error: 'Multi-region programming did not verify every region.',
-            // Derive from the actual execution outcome: a failure is
-            // "before erase" only when no region was actually modified.
-            beforeErase: !result.regions.some((r: any) => r.flashModified),
-          }).catch(() => undefined);
+          try {
+            await postMandatory(() => post('firmware/install-sessions/fail', {
+              sessionId, error: 'Multi-region programming did not verify every region.',
+              // Derive from the actual execution outcome: a failure is
+              // "before erase" only when no region was actually modified.
+              beforeErase: !result.regions.some((r: any) => r.flashModified),
+            }), { label: 'DFU failure state (multi-region incomplete)', attempts: 2 });
+          } catch (recordError) {
+            throw new Error(
+              'Multi-region programming did not verify every region. Also, the failure state could not be recorded on the install session: ' +
+              (recordError instanceof Error ? recordError.message : String(recordError)),
+            );
+          }
         }
         update(
           result.overallStatus === 'complete-verified'
@@ -533,12 +670,20 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
             : result.recoveryGuidance,
         );
       } catch (e) {
-        await post('firmware/install-sessions/fail', {
-          sessionId, error: e instanceof Error ? e.message : String(e),
-          // Actual erase state (see onFlashModified above): validation
-          // failures before the first erase are before-erase failures.
-          beforeErase: !flashModified,
-        }).catch(() => undefined);
+        try {
+          await postMandatory(() => post('firmware/install-sessions/fail', {
+            sessionId, error: e instanceof Error ? e.message : String(e),
+            // Actual erase state (see onFlashModified above): validation
+            // failures before the first erase are before-erase failures.
+            beforeErase: !flashModified,
+          }), { label: 'DFU failure state (multi-region)', attempts: 2 });
+        } catch (recordError) {
+          throw new Error(
+            (e instanceof Error ? e.message : String(e)) +
+            ' Also, the failure state could not be recorded on the install session: ' +
+            (recordError instanceof Error ? recordError.message : String(recordError)),
+          );
+        }
         throw e;
       }
     });
@@ -588,6 +733,13 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
               <option value="">Select firmware family</option>
               <option value="ardupilot">ArduPilot</option>
               <option value="px4">PX4</option>
+            </select>
+          </label>
+          <label>
+            Aircraft type in this package
+            <select value={singleVehicleType} onChange={(e) => setSingleVehicleType(e.target.value)}>
+              <option value="">Unspecified</option>
+              {DFU_VEHICLE_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
             </select>
           </label>
           {singleCandidates.length > 0 && (
@@ -692,6 +844,7 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
                 value={multiFamily}
                 onChange={(e) => {
                   setMultiFamily(e.target.value as 'ardupilot' | 'px4' | '');
+                  setMultiVehicleType('');
                   setMultiState(null);
                   setMultiResult(null);
                 }}
@@ -701,6 +854,13 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
                 <option value="px4" disabled={!!multiState?.mandatory?.board && multiState.mandatory.board.px4BoardId === undefined}>
                   PX4{multiState?.mandatory?.board && multiState.mandatory.board.px4BoardId === undefined ? ' (no reviewed PX4 target for this board)' : ''}
                 </option>
+              </select>
+            </label>
+            <label>
+              Aircraft type in this package
+              <select value={multiVehicleType} onChange={(e) => setMultiVehicleType(e.target.value)}>
+                <option value="">Unspecified</option>
+                {DFU_VEHICLE_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
               </select>
             </label>
             <div>
@@ -855,11 +1015,39 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
         </fieldset>
       )}
       <p role="status">{progress}</p>
+      {unrecordedReadback && (
+        <div role="alert">
+          <p>
+            <strong>Readback verified, recording failed.</strong> The image on the controller passed full
+            readback, but writing that evidence to install session <code>{unrecordedReadback.sessionId.slice(0, 8)}…</code> failed.
+            Startup verification cannot complete until it is recorded. Do not reflash or re-erase — retry the recording only.
+            Dismissing leaves the session unrecorded (it will surface later as an interrupted install).
+          </p>
+          <div className="tool-row">
+            <button type="button" disabled={busy} onClick={() => run(async () => unrecordedReadback.retry())}>
+              Retry recording readback
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                if (window.confirm('Leave this verified flash unrecorded on its install session? Programming stays blocked in this attempt until you inspect again.')) {
+                  setUnrecordedReadback(undefined);
+                  update('Readback recording dismissed by the operator; the session record was left unrecorded.');
+                }
+              }}
+            >
+              Dismiss recording
+            </button>
+          </div>
+        </div>
+      )}
       {verifyState && (
         <PostInstallVerification
           serial={verifyState.serial}
           started={verifyState.started}
           installSessionId={verifyState.installSessionId}
+          restart={verifyState.restart}
           image={{
             stack: verifyState.stack,
             version: verifyState.version ?? '',

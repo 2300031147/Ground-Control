@@ -94,6 +94,44 @@ it.each([cube, {path:'COM15',pnpId:'USB\\VID_2DAE&PID_1058&MI_00\\123',serialNum
     await g.engine.stop();
   }
 });
+it('decodes the PX4 board ID from the genuine USB-PID board_version encoding', async () => {
+  let port: SerialPortMock;
+  SerialPortMock.binding.createPort(cube.path, { record: true });
+  const g = createGcsEngine(
+    { dbPath: ':memory:', logLevel: 'silent' },
+    {
+      serialPortFactory: (c) => {
+        port = new SerialPortMock({ path: c.path, baudRate: c.baudRate, autoOpen: false });
+        return port as never;
+      },
+    },
+  );
+  await g.engine.start();
+  g.connections.listSerialDevices = async () => [cube];
+  const usb = new UsbDiscovery(g);
+  try {
+    await usb.scan();
+    const encoder = new MavlinkEncoder(new DialectRegistry());
+    port!.emit('data', Buffer.from(encoder.encode(
+      'HEARTBEAT',
+      { type: 2, autopilot: 12, base_mode: 81, custom_mode: 0, system_status: 3, mavlink_version: 3 },
+      { version: 2, sysId: 1, compId: 1, seq: 1 },
+    )));
+    await usb.scan();
+    const key = g.vehicles.listVehicles()[0]!.identity.vehicleKey;
+    // Genuine PX4: board_version == USB product ID (FMUv6X: VID 0x3185,
+    // PID 0x0035), resolved to board ID 53 via the reviewed mapping.
+    port!.emit('data', Buffer.from(encoder.encode('AUTOPILOT_VERSION', {
+      board_version: 0x0035, vendor_id: 0x3185, product_id: 0x0035,
+    }, { version: 2, sysId: 1, compId: 1, seq: 12 })));
+    const hardware = g.vehicles.getVehicle(key).identity.hardware;
+    expect(hardware).toMatchObject({ px4BoardId: 53, vendorId: 0x3185, productId: 0x0035 });
+    expect(hardware?.apjBoardId).toBeUndefined();
+  } finally {
+    await usb.stop();
+    await g.engine.stop();
+  }
+});
 import { StickState } from '../../src/services/flight-control/linux-stick.js';
 it('scales calibrated endpoints without removing the deadman requirement', () => {
   const map = (axis: number) => ({

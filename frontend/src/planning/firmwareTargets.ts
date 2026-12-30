@@ -44,15 +44,20 @@ function usbMatches(key: string | null) {
 
 export function detectTarget(identity?: Fields | null, device?: Fields | null) {
   const hardware = identity?.hardware;
-  const id = hardware?.apjBoardId;
+  // PX4 telemetry carries px4BoardId (decoded backend-side from the genuine
+  // USB-PID board_version via the reviewed mapping); ArduPilot carries
+  // apjBoardId. PX4 board IDs numerically collide with ArduPilot board IDs,
+  // so PX4 identities never take evidence from the ArduPilot board catalog.
+  const isPx4 = identity?.firmwareFamily === 'px4';
+  const id = isPx4 ? hardware?.px4BoardId : hardware?.apjBoardId;
   const reported =
     hardware?.vendorId && hardware?.productId
       ? [hardware.vendorId, hardware.productId].map(usbHex).join(':')
       : null;
   const attached = [device?.vendorId, device?.productId].map((v) => v?.toLowerCase().replace(/^0x/, '')).join(':');
   const restriction = firmwareRestriction(id, device, reported);
-  const evidence = [usbMatches(reported), usbMatches(attached)].filter((set) => set.length);
-  if (id) evidence.unshift(boards.filter((b) => b.id === id));
+  const evidence = isPx4 ? [] : [usbMatches(reported), usbMatches(attached)].filter((set) => set.length);
+  if (id && !isPx4) evidence.unshift(boards.filter((b) => b.id === id));
   const candidates = !restriction && evidence.length
     ? evidence.reduce((left, right) => left.filter((b) => right.includes(b)))
     : [];

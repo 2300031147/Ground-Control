@@ -78,6 +78,9 @@ describe('install-sessions backend verification routes', () => {
     });
     expect(status).toBe(200);
     expect(json.verified).toBe(false);
+    // Prompt-3 contract: structured outcome + reason code on every response.
+    expect(json.outcome).toBe('unavailable');
+    expect(json.reasonCode).toBe('telemetry-unavailable');
     expect(json.kind).toBe('telemetry');
     expect(gcs.installSessions.listIncomplete().map((s) => s.sessionId)).toContain(sessionId);
   });
@@ -96,6 +99,8 @@ describe('install-sessions backend verification routes', () => {
     });
     const { json } = await post('/firmware/install-sessions/verify-complete', { sessionId });
     expect(json.verified).toBe(false);
+    expect(json.outcome).toBe('unavailable');
+    expect(json.reasonCode).toBe('programming-incomplete');
     expect(json.detail).toMatch(/No completed flash-verification phase/);
     expect(gcs.installSessions.listIncomplete().map((s) => s.sessionId)).toContain(sessionId);
   });
@@ -128,6 +133,8 @@ describe('install-sessions backend verification routes', () => {
     });
     const { json } = await post('/firmware/install-sessions/verify-complete', { sessionId });
     expect(json.verified).toBe(false);
+    expect(json.outcome).toBe('unavailable');
+    expect(json.reasonCode).toBe('insufficient-evidence');
     expect(json.kind).toBe('msp');
     expect(json.detail).toMatch(/serial port is required/);
   });
@@ -169,5 +176,67 @@ describe('install-sessions backend verification routes', () => {
     const { json } = await post('/firmware/install-sessions/verify-complete', { sessionId });
     expect(json.verified).toBe(false);
     expect(json.kind).toBe('serial-bootloader');
+  });
+
+  it('binds an operator-confirmed replacement serial for restored bootloaders (Prompt 7)', async () => {
+    const sessionId = await begin({ kind: 'dfu-bootloader', stack: 'px4', controllerSerial: 'DFU-OLD-1', boardId: '9' });
+    const connections = gcs.connections as unknown as Record<string, unknown>;
+    const flash = gcs.firmwareFlash as unknown as Record<string, unknown>;
+    const origList = connections.listSerialDevices;
+    const origInUse = connections.serialInUse;
+    const origIdentify = flash.identify;
+    connections.listSerialDevices = async () => [{ path: '/dev/ttyACM7', serialNumber: 'DFU-NEW-1' }];
+    connections.serialInUse = () => false;
+    flash.identify = async () => ({ boardId: 9, boardRev: 2, blRev: 5, flashSize: 2097152 });
+    try {
+      // No explicit confirmation: replacement serial alone never binds.
+      const noConfirm = await post('/firmware/install-sessions/verify-complete', { sessionId });
+      expect(noConfirm.json.verified).toBe(false);
+      expect(noConfirm.json.outcome).toBe('unavailable');
+      // Confirmation naming a different serial: refused.
+      const wrong = await post('/firmware/install-sessions/verify-complete', {
+        sessionId, confirmApplicationSerial: 'DFU-OTHER', operatorConfirmedSerial: true,
+      });
+      expect(wrong.json.verified).toBe(false);
+      // Explicit confirmation + unique device + fresh identify board match:
+      // verified, and the replacement is persisted on the original session.
+      const ok = await post('/firmware/install-sessions/verify-complete', {
+        sessionId, confirmApplicationSerial: 'DFU-NEW-1', operatorConfirmedSerial: true,
+      });
+      expect(ok.json.verified).toBe(true);
+      // Prompt 8 separation: bootloader responsiveness + board identity are
+      // verified, but no exact firmware version is claimed from the probe.
+      expect(ok.json.outcome).toBe('bootloader-verified');
+      expect(ok.json.reasonCode).toBe('bootloader-verified');
+      expect(ok.json.matchLevel).toBe('insufficient');
+      expect(ok.json.checks.bootloaderResponded).toBe(true);
+      expect(ok.json.checks.boardMatches).toBe(true);
+      expect(ok.json.checks.versionExact).toBe(false);
+      expect(ok.json.checks.versionMatches).toBe(false);
+      expect(ok.json.checks.imageVerified).toBe(false);
+      expect(ok.json.checks.protocolRevisionReported).toBe(true);
+      expect(ok.json.detail).toMatch(/bootloader protocol rev 5/);
+      expect(ok.json.detail).toMatch(/exact firmware version are not checked/);
+      expect(ok.json.checks.serialConfirmedByOperator).toBe(true);
+      expect(ok.json.confirmedSerials).toEqual(expect.arrayContaining(['DFU-OLD-1', 'DFU-NEW-1']));
+      expect(gcs.installSessions.serialIdentitiesFor(sessionId))
+        .toEqual(expect.arrayContaining(['DFU-OLD-1', 'DFU-NEW-1']));
+
+      // Ambiguous replacement (two devices share the confirmed serial): refused.
+      const ambSession = await begin({ kind: 'dfu-bootloader', stack: 'px4', controllerSerial: 'DFU-OLD-2', boardId: '9' });
+      connections.listSerialDevices = async () => [
+        { path: '/dev/ttyACM7', serialNumber: 'DFU-NEW-1' },
+        { path: '/dev/ttyACM8', serialNumber: 'DFU-NEW-1' },
+      ];
+      const amb = await post('/firmware/install-sessions/verify-complete', {
+        sessionId: ambSession, confirmApplicationSerial: 'DFU-NEW-1', operatorConfirmedSerial: true,
+      });
+      expect(amb.json.verified).toBe(false);
+      expect(amb.json.outcome).toBe('unavailable');
+    } finally {
+      connections.listSerialDevices = origList;
+      connections.serialInUse = origInUse;
+      flash.identify = origIdentify;
+    }
   });
 });

@@ -148,10 +148,12 @@ describe('parameter backup firmware metadata (migration v2)', () => {
         params: { BATT_CAPACITY: { value: 5200, wireType: 9 } },
         firmwareVersion: '4.5.1-stable',
         firmwareFamily: 'ardupilot',
+        px4BoardId: 50,
       });
       expect(repos.getParameterBackup('with-meta')).toMatchObject({
         firmwareVersion: '4.5.1-stable',
         firmwareFamily: 'ardupilot',
+        px4BoardId: 50,
       });
       expect(repos.listParameterBackups('bench:1:1')[0]).toMatchObject({
         backupId: 'with-meta',
@@ -167,11 +169,13 @@ describe('parameter backup firmware metadata (migration v2)', () => {
       expect(repos.getParameterBackup('legacy')).toMatchObject({
         firmwareVersion: null,
         firmwareFamily: null,
+        // Pre-v13 rows read as no PX4 identity — never invented.
+        px4BoardId: null,
       });
 
       const versions = (db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>)
         .map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
     } finally {
       storage.stop();
     }
@@ -243,7 +247,7 @@ describe('ParametersService guided restore (simulator harness)', () => {
       simSet(sim, 'ARMING_CHECK', 0);
       expect((await gcs.parameters.syncParameters(key)).complete).toBe(true);
 
-      const preview = gcs.parameters.previewRestore(key, backup.backupId);
+      const preview = await gcs.parameters.previewRestore(key, backup.backupId);
       const byName = new Map(preview.entries.map((e) => [e.name, e]));
       expect(byName.get('BATT_CAPACITY')).toMatchObject({ status: 'restorable', category: 'general' });
       expect(byName.get('COMPASS_USE')?.status).toBe('restorable');
@@ -257,7 +261,7 @@ describe('ParametersService guided restore (simulator harness)', () => {
       expect(preview.backupFamily).toBe('ardupilot');
       expect(preview.currentFamily).toBe('ardupilot');
       // Revision is bound to the underlying plan, not the UI selection.
-      expect(gcs.parameters.previewRestore(key, backup.backupId, { selectedNames: ['BATT_CAPACITY'] }).revision)
+      expect((await gcs.parameters.previewRestore(key, backup.backupId, { selectedNames: ['BATT_CAPACITY'] })).revision)
         .toBe(preview.revision);
 
       // Bogus revision: rejected before any write and before a safety backup.
@@ -271,7 +275,7 @@ describe('ParametersService guided restore (simulator harness)', () => {
       // Stale revision after an external change: rejected, vehicle untouched.
       simSet(sim, 'BATT_CAPACITY', 6100);
       await gcs.parameters.refreshParameter(key, 'BATT_CAPACITY');
-      const freshPreview = gcs.parameters.previewRestore(key, backup.backupId);
+      const freshPreview = await gcs.parameters.previewRestore(key, backup.backupId);
       expect(freshPreview.revision).not.toBe(preview.revision);
       await expect(
         gcs.parameters.applyRestore(key, backup.backupId, ['BATT_CAPACITY'], preview.revision, auth),
@@ -316,14 +320,14 @@ describe('ParametersService guided restore (simulator harness)', () => {
       // the identity check passes only with the matching stamped USB serial (session
       // lookup for the fake key then fails downstream, proving identity was accepted).
       const reconnectedKey = 'reconnected:1:1' as typeof key;
-      const preview = gcs.parameters.previewRestore(key, backup.backupId, { deviceSerial: 'usb-ser-42' });
+      const preview = await gcs.parameters.previewRestore(key, backup.backupId, { deviceSerial: 'usb-ser-42' });
       expect(preview.backupDeviceSerial).toBe('USB-SER-42');
       expect(preview.backupId).toBe(backup.backupId);
-      expect(() => gcs.parameters.previewRestore(reconnectedKey, backup.backupId, { deviceSerial: 'OTHER-SER' }))
-        .toThrow(/Backup belongs to another vehicle/);
+      await expect(gcs.parameters.previewRestore(reconnectedKey, backup.backupId, { deviceSerial: 'OTHER-SER' }))
+        .rejects.toThrow(/Backup belongs to another vehicle/);
       let crossKeyError = '';
       try {
-        gcs.parameters.previewRestore(reconnectedKey, backup.backupId, { deviceSerial: 'USB-SER-42' });
+        await gcs.parameters.previewRestore(reconnectedKey, backup.backupId, { deviceSerial: 'USB-SER-42' });
       } catch (err) {
         crossKeyError = err instanceof Error ? err.message : String(err);
       }
@@ -340,10 +344,10 @@ describe('ParametersService guided restore (simulator harness)', () => {
   it('refuses backups of a different vehicle and requires a complete sync', async () => {
     await runHarness(async ({ gcs, key }) => {
       const backup = gcs.parameters.createBackup(key, 'baseline');
-      expect(() => gcs.parameters.previewRestore('bench:99:1', backup.backupId))
-        .toThrow(/Backup belongs to another vehicle/);
-      expect(() => gcs.parameters.previewRestore(key, 'no-such-backup'))
-        .toThrow(/not found/);
+      await expect(gcs.parameters.previewRestore('bench:99:1', backup.backupId))
+        .rejects.toThrow(/Backup belongs to another vehicle/);
+      await expect(gcs.parameters.previewRestore(key, 'no-such-backup'))
+        .rejects.toThrow(/not found/);
     });
     await runHarness(async ({ gcs, key }) => {
       // No sync ran: creating a backup must be rejected outright, never
@@ -366,7 +370,7 @@ describe('ParametersService guided restore (simulator harness)', () => {
         firmwareVersion: '1.16.0',
         firmwareFamily: 'px4',
       });
-      const preview = gcs.parameters.previewRestore(key, 'foreign-family');
+      const preview = await gcs.parameters.previewRestore(key, 'foreign-family');
       expect(preview.compatible).toBe(false);
       expect(preview.note).toMatch(/differs from current/);
       await expect(
@@ -391,7 +395,7 @@ describe('ParametersService guided restore (simulator harness)', () => {
       });
       simSet(sim, 'BATT_CAPACITY', 6100);
       expect((await gcs.parameters.syncParameters(key)).complete).toBe(true);
-      const preview = gcs.parameters.previewRestore(key, 'cross-version');
+      const preview = await gcs.parameters.previewRestore(key, 'cross-version');
 
       const seedSession = (sessionId: string, phase: string, verificationStatus: string | null) => {
         repos.saveFirmwareInstallSession({
@@ -448,7 +452,7 @@ describe('ParametersService guided restore (simulator harness)', () => {
       // Same-version reinstall: presenting a session makes it a
       // post-installation restore that must be backend-verified.
       const baseline = gcs.parameters.createBackup(key, 'same-version-baseline');
-      const baselinePreview = gcs.parameters.previewRestore(key, baseline.backupId);
+      const baselinePreview = await gcs.parameters.previewRestore(key, baseline.backupId);
       await expect(
         gcs.parameters.applyRestore(key, baseline.backupId, undefined, baselinePreview.revision, auth, {
           installSessionId: 'session-unverified',
@@ -467,7 +471,7 @@ describe('ParametersService guided restore (simulator harness)', () => {
         firmwareFamily: 'ardupilot',
         deviceSerial: 'USB-SER-42',
       });
-      const legacyPreview = gcs.parameters.previewRestore(key, 'legacy-no-version', { deviceSerial: 'USB-SER-42' });
+      const legacyPreview = await gcs.parameters.previewRestore(key, 'legacy-no-version', { deviceSerial: 'USB-SER-42' });
       await expect(
         gcs.parameters.applyRestore(key, 'legacy-no-version', ['BATT_CAPACITY'], legacyPreview.revision, auth, {
           deviceSerial: 'USB-SER-42',
@@ -512,7 +516,7 @@ describe('ParametersService guided restore (simulator harness)', () => {
         .toThrow(/not found/);
       simSet(sim, 'BATT_CAPACITY', 6100);
       expect((await gcs.parameters.syncParameters(key)).complete).toBe(true);
-      const preview = gcs.parameters.previewRestore(key, backup.backupId);
+      const preview = await gcs.parameters.previewRestore(key, backup.backupId);
 
       // Ordinary same-version restore with no installation association: allowed.
       const ordinary = await gcs.parameters.applyRestore(key, backup.backupId, ['BATT_CAPACITY'], preview.revision, auth);
@@ -524,7 +528,7 @@ describe('ParametersService guided restore (simulator harness)', () => {
       gcs.parameters.attachBackupInstallSession(auth, key, backup.backupId, 'attached-unverified');
       simSet(sim, 'BATT_CAPACITY', 6100);
       expect((await gcs.parameters.syncParameters(key)).complete).toBe(true);
-      const preview2 = gcs.parameters.previewRestore(key, backup.backupId);
+      const preview2 = await gcs.parameters.previewRestore(key, backup.backupId);
       await expect(
         gcs.parameters.applyRestore(key, backup.backupId, ['BATT_CAPACITY'], preview2.revision, auth),
       ).rejects.toThrow(/not backend-verified/);
@@ -598,7 +602,10 @@ describe('ParameterService live-identity gate (stubbed resolver)', () => {
     deviceSerial: 'USB-SER-42',
   };
 
-  function serviceWithResolver(resolver: (k: string) => Promise<string | null | undefined>) {
+  function serviceWithResolver(
+    resolver: (k: string) => Promise<string | null | undefined>,
+    opts?: { session?: unknown; backup?: ParameterBackupRecord },
+  ) {
     const session = {
       identity: { vehicleKey, firmwareFamily: 'ardupilot', linkId: 'bench', systemId: 1, componentId: 1 },
       adapter: { family: 'ardupilot', getParameterMetadata: () => undefined },
@@ -609,8 +616,9 @@ describe('ParameterService live-identity gate (stubbed resolver)', () => {
     };
     const vehicles = { getSession: () => session };
     const repos = {
-      getParameterBackup: () => backupRecord,
+      getParameterBackup: () => opts?.backup ?? backupRecord,
       saveParameterBackup: () => undefined,
+      getFirmwareInstallSession: () => opts?.session ?? null,
     };
     const security = { assertAuthorized: () => undefined };
     return new ParameterService(
@@ -635,6 +643,100 @@ describe('ParameterService live-identity gate (stubbed resolver)', () => {
       .rejects.toThrow(/Live controller identity cannot be established/);
   });
 
+  const aliasSession = (phase: string, verificationStatus: string | null) => ({
+    sessionId: 'sess-alias',
+    kind: 'serial',
+    stack: 'ardupilot',
+    target: null,
+    boardId: null,
+    controllerSerial: 'BL-SER',
+    applicationSerial: 'APP-NEW',
+    serialAliases: ['USB-SER-42'],
+    firmwareSha256: 'a'.repeat(64),
+    firmwareVersion: null,
+    vehicleType: null,
+    manufacturer: null,
+    hardwareRevision: null,
+    flashVerifiedAtMs: null,
+    interruptedFromPhase: null,
+    phase,
+    verificationStatus,
+    lastError: null,
+    createdAtMs: Date.now(),
+    updatedAtMs: Date.now(),
+  });
+
+  it('recognizes a changed live serial preserved as a verified session alias', async () => {
+    const svc = serviceWithResolver(async () => 'APP-NEW', {
+      session: aliasSession('completed-verified', 'startup-verified:telemetry-backend:exact'),
+    });
+    try {
+      await svc.restoreBackup(vehicleKey as never, 'serial-backup', auth as never, undefined, 'sess-alias');
+    } catch (err) {
+      // Identity gate passed; only later stub limitations may surface.
+      expect(err instanceof Error ? err.message : String(err))
+        .not.toMatch(/does not match the backup device serial|Post-firmware restoration blocked/);
+    }
+  });
+
+  it('still blocks an unrelated live serial even with a verified session', async () => {
+    const svc = serviceWithResolver(async () => 'OTHER-SER', {
+      session: aliasSession('completed-verified', 'startup-verified:telemetry-backend:exact'),
+    });
+    await expect(svc.restoreBackup(vehicleKey as never, 'serial-backup', auth as never, undefined, 'sess-alias'))
+      .rejects.toThrow(/Live controller serial 'OTHER-SER' does not match the backup device serial/);
+  });
+
+  it('an unverified session confers no serial alias', async () => {
+    const svc = serviceWithResolver(async () => 'APP-NEW', {
+      session: aliasSession('restart-requested', 'flash-readback-verified'),
+    });
+    await expect(svc.restoreBackup(vehicleKey as never, 'serial-backup', auth as never, undefined, 'sess-alias'))
+      .rejects.toThrow(/does not match the backup device serial/);
+  });
+
+  // Prompt 4: preview identity across a serial change. The backup was
+  // taken under the old vehicle key + application serial; after reinstall
+  // the vehicle key is new and the USB serial is a session-bound alias.
+  const aliasBackup: ParameterBackupRecord = {
+    ...backupRecord,
+    vehicleKey: 'old-link:1:1',
+    installSessionId: 'sess-alias',
+  };
+
+  it('preview accepts a presented serial bound as a verified session alias', async () => {
+    const svc = serviceWithResolver(async () => undefined, {
+      session: aliasSession('completed-verified', 'startup-verified:telemetry-backend:exact'),
+      backup: aliasBackup,
+    });
+    const preview = await svc.previewRestore(vehicleKey as never, 'serial-backup', { deviceSerial: 'APP-NEW' });
+    expect(preview.backupId).toBe('serial-backup');
+  });
+
+  it('preview falls back to the backend-resolved live serial alias', async () => {
+    const svc = serviceWithResolver(async () => 'APP-NEW', {
+      session: aliasSession('completed-verified', 'startup-verified:telemetry-backend:exact'),
+      backup: aliasBackup,
+    });
+    const preview = await svc.previewRestore(vehicleKey as never, 'serial-backup');
+    expect(preview.backupId).toBe('serial-backup');
+  });
+
+  it('preview rejects unrelated serials and unverified-session aliases', async () => {
+    const verified = serviceWithResolver(async () => undefined, {
+      session: aliasSession('completed-verified', 'startup-verified:telemetry-backend:exact'),
+      backup: aliasBackup,
+    });
+    await expect(verified.previewRestore(vehicleKey as never, 'serial-backup', { deviceSerial: 'OTHER-SER' }))
+      .rejects.toThrow(/Backup belongs to another vehicle/);
+    const unverified = serviceWithResolver(async () => undefined, {
+      session: aliasSession('restart-requested', 'flash-readback-verified'),
+      backup: aliasBackup,
+    });
+    await expect(unverified.previewRestore(vehicleKey as never, 'serial-backup', { deviceSerial: 'APP-NEW' }))
+      .rejects.toThrow(/Backup belongs to another vehicle/);
+  });
+
   it('does not block on identity for non-serial links (null)', async () => {
     const svc = serviceWithResolver(async () => null);
     // Identity gate passes; the stub then fails later in the write path
@@ -646,5 +748,78 @@ describe('ParameterService live-identity gate (stubbed resolver)', () => {
       expect(err instanceof Error ? err.message : String(err))
         .not.toMatch(/identity cannot be established|does not match the backup device serial/);
     }
+  });
+});
+
+describe('validated PX4 board identity in backups (Prompt 16, stubbed service)', () => {
+  const vehicleKey = 'bench:1:1';
+  const px4Backup: ParameterBackupRecord = {
+    backupId: 'px4-backup',
+    vehicleKey,
+    label: 'px4',
+    createdAtMs: Date.now(),
+    paramCount: 1,
+    params: { BATT_CAPACITY: { value: 5200, wireType: 9 } },
+    firmwareVersion: '1.14.0',
+    firmwareFamily: 'px4',
+    deviceSerial: null,
+    px4BoardId: 50,
+  };
+
+  function px4Service(livePx4BoardId: number | undefined, backup: ParameterBackupRecord, saved?: { rec?: ParameterBackupRecord }) {
+    const session = {
+      identity: {
+        vehicleKey, firmwareFamily: 'px4', linkId: 'sim', systemId: 1, componentId: 1,
+        firmwareVersion: { formatted: '1.14.0' },
+        hardware: { boardVersion: 0, vendorId: '0x26ac', productId: '0x0032', ...(livePx4BoardId !== undefined ? { px4BoardId: livePx4BoardId } : {}) },
+      },
+      adapter: { family: 'px4', getParameterMetadata: () => undefined },
+      parameterCache: new Map([
+        ['BATT_CAPACITY', { name: 'BATT_CAPACITY', value: 6000, wireType: 9, index: 0, count: 1 }],
+      ]),
+      parameterCountExpected: 1,
+    };
+    const repos = {
+      getParameterBackup: () => backup,
+      saveParameterBackup: (rec: ParameterBackupRecord) => { if (saved) saved.rec = rec; },
+      getFirmwareInstallSession: () => null,
+    };
+    return new ParameterService(
+      { getSession: () => session } as never,
+      {} as never,
+      { assertAuthorized: () => undefined } as never,
+      repos as never,
+      undefined,
+      (async () => null) as never,
+    );
+  }
+
+  it('createBackup captures the validated px4BoardId from live telemetry', () => {
+    const saved: { rec?: ParameterBackupRecord } = {};
+    const svc = px4Service(50, px4Backup, saved);
+    const rec = svc.createBackup(vehicleKey as never, 'capture-test');
+    expect(rec.px4BoardId).toBe(50);
+    expect(saved.rec?.px4BoardId).toBe(50);
+  });
+
+  it('preview reports incompatibility and restore blocks on live PX4 board mismatch', async () => {
+    const svc = px4Service(51, px4Backup);
+    const preview = await svc.previewRestore(vehicleKey as never, 'px4-backup');
+    expect(preview.compatible).toBe(false);
+    expect(preview.note).toMatch(/PX4 board ID '51' does not match the backup PX4 board ID '50'/);
+    await expect(svc.restoreBackup(vehicleKey as never, 'px4-backup', auth as never))
+      .rejects.toThrow(/PX4 board ID '51' does not match the backup PX4 board ID '50'/);
+  });
+
+  it('matching live PX4 board previews compatible', async () => {
+    const svc = px4Service(50, px4Backup);
+    const preview = await svc.previewRestore(vehicleKey as never, 'px4-backup');
+    expect(preview.compatible).toBe(true);
+  });
+
+  it('legacy backups without px4BoardId keep pre-v13 behaviour (no PX4 gate)', async () => {
+    const svc = px4Service(99, { ...px4Backup, px4BoardId: null });
+    const preview = await svc.previewRestore(vehicleKey as never, 'px4-backup');
+    expect(preview.compatible).toBe(true);
   });
 });

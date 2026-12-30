@@ -17,6 +17,20 @@ test('shared hardware IDs require a model choice and contradictory IDs block', (
   assert.equal(detectTarget(null, { vendorId: '2DAE', productId: '1058' }).target!.name, 'CubeOrangePlus');
   assert.equal(detectTarget(null).target, null);
 });
+test('PX4 identity uses px4BoardId and never ArduPilot catalog evidence', () => {
+  const result = detectTarget({ firmwareFamily: 'px4', hardware: { px4BoardId: 50, vendorId: 0x26ac, productId: 0x0032 }, mavType: 2 });
+  assert.equal(result.boardId, 50);
+  assert.equal(result.target, null);
+  assert.deepEqual(result.candidates, []);
+  assert.equal(result.family, 'Copter');
+  // A PX4 board ID that numerically collides with an ArduPilot board must
+  // not resolve to that ArduPilot target.
+  const colliding = detectTarget({ firmwareFamily: 'px4', hardware: { px4BoardId: 1063 } });
+  assert.equal(colliding.boardId, 1063);
+  assert.equal(colliding.target, null);
+  // ArduPilot decoding is unchanged.
+  assert.equal(detectTarget({ hardware: { apjBoardId: 1063 } }).target!.name, 'CubeOrangePlus');
+});
 test('PX4 selection requires an exact release asset', () => {
   const images = [{ file: 'cubepilot_cubeorangeplus_default.px4' }];
   assert.equal(px4Target('CubeOrangePlus', images), images[0]!.file);

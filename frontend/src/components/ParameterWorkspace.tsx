@@ -1011,7 +1011,7 @@ function Workspace({ openParameters, category, id, trusted, disarmed, onRefresh 
                 disabled={!!busy || !data?.indexed}
                 onClick={() =>
                   run('Previewing guided restore…', async () => {
-                    const plan = await request('parameters/restore-preview', { backupId: b.backupId });
+                    const plan = await request('parameters/restore-preview', { backupId: b.backupId, ...(b.installSessionId ? { installSessionId: b.installSessionId } : {}) });
                     setRestorePlan(plan);
                     setRestoreReport(null);
                     setRestoreConfirmed(false);

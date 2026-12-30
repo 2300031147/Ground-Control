@@ -187,6 +187,7 @@ export function evaluateInavStartupOutcome(
   if (issues.length && firmware.state === 'confirmed') {
     const mismatchFirmware: EvaluatedMspStartup = {
       state: 'mismatch',
+      verificationOutcome: 'mismatch',
       headline: 'Version or target mismatch',
       detail:
         `Reported board identifier ${res.firmware.boardId} on ${res.port}, expected ${expected.boardId?.toUpperCase()}. ` +

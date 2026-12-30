@@ -1,6 +1,7 @@
 import type { UsbDiscovery } from './usb.js';
 import { classifyUsb } from './usbIdentity.js';
-import { assertUsbFirmwareTarget, radioLinkIdentity, usbFirmwareModel } from '../services/firmware-flash/compatibility.js';
+import { assertUsbFirmwareTarget, firmwareTargetMatchLevel, independentTargetEvidence, isAmbiguousSharedBoardId, radioLinkIdentity, usbFirmwareModel } from '../services/firmware-flash/compatibility.js';
+import { exactFirmwareVersion } from '../services/firmware-flash/install-sessions.js';
 import {
   assertRadioLinkSelection, radioLinkModels, type RadioLinkProbe, type RadioLinkSelection,
 } from '../services/firmware-flash/radiolink.js';
@@ -647,49 +648,114 @@ export class Recovery {
       // (manufacturer / hardware revision / vehicle type from the picker)
       // must agree with the record — a frontend claim alone is never
       // trusted to bind a different model or revision than reviewed.
-      const libraryRecord = (await g.firmwareLibrary.list()).packages
-        .find((p) => p.sha256.toLowerCase() === digest);
+      const libraryPackages = (await g.firmwareLibrary.list()).packages;
+      const hashMatches = libraryPackages.filter((p) => p.sha256.toLowerCase() === digest);
+      let libraryRecord = hashMatches[0];
       const declaredPackageId = inspect ? b?.libraryPackageId : previous?.libraryPackageId;
       const declaredTarget = inspect ? b?.target : previous?.target;
-      // A declared library selection must resolve to a library record for
-      // these exact bytes — a stale or fabricated package ID never passes.
-      if (declaredPackageId && !libraryRecord) {
-        throw new GcsError('CONFLICT', `Selected offline library package '${declaredPackageId}' does not match any stored package for this firmware digest. Refusing to use it.`);
+      // Resolve the selected package BY ID first, then check its stored
+      // checksum against these exact bytes — a stale or fabricated package
+      // ID, or a record for different bytes, never passes.
+      if (declaredPackageId) {
+        const byId = libraryPackages.find((p) => p.packageId === declaredPackageId);
+        if (!byId) {
+          if (!libraryRecord) {
+            throw new GcsError('CONFLICT', `Selected offline library package '${declaredPackageId}' does not match any stored package for this firmware digest. Refusing to use it.`);
+          }
+          throw new GcsError('CONFLICT', `Selected offline library package '${declaredPackageId}' does not match the stored package '${libraryRecord.packageId}' for this firmware digest. Refusing to use it.`);
+        }
+        if (byId.sha256.toLowerCase() !== digest) {
+          throw new GcsError('CONFLICT', `Selected offline library package '${declaredPackageId}' has stored checksum ${byId.sha256}, which does not match this firmware digest ${digest}. Refusing to use it.`);
+        }
+        libraryRecord = byId;
       }
       if (libraryRecord) {
         const norm = (v?: string) => v?.trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
         const declaredManufacturer = inspect ? b?.manufacturer : previous?.manufacturer;
         const declaredRevision = inspect ? b?.hardwareRevision : previous?.hardwareRevision;
         const declaredVehicle = inspect ? b?.family : previous?.vehicleType;
-        if (declaredPackageId && declaredPackageId !== libraryRecord.packageId) {
-          throw new GcsError('CONFLICT', `Selected offline library package '${declaredPackageId}' does not match the stored package '${libraryRecord.packageId}' for this firmware digest. Refusing to use it.`);
-        }
-        // Exact hardware target: the record's target must identify the
-        // parsed image model (normalized equality, or a full model-name
-        // containment such as record 'Holybro Pixhawk4' vs image
-        // 'Pixhawk4'), and any declared target must match the record.
-        const targetMatches = (a?: string, b2?: string) => {
-          const na = norm(a), nb = norm(b2);
-          return !na || !nb || na === nb ||
-            (na.length >= 4 && nb.length >= 4 && (na.includes(nb) || nb.includes(na)));
+        const declaredVersion = inspect ? exactFirmwareVersion(b?.version) : previous?.firmwareVersion;
+        // Per-candidate mismatch reason, or null when the record agrees
+        // with the parsed image and every declared provenance field.
+        // Exact hardware target: normalized equality, the record
+        // manufacturer's name wrapping the model, or a reviewed alias —
+        // never substring similarity ('Pixhawk4' ≠ 'Pixhawk4Mini').
+        const mismatchOf = (candidate: (typeof hashMatches)[number]): string | null => {
+          // Tri-state target outcome: a confirmed mismatch refuses; an
+          // 'unknown' comparison (a missing name on either side) may bind
+          // only with independent hardware evidence — never on the
+          // record's self-claimed name alone, and never on a shared board
+          // ID (board 3 covers mini-pix and the RadioLink family).
+          const recordVsImage = firmwareTargetMatchLevel(candidate.target, image.model, candidate.manufacturer);
+          if (recordVsImage === 'mismatch') {
+            return `Offline library package target '${candidate.target}' does not match the image hardware target '${image.model ?? 'unknown'}'. Refusing to use it.`;
+          }
+          if (recordVsImage === 'unknown' &&
+              !independentTargetEvidence(image.model, candidate.boardId, image.boardId)) {
+            return `Hardware target cannot be verified for offline library package '${candidate.packageId}': the ${candidate.target ? 'image hardware target is unknown' : 'library record target is unknown'} and there is no independent evidence (the image names no hardware${candidate.boardId === undefined ? ' and the record declares no board ID' : isAmbiguousSharedBoardId(image.boardId) ? ' and board ID ' + image.boardId + ' is shared by multiple models' : ' and the record board ID does not agree with the image board ID ' + image.boardId}). Re-save the package with its hardware target and board ID, or select a package that records them. Refusing to use it.`;
+          }
+          if (declaredTarget) {
+            const declaredVsRecord = firmwareTargetMatchLevel(declaredTarget, candidate.target, candidate.manufacturer);
+            if (declaredVsRecord === 'mismatch') {
+              return `Selected package target '${declaredTarget}' does not match the offline library record target '${candidate.target}'. Refusing to use it.`;
+            }
+            if (declaredVsRecord === 'unknown' &&
+                firmwareTargetMatchLevel(declaredTarget, image.model, candidate.manufacturer) !== 'match') {
+              return `Selected package target '${declaredTarget}' cannot be verified against the offline library record (which records no hardware target) or the image hardware target '${image.model ?? 'unknown'}'. Refusing to use it.`;
+            }
+          }
+          if (candidate.boardId !== undefined && candidate.boardId !== image.boardId) {
+            return `Offline library package ${candidate.target} ${candidate.version} records board ID ${candidate.boardId}, but the image header reports board ID ${image.boardId}. Refusing to use it.`;
+          }
+          if (declaredManufacturer && candidate.manufacturer && norm(declaredManufacturer) !== norm(candidate.manufacturer)) {
+            return `Selected package manufacturer '${declaredManufacturer}' does not match the offline library record manufacturer '${candidate.manufacturer}' for this firmware digest. Refusing to use it.`;
+          }
+          if (declaredRevision && candidate.hardwareRevision && norm(declaredRevision) !== norm(candidate.hardwareRevision)) {
+            return `Selected package hardware revision '${declaredRevision}' does not match the offline library record revision '${candidate.hardwareRevision}' for this firmware digest. Refusing to use it.`;
+          }
+          if (declaredVehicle && candidate.vehicleType && norm(declaredVehicle) !== norm(candidate.vehicleType)) {
+            return `Selected package vehicle type '${declaredVehicle}' does not match the offline library record vehicle type '${candidate.vehicleType}' for this firmware digest. Refusing to use it.`;
+          }
+          if (declaredVersion && candidate.version && exactFirmwareVersion(candidate.version) !== declaredVersion) {
+            return `Selected package version '${declaredVersion}' does not match the offline library record version '${candidate.version}' for this firmware digest. Refusing to use it.`;
+          }
+          return null;
         };
-        if (!targetMatches(libraryRecord.target, image.model)) {
-          throw new GcsError('CONFLICT', `Offline library package target '${libraryRecord.target}' does not match the image hardware target '${image.model ?? 'unknown'}'. Refusing to use it.`);
+        if (!declaredPackageId && hashMatches.length > 1) {
+          // Identical bytes under several records (Prompt 10): never pick
+          // arbitrarily. Declared provenance + image evidence must narrow
+          // the candidates to one identity; conflicting survivors require
+          // explicit package-ID selection.
+          const survivors = hashMatches.filter((c) => !mismatchOf(c));
+          if (survivors.length === 0) {
+            throw new GcsError('CONFLICT', `No stored offline library package for this firmware digest matches the image and selected metadata (candidates: ${hashMatches.map((p) => p.packageId).join(', ')}). Refusing to use it.`);
+          }
+          const identityOf = (p: (typeof hashMatches)[number]) =>
+            [p.stack, p.target, p.version, p.manufacturer, p.hardwareRevision, p.vehicleType, p.boardId, p.mcu]
+              .map((v) => v ?? '').join('|');
+          if (new Set(survivors.map(identityOf)).size > 1) {
+            throw new GcsError('CONFLICT', `Multiple offline library packages contain identical firmware bytes but record conflicting metadata (${survivors.map((p) => `${p.packageId} (${p.target} ${p.version})`).join(', ')}). Select the exact package by ID. Refusing to guess.`);
+          }
+          libraryRecord = [...survivors].sort((a, b2) => a.packageId.localeCompare(b2.packageId))[0];
+        } else {
+          const mismatch = mismatchOf(libraryRecord);
+          if (mismatch) throw new GcsError('CONFLICT', mismatch);
         }
-        if (declaredTarget && !targetMatches(declaredTarget, libraryRecord.target)) {
-          throw new GcsError('CONFLICT', `Selected package target '${declaredTarget}' does not match the offline library record target '${libraryRecord.target}'. Refusing to use it.`);
-        }
-        if (libraryRecord.boardId !== undefined && libraryRecord.boardId !== image.boardId) {
-          throw new GcsError('CONFLICT', `Offline library package ${libraryRecord.target} ${libraryRecord.version} records board ID ${libraryRecord.boardId}, but the image header reports board ID ${image.boardId}. Refusing to use it.`);
-        }
-        if (declaredManufacturer && libraryRecord.manufacturer && norm(declaredManufacturer) !== norm(libraryRecord.manufacturer)) {
-          throw new GcsError('CONFLICT', `Selected package manufacturer '${declaredManufacturer}' does not match the offline library record manufacturer '${libraryRecord.manufacturer}' for this firmware digest. Refusing to use it.`);
-        }
-        if (declaredRevision && libraryRecord.hardwareRevision && norm(declaredRevision) !== norm(libraryRecord.hardwareRevision)) {
-          throw new GcsError('CONFLICT', `Selected package hardware revision '${declaredRevision}' does not match the offline library record revision '${libraryRecord.hardwareRevision}' for this firmware digest. Refusing to use it.`);
-        }
-        if (declaredVehicle && libraryRecord.vehicleType && norm(declaredVehicle) !== norm(libraryRecord.vehicleType)) {
-          throw new GcsError('CONFLICT', `Selected package vehicle type '${declaredVehicle}' does not match the offline library record vehicle type '${libraryRecord.vehicleType}' for this firmware digest. Refusing to use it.`);
+      }
+      // Stack identity must agree with the validated package contents
+      // (Prompt 6): a client-declared stack — e.g. derived from the
+      // controller's currently installed firmware — never overrides the
+      // format parsed from these exact bytes. Conflicting or radiolink
+      // claims outside the verified RadioLink vendor path are refused
+      // before any erase can be armed.
+      const declaredStack = inspect ? b?.stack : previous?.stackHint;
+      if (!vendor && declaredStack) {
+        const contentsStack = image.format === 'apj' ? 'ardupilot' : 'px4';
+        if (declaredStack !== contentsStack) {
+          throw new GcsError(
+            'CONFLICT',
+            `Selected package stack '${declaredStack}' does not match the firmware contents format '${image.format}' (stack '${contentsStack}'). Refusing to use it.`,
+          );
         }
       }
       this.state = inspect ? 'inspecting' : 'flashing';
@@ -713,7 +779,12 @@ export class Recovery {
             firmwareSha256: digest,
             firmwareVersion: previous?.firmwareVersion,
             vehicleType: previous?.vehicleType,
-            manufacturer: previous?.manufacturer,
+            // Validated RadioLink model (assertRadioLinkSelection +
+            // checkRadioLinkBytes/Image above) persisted independently
+            // of the generic image description in `target` (Prompt 12);
+            // manufacturer-specific package restrictions stay bound to it.
+            radioLinkModel: vendor && selection ? selection.model : undefined,
+            manufacturer: vendor ? 'RadioLink' : previous?.manufacturer,
             hardwareRevision: previous?.hardwareRevision,
             // Bind the exact reviewed library package (validated above
             // against these bytes) to the persistent install session.
@@ -782,14 +853,10 @@ export class Recovery {
         bytes,
         radioLink: selection,
         boardId: image.boardId,
-        firmwareVersion: (() => {
-          const v = b?.version?.trim().replace(/^v/i, '');
-          // Preserve the exact reviewed version including prerelease
-          // identifiers (4.7.3-beta1, 1.17.0-rc2). Backend startup
-          // verification canonicalizes both sides for comparison, but the
-          // session record keeps the exact string for recovery guidance.
-          return v && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(v) ? v : undefined;
-        })(),
+        // Preserve the exact reviewed version including prerelease
+        // identifiers (4.7.3-beta1, 1.17.0-rc2), normalized through the
+        // same parser session creation and startup verification use.
+        firmwareVersion: exactFirmwareVersion(b?.version),
         vehicleType: b?.family,
         manufacturer: b?.manufacturer,
         hardwareRevision: b?.hardwareRevision,

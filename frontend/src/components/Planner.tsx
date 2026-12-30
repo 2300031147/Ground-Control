@@ -18,7 +18,7 @@ import {
 import { computePatternGrid } from '../planning/patternGrid.ts';
 import { PatternTools } from './PatternTools.tsx';
 import { Terrain } from './Terrain.tsx';
-import { terrainProfile } from '../planning/terrain.ts';
+import { terrainProfile, homeElevationUploadGate } from '../planning/terrain.ts';
 import React, { useState } from 'react';
 import {
   FolderOpen,
@@ -218,7 +218,17 @@ export default function Planner({
     }
   }, [draft.mission.items, terrain, options.speedMps, orbitRadiusM]);
 
-  const blocked = type === 'mission' && (terrain.enabled || terrain.buildings) && !profile.pass;
+  const homeGate = homeElevationUploadGate({
+    terrainEnabled: !!terrain.enabled,
+    buildingsPresent: !!terrain.buildings,
+    controllerHomeAltM: controllerHome?.altM ?? null,
+    plannedHomeM: terrain.config.homeM,
+    landing: !!profile.landing,
+    minClearanceM: profile.min ?? 0,
+    clearanceM: terrain.config.clearanceM,
+  });
+  const blocked =
+    type === 'mission' && (terrain.enabled || terrain.buildings) && (!profile.pass || !homeGate.ok);
   const [undo, saveUndo] = useState<Fields | null>(null);
 
   const livePattern = React.useMemo(() => {
@@ -509,24 +519,7 @@ export default function Planner({
     run(async () => {
       const plan = transferPlan();
       const report = await validate(plan);
-      if (
-        type === 'mission' &&
-        terrain.buildings &&
-        (!Number.isFinite(controllerHome?.altM) || Math.abs(controllerHome!.altM - terrain.config.homeM) > 0.01)
-      )
-        throw Error('Match planned home to the current controller elevation and recheck buildings.');
-      if (
-        type === 'mission' &&
-        terrain.enabled &&
-        controllerHome &&
-        (!Number.isFinite(controllerHome.altM) ||
-          (profile.landing
-            ? Math.abs(controllerHome!.altM - terrain.config.homeM) > 0.5
-            : profile.min + controllerHome.altM - terrain.config.homeM < terrain.config.clearanceM - 1e-6))
-      )
-        throw Error(
-          'Controller home elevation does not support the requested clearance. Reconcile the elevations and recheck.',
-        );
+      if (type === 'mission' && !homeGate.ok) throw Error(homeGate.message);
       if (
         items.some(
           (p: Fields) =>
@@ -1549,7 +1542,7 @@ export default function Planner({
 
             {blocked && (
               <div className="qgc-banner-warn">
-                Upload blocked · {profile.error || 'Terrain clearance or vertical rates outside limits'}
+                Upload blocked · {profile.error || (!homeGate.ok ? homeGate.message : 'Terrain clearance or vertical rates outside limits')}
               </div>
             )}
 

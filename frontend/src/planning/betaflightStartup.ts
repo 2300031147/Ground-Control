@@ -1,5 +1,5 @@
 import { matchController } from './controllerIdentity.ts';
-import type { Device } from './firmwareUpdate.ts';
+import type { Device, FirmwareVerificationOutcome } from './firmwareUpdate.ts';
 
 // Pure, browser-safe post-DFU Betaflight/INAV serial discovery & MSP startup evaluation.
 // Strictly isolated from MAVLink — never references MAVLink types, transports, or endpoints.
@@ -104,6 +104,10 @@ export function locatePostDfuSerialCandidates(
 
 export interface EvaluatedMspStartup {
   state: 'confirmed' | 'mismatch' | 'unconfirmed';
+  /** Canonical Prompt-3 contract outcome for this local probe classification.
+   *  Advisory only: where an install session exists, the backend
+   *  verify-complete outcome remains authoritative for completion. */
+  verificationOutcome: FirmwareVerificationOutcome;
   headline: string;
   detail: string;
   /** Actionable recovery steps for mismatch/unconfirmed states; empty when confirmed. */
@@ -141,6 +145,7 @@ export function evaluateMspStartupOutcome(
   if (!res.responded) {
     return {
       state: 'unconfirmed',
+      verificationOutcome: 'timeout',
       headline: 'Startup unconfirmed',
       detail:
         `No read-only MSP response received on ${res.port}. Do not automatically reflash. ` +
@@ -176,6 +181,7 @@ export function evaluateMspStartupOutcome(
   if (res.status === 'mismatch' || issues.length > 0 || res.matchesExpected === false) {
     return {
       state: 'mismatch',
+      verificationOutcome: 'mismatch',
       headline: 'Version or target mismatch',
       detail:
         `Reported ${reportedLabel} on ${res.port}, expected ${wantVariant} ${expected.version} · ${expected.target}. ` +
@@ -192,6 +198,7 @@ export function evaluateMspStartupOutcome(
   if (res.status === 'unconfirmed' || missingIdentity) {
     return {
       state: 'unconfirmed',
+      verificationOutcome: 'unavailable',
       headline: 'Startup unconfirmed',
       detail:
         `Controller responded on ${res.port} (${reportedLabel}), but full identity confirmation was incomplete` +
@@ -204,6 +211,7 @@ export function evaluateMspStartupOutcome(
 
   return {
     state: 'confirmed',
+    verificationOutcome: 'exact',
     headline: 'Confirmed startup',
     detail:
       `Verified ${reportedLabel} on ${res.port}` +

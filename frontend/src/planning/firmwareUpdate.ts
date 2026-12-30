@@ -1,7 +1,9 @@
 import { crossFlightUsb, vehicleFamily } from './firmwareTargets.ts';
 import type { Vehicle } from '../contracts.ts';
 import { isLive } from '../api/controllers.ts';
-import type { Restart } from './dfuse.ts';
+import type { Restart, RebootOutcome } from './dfuse.ts';
+
+export type { RebootOutcome } from './dfuse.ts';
 export type Stack = 'ardupilot' | 'px4';
 export type RadioLinkModel = 'CrossFlight' | 'CrossFlight-CE' | 'CrossRace' | 'CrossRace-Pro';
 // 8836:1717 is a family hint. Only a more specific USB label distinguishes CE and Pro.
@@ -112,18 +114,23 @@ export interface Installed {
  * `kind` strips build numbers ('beta1'/'beta.1' -> 'beta'), `exact` keeps
  * the full separator-normalized tag ('beta1').
  */
-export function firmwareVersionIdentity(raw?: string | null): { series: string; kind: string; exact: string } | undefined {
-  const m = raw?.match(/(\d+\.\d+\.\d+)(?:-?([A-Za-z][0-9A-Za-z.-]*))?/);
+export function firmwareVersionIdentity(
+  raw?: string | null,
+): { series: string; kind: string; exact: string; build?: number } | undefined {
+  const m = raw?.match(/(\d+\.\d+\.\d+)(?:\.(\d+))?(?:-?([A-Za-z][0-9A-Za-z.-]*))?/);
   if (!m) return undefined;
-  const tagRaw = (m[2] ?? '').toLowerCase();
+  const build = m[2] !== undefined ? Number(m[2]) : undefined;
+  const base = build !== undefined ? `${m[1]}.${build}` : m[1]!;
+  const tagRaw = (m[3] ?? '').toLowerCase();
   const exactTag = tagRaw.replace(/[.-]+/g, '');
   const kind = !exactTag || exactTag === 'official'
     ? 'official'
     : tagRaw.replace(/[.-]+\d/g, '').replace(/[\d.-]+$/, '') || 'official';
   return {
     series: m[1]!,
+    ...(build !== undefined ? { build } : {}),
     kind,
-    exact: exactTag && exactTag !== 'official' ? `${m[1]}-${exactTag}` : m[1]!,
+    exact: exactTag && exactTag !== 'official' ? `${base}-${exactTag}` : base,
   };
 }
 
@@ -131,11 +138,160 @@ export function firmwareVersionIdentity(raw?: string | null): { series: string; 
 export function isStartupConfirmedStatus(message: string | null | undefined): boolean {
   return !!message && message.startsWith('Running version confirmed');
 }
+
+/**
+ * Unified firmware startup-verification contract (Prompt 3), mirroring the
+ * backend domain types in install-sessions.ts. The backend is authoritative
+ * for installation completion: every verify-complete response carries one
+ * canonical outcome + machine-readable reason code, and every frontend
+ * workflow (guided, manual, DFU recovery, bootloader recovery, interrupted
+ * session recovery) consumes the same parsed shape instead of ad-hoc
+ * `{verified, detail}` literals.
+ */
+export type FirmwareVerificationOutcome =
+  | 'exact'
+  | 'series-only'
+  | 'bootloader-verified'
+  | 'mismatch'
+  | 'unavailable'
+  | 'timeout';
+
+export interface FirmwareVerificationResult {
+  verified: boolean;
+  outcome: FirmwareVerificationOutcome;
+  reasonCode: string;
+  detail: string;
+  matchLevel?: string;
+  /** Session-bound verified USB identities from the backend (Prompt 4):
+   *  every serial the install session has bound to this controller. */
+  confirmedSerials?: string[];
+}
+
+/**
+ * Verification-attempt identity (Prompt 5): a composite key over everything
+ * a verification result belongs to — install session, controller serial,
+ * firmware identity and recovery/verification method. Verification state
+ * must reset whenever the key changes, and asynchronous responses must be
+ * applied only while their captured key is still current, so a late
+ * response from an earlier installation attempt can never overwrite the
+ * current attempt's state.
+ */
+export interface VerificationAttemptIdentity {
+  sessionId?: string | null;
+  serial?: string | null;
+  /** Firmware identity component, e.g. `${stack}@${version}#${boardId}` (+ start time for repeat attempts). */
+  firmware?: string | null;
+  /** Recovery/verification method, e.g. 'telemetry', 'msp:inav', 'dfu-multi-region'. */
+  method?: string | null;
+}
+
+export function verificationAttemptKey(id: VerificationAttemptIdentity): string {
+  return [id.sessionId ?? '', id.serial ?? '', id.firmware ?? '', id.method ?? ''].join('|');
+}
+
+export const FIRMWARE_VERIFICATION_LABELS: Record<FirmwareVerificationOutcome, string> = {
+  exact: 'Exact version confirmed',
+  'series-only': 'Series-only match confirmed',
+  'bootloader-verified': 'Bootloader verified (version not checked)',
+  mismatch: 'Version or identity mismatch',
+  unavailable: 'Verification evidence unavailable',
+  timeout: 'Verification timed out',
+};
+
+/**
+ * Parse/validate a verify-complete response into the contract shape.
+ * Legacy or malformed responses fall back to deriving the outcome from
+ * `verified` + `matchLevel` exactly as the backend derives it; a response
+ * claiming `verified: true` can never parse to a non-confirming outcome.
+ */
+export function parseFirmwareVerificationResponse(res: unknown): FirmwareVerificationResult {
+  const r = (res && typeof res === 'object' ? res : {}) as Record<string, unknown>;
+  const verified = r.verified === true;
+  const matchLevel = typeof r.matchLevel === 'string' ? r.matchLevel : undefined;
+  const derived: FirmwareVerificationOutcome = verified
+    ? matchLevel === 'exact' ? 'exact' : 'series-only'
+    : matchLevel === 'mismatch' ? 'mismatch' : 'unavailable';
+  const rawOutcome = r.outcome;
+  const outcome: FirmwareVerificationOutcome =
+    rawOutcome === 'exact' || rawOutcome === 'series-only' || rawOutcome === 'bootloader-verified' ||
+    rawOutcome === 'mismatch' || rawOutcome === 'unavailable' || rawOutcome === 'timeout'
+      ? rawOutcome
+      : derived;
+  // Contract invariant: only exact/series-only/bootloader-verified confirm
+  // completion, and a confirming outcome only ever accompanies
+  // verified=true. (Bootloader-verified confirms the restored-bootloader
+  // session only — never an exact firmware version; see Prompt 8.)
+  const confirms = outcome === 'exact' || outcome === 'series-only' || outcome === 'bootloader-verified';
+  const finalOutcome = confirms !== verified ? derived : outcome;
+  const reasonCode = typeof r.reasonCode === 'string' && r.reasonCode
+    ? r.reasonCode
+    : verified
+      ? finalOutcome === 'exact' ? 'confirmed-exact'
+        : finalOutcome === 'bootloader-verified' ? 'bootloader-verified'
+        : 'confirmed-series-only'
+      : finalOutcome === 'mismatch' ? 'version-mismatch'
+      : finalOutcome === 'timeout' ? 'probe-timeout'
+      : 'insufficient-evidence';
+  const confirmedSerials = Array.isArray(r.confirmedSerials)
+    ? [...new Map(
+        r.confirmedSerials
+          .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          .map((s) => [s.trim().toLowerCase(), s.trim()] as const)
+          // Keep the first-seen casing (backend orders current identity first).
+          .filter(([key], i, arr) => arr.findIndex(([k]) => k === key) === i),
+      ).values()]
+    : undefined;
+  return {
+    verified,
+    outcome: finalOutcome,
+    reasonCode,
+    detail: typeof r.detail === 'string' ? r.detail : '',
+    ...(matchLevel ? { matchLevel } : {}),
+    ...(confirmedSerials?.length ? { confirmedSerials } : {}),
+  };
+}
+export interface RebootEvidence {
+  outcome: RebootOutcome;
+  bootError?: string;
+}
+
+const REBOOT_OUTCOMES: readonly RebootOutcome[] = ['acknowledged', 'requested', 'failed', 'unsupported', 'unknown'];
+
+/**
+ * Normalize any restart evidence shape (typed frontend adapters, backend
+ * JSON with legacy booleans, or nothing) into the typed outcome.
+ * Evidence-free input is `unknown` — never an assumed success. The
+ * legacy boolean pair maps unambiguously: acknowledged > requested >
+ * explicitly-not-sent (`false`) > unknown (fields absent).
+ */
+export function rebootEvidenceOf(
+  result?: Partial<Restart> | { bootRequested?: boolean; bootAcknowledged?: boolean; bootError?: string; outcome?: string } | null,
+): RebootEvidence {
+  const bootError = typeof result?.bootError === 'string' && result.bootError ? result.bootError : undefined;
+  if (result?.outcome && (REBOOT_OUTCOMES as readonly string[]).includes(result.outcome)) {
+    return { outcome: result.outcome as RebootOutcome, ...(bootError ? { bootError } : {}) };
+  }
+  if (result?.bootAcknowledged) return { outcome: 'acknowledged', ...(bootError ? { bootError } : {}) };
+  if (result?.bootRequested) return { outcome: 'requested', ...(bootError ? { bootError } : {}) };
+  if (result?.bootRequested === false) return { outcome: 'failed', ...(bootError ? { bootError } : {}) };
+  return { outcome: 'unknown', ...(bootError ? { bootError } : {}) };
+}
+
 export function restartNotice(result?: Partial<Restart>) {
-  if (result?.bootAcknowledged) return 'Automatic restart accepted. Keep USB connected.';
-  if (result?.bootRequested) return 'Restart requested. The controller did not acknowledge before disconnect or timeout. Keep USB connected and check startup.';
-  if (result?.bootRequested === false) return 'Automatic restart could not be sent. Check the controller before retrying. Do not repeat the flash.';
-  return 'Keep USB connected and check startup.';
+  const evidence = rebootEvidenceOf(result);
+  switch (evidence.outcome) {
+    case 'acknowledged':
+      return 'Automatic restart accepted. Keep USB connected.';
+    case 'requested':
+      return 'Restart requested. The controller did not acknowledge before disconnect or timeout. Keep USB connected and check startup.';
+    case 'failed':
+      return 'Automatic restart could not be sent. Check the controller before retrying. Do not repeat the flash.' +
+        (evidence.bootError ? ` (${evidence.bootError})` : '');
+    case 'unsupported':
+      return 'Automatic restart is not supported for this installation. Restart the controller manually and check startup.';
+    default:
+      return 'Keep USB connected and check startup.';
+  }
 }
 export function optionsFor(releases: Release[], channel: string, family: string, model: string) {
   const track = releases.filter((r) => r.channel === channel);
@@ -180,16 +336,19 @@ export function rebootStatus(
       matches[0]?.firmwareModel === 'conflict' ||
       !radioLinkMatches(crossFlightUsb(matches[0]), image.model)))
     return 'RadioLink model differs after restart. Check the USB device.';
+  // Board evidence by stack: ArduPilot reports apjBoardId, PX4 reports
+  // px4BoardId (same high-word board type in AUTOPILOT_VERSION).
+  const reportedBoardId = hardware?.apjBoardId ?? hardware?.px4BoardId;
   // Unspecified expectations (boardId 0 / family '') skip that comparison
   // instead of mismatching every controller; they simply cannot confirm.
   if (firmwareFamily !== image.stack ||
-      (image.boardId && hardware?.apjBoardId && hardware.apjBoardId !== image.boardId))
+      (image.boardId && reportedBoardId && reportedBoardId !== image.boardId))
     return 'Controller identity differs after restart. Check the USB device.';
   // DFU recoveries (structured recoveryKind, or legacy/generated 'DFU…'
-  // channel labels) require board-ID evidence: without a reported APJ
-  // board ID the recovery stays unconfirmed even if the version matches.
+  // channel labels) require board-ID evidence: without a reported board
+  // ID the recovery stays unconfirmed even if the version matches.
   // This mirrors the backend, which requires the recorded board ID.
-  if ((image.recoveryKind !== undefined || image.channel.startsWith('DFU')) && !hardware?.apjBoardId)
+  if ((image.recoveryKind !== undefined || image.channel.startsWith('DFU')) && !reportedBoardId)
     return 'Telemetry received. Board ID unavailable, so recovery remains unconfirmed.';
   if (image.stack === 'ardupilot' && image.family && image.family !== 'Custom') {
     const reported = vehicleFamily(vehicle.identity.mavType);
@@ -207,5 +366,5 @@ export function rebootStatus(
   if (reported?.exact !== expected.exact || image.legacy)
     return 'Release series matches · ' + version.formatted + '. Exact build unconfirmed.';
   return 'Running version confirmed · ' + version.formatted +
-    (hardware?.apjBoardId ? '' : '. Board ID unavailable after restart.');
+    (reportedBoardId ? '' : '. Board ID unavailable after restart.');
 }

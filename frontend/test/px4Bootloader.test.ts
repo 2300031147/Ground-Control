@@ -213,6 +213,7 @@ test('DfuTransport.flashBootloader handles non-1024-multiple PX4 binary, commits
   assert.ok(labels.some((l) => /complete flash/i.test(l)));
   assert.equal(restart.bootRequested, true);
   assert.equal(restart.bootAcknowledged, true);
+  assert.equal(restart.outcome, 'acknowledged');
   assert.deepEqual(fx.starts, [0x08000000]);
 
   // Reject non-base address

@@ -96,11 +96,23 @@ export function dfuStatusMessage(code: number): string {
   return DFU_STATUS_MESSAGES[code] ?? `DFU error ${code}`;
 }
 
+/**
+ * Typed post-flash restart outcome (Prompt 15). `acknowledged` means the
+ * bootloader accepted the exit/boot command; `requested` means the
+ * command was sent but no acknowledgement arrived (disconnect/timeout
+ * can be normal); `failed` means it could not be sent; `unsupported`
+ * means the path has no restart mechanism; `unknown` means no evidence
+ * was produced. The legacy booleans are kept only as a derived,
+ * backward-compatible view — logic must branch on `outcome`.
+ */
+export type RebootOutcome = 'acknowledged' | 'requested' | 'failed' | 'unsupported' | 'unknown';
+
 export interface Restart {
   verifiedAt: number;
   bootRequested: boolean;
   bootAcknowledged: boolean;
   bootError?: string;
+  outcome: RebootOutcome;
 }
 
 export interface SramBounds {
@@ -191,20 +203,23 @@ export class DfuTransport {
     verified: Uint8Array,
     options?: { allowUnalignedSp?: boolean; sramRanges?: SramBounds[] },
   ): Promise<Restart> {
-    const result: Restart = { verifiedAt: Date.now(), bootRequested: false, bootAcknowledged: false };
+    const result: Restart = { verifiedAt: Date.now(), bootRequested: false, bootAcknowledged: false, outcome: 'failed' };
     try {
       checkStart(address, verified, options);
       await this.idle();
       await this.command(pointer(0x21, address));
       await this.send(1, 0, new Uint8Array());
       result.bootRequested = true;
+      result.outcome = 'requested';
       const status = await this.read(3, 0, 6);
       check(status[0] === 0 && status[4] === 7, 'The bootloader did not accept the DFU exit.');
       result.bootAcknowledged = true;
+      result.outcome = 'acknowledged';
     } catch (error) {
       // Disappearance during the final status request can be normal. Never repeat
       // the command against a re-enumerated device or turn this into an erase retry.
       result.bootError = error instanceof Error ? error.message : 'No restart acknowledgement.';
+      result.outcome = result.bootRequested ? 'requested' : 'failed';
     }
     return result;
   }

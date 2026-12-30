@@ -177,6 +177,7 @@ function FirmwareSession({ controller, identity, installed, onInstalledChange, a
     invalidate();
     pick(next);
     setHash('');
+    setBoard('');
     show(null);
     setPkgMeta({});
     onInstalledChange(null);
@@ -206,6 +207,12 @@ function FirmwareSession({ controller, identity, installed, onInstalledChange, a
       ...(image.family ? { family: String(image.family) } : {}),
       ...(image.manufacturer ? { manufacturer: String(image.manufacturer) } : {}),
       ...(image.hardwareRevision ? { hardwareRevision: String(image.hardwareRevision) } : {}),
+      // Selected-package identity: inspection expects these later, so
+      // manual ArduPilot/PX4 switching records the package being installed
+      // (never the previously installed firmware family as fallback).
+      ...(image.stack ? { stack: String(image.stack) } : {}),
+      ...(image.target ? { target: String(image.target) } : {}),
+      ...(image.libraryPackageId ? { libraryPackageId: String(image.libraryPackageId) } : {}),
     });
     setHash(image.sha256);
     setSource('Downloaded');
@@ -252,6 +259,14 @@ function FirmwareSession({ controller, identity, installed, onInstalledChange, a
     invalidate();
     run(async () => {
       if (!file) throw Error('Select a firmware file.');
+      // Prompt 6: the selected package's identity comes from validated
+      // contents or trusted library metadata — never from the connected
+      // controller's currently installed firmware family. A declared
+      // stack that contradicts the inspected contents blocks inspection.
+      const contentsStack = report?.format === 'apj' ? 'ardupilot' : report?.format === 'px4' ? 'px4' : undefined;
+      if (typeof pkgMeta.stack === 'string' && contentsStack && pkgMeta.stack !== contentsStack) {
+        throw Error(`Selected package metadata declares stack '${pkgMeta.stack}' but the inspected package contents are '${String(report?.format)}'. Resolve the conflict before inspecting the board.`);
+      }
       const result = await station('recovery/inspect', {
         port: selectedPort,
         boardId,
@@ -263,8 +278,9 @@ function FirmwareSession({ controller, identity, installed, onInstalledChange, a
         // session so post-restart verification compares the exact package.
         // The stack is the SELECTED package's family (switching between
         // ArduPilot and PX4 must record the package being installed, not
-        // the previously installed firmware); the live identity is only a
-        // fallback for packages that declare no stack.
+        // the previously installed firmware): trusted library metadata,
+        // else the format parsed from the inspected contents, else the
+        // backend derives it from the contents themselves.
         ...(typeof pkgMeta.version === 'string' ? { version: pkgMeta.version } : {}),
         ...(typeof pkgMeta.family === 'string' ? { family: pkgMeta.family } : {}),
         ...(typeof pkgMeta.manufacturer === 'string' ? { manufacturer: pkgMeta.manufacturer } : {}),
@@ -273,8 +289,8 @@ function FirmwareSession({ controller, identity, installed, onInstalledChange, a
         ...(typeof pkgMeta.target === 'string' ? { target: pkgMeta.target } : {}),
         ...(pkgMeta.stack === 'ardupilot' || pkgMeta.stack === 'px4' || pkgMeta.stack === 'radiolink'
           ? { stack: pkgMeta.stack }
-          : identity?.firmwareFamily === 'ardupilot' || identity?.firmwareFamily === 'px4'
-            ? { stack: identity.firmwareFamily }
+          : contentsStack
+            ? { stack: contentsStack }
             : {}),
         ...(applicationSerial ? { applicationSerial } : {}),
       });
@@ -489,6 +505,19 @@ function FirmwareSession({ controller, identity, installed, onInstalledChange, a
                             boardId: boardId || undefined,
                             sha256: sha256 || undefined,
                           });
+                          // Adopt the identity parsed from the validated
+                          // package contents (Prompt 6). A conflicting
+                          // library-declared stack rejects the package
+                          // instead of silently overriding either source.
+                          const contentsStack =
+                            result.format === 'apj' ? 'ardupilot' : result.format === 'px4' ? 'px4' : undefined;
+                          if (contentsStack) {
+                            if (typeof pkgMeta.stack === 'string' && pkgMeta.stack !== contentsStack) {
+                              throw Error(`Selected package metadata declares stack '${pkgMeta.stack}' but the package contents are '${String(result.format)}'. Refusing this package.`);
+                            }
+                            setPkgMeta((prev) => ({ ...prev, stack: contentsStack }));
+                          }
+                          if (typeof result.boardId === 'number') setBoard(String(result.boardId));
                           show(result);
                           return 'Package inspected offline. Hardware has not been checked.';
                         })

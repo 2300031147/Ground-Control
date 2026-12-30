@@ -2,10 +2,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Section, useRead, useTask } from './Tools.tsx';
 import { post } from './ReleasePicker.tsx';
 import {
+  FIRMWARE_VERIFICATION_LABELS,
   isStartupConfirmedStatus,
+  parseFirmwareVerificationResponse,
   rebootStatus,
+  verificationAttemptKey,
   type Device,
+  type FirmwareVerificationResult,
   type Installed,
+  type RebootOutcome,
   type Stack,
 } from '../planning/firmwareUpdate.ts';
 import type { Vehicle } from '../contracts.ts';
@@ -28,6 +33,9 @@ export interface PostInstallVerificationProps {
     boardId: number;
   };
   installSessionId?: string;
+  /** Actual post-flash restart evidence from the installation adapter
+   *  (Prompt 15). Absent means unknown — never an assumed success. */
+  restart?: { bootRequested?: boolean; bootAcknowledged?: boolean; bootError?: string; outcome?: RebootOutcome };
   /** Betaflight/INAV read-only MSP verification context, when applicable. */
   expectedMsp?: PostDfuMspContext;
 }
@@ -40,18 +48,42 @@ export interface PostInstallVerificationProps {
  * backend (fresh telemetry / backend MSP probe), never by UI state alone.
  * Unverifiable outcomes stay explicitly unconfirmed.
  */
-export function PostInstallVerification({ serial, serialAliases, started, image, installSessionId, expectedMsp }: PostInstallVerificationProps) {
+export function PostInstallVerification({ serial, serialAliases, started, image, installSessionId, restart, expectedMsp }: PostInstallVerificationProps) {
   const devices = useRead('recovery/devices', 1500);
   const discovery = useRead('usb', 1500);
   const links = useRead('vehicles', 1500);
-  const [backendResult, setBackendResult] = useState<{ verified: boolean; detail?: string; matchLevel?: string }>();
+  const [backendResult, setBackendResult] = useState<FirmwareVerificationResult>();
+  // Backend-confirmed session identities (Prompt 4): serials the backend
+  // has bound to THIS install session, adopted on verified responses so
+  // rebootStatus recognizes the controller after a USB serial change.
+  const [confirmedAliases, setConfirmedAliases] = useState<string[]>([]);
   const [mspPort, setMspPort] = useState('');
   const autoVerifyDone = useRef('');
+  // Prompt 5: attempt identity covers session, controller, firmware and
+  // method. Any change resets prior verification state (a new session must
+  // never inherit the previous attempt's outcome), and in-flight responses
+  // captured under an older key are ignored when they land.
+  const attemptKey = verificationAttemptKey({
+    sessionId: installSessionId,
+    serial,
+    firmware: `${image.stack}@${image.version}#${image.boardId}@${started}`,
+    method: expectedMsp ? `msp:${expectedMsp.stack}` : 'telemetry',
+  });
+  const attemptKeyRef = useRef(attemptKey);
+  attemptKeyRef.current = attemptKey;
+  const prevAttemptKeyRef = useRef(attemptKey);
+  if (prevAttemptKeyRef.current !== attemptKey) {
+    prevAttemptKeyRef.current = attemptKey;
+    if (backendResult !== undefined) setBackendResult(undefined);
+    if (confirmedAliases.length) setConfirmedAliases([]);
+    if (mspPort !== '') setMspPort('');
+    autoVerifyDone.current = '';
+  }
   const { run, busy, feedback } = useTask();
 
   const installed: Installed = {
     serial,
-    serialAliases,
+    serialAliases: [...new Set([...(serialAliases ?? []), ...confirmedAliases].filter(Boolean))],
     started,
     installSessionId,
     image: { ...image, sha256: '', integrity: '', imageSize: 0 },
@@ -68,19 +100,26 @@ export function PostInstallVerification({ serial, serialAliases, started, image,
 
   const verifyWithBackend = (port?: string, confirmSerial?: string) => {
     if (!installSessionId) return Promise.resolve(undefined);
-    return post<{ verified: boolean; detail?: string; matchLevel?: string }>('firmware/install-sessions/verify-complete', {
+    const capturedKey = attemptKeyRef.current;
+    return post<unknown>('firmware/install-sessions/verify-complete', {
       sessionId: installSessionId,
       ...(port ? { port } : {}),
       ...(confirmSerial ? { confirmApplicationSerial: confirmSerial, operatorConfirmedSerial: true } : {}),
-    }).then((res) => {
-      setBackendResult(res);
+    }).then((raw) => {
+      const res = parseFirmwareVerificationResponse(raw);
+      // Ignore late responses belonging to an earlier attempt (session,
+      // controller, firmware or method has since changed).
+      if (attemptKeyRef.current === capturedKey) {
+        setBackendResult(res);
+        if (res.verified && res.confirmedSerials?.length) setConfirmedAliases(res.confirmedSerials);
+      }
       return res;
     });
   };
   // Changed-serial resolution: exactly one other USB serial device is
   // present. The operator may explicitly confirm it is the same physical
   // controller (printed label / port), which binds the new identity.
-  const recordedSerialsLower = [serial, ...(serialAliases ?? [])].filter(Boolean).map((s) => s.toLowerCase());
+  const recordedSerialsLower = [serial, ...(serialAliases ?? []), ...confirmedAliases].filter(Boolean).map((s) => s.toLowerCase());
   const confirmCandidates = deviceList.filter(
     (d) => d.serialNumber && !recordedSerialsLower.includes(d.serialNumber.toLowerCase()),
   );
@@ -88,8 +127,11 @@ export function PostInstallVerification({ serial, serialAliases, started, image,
   useEffect(() => {
     if (!installSessionId || autoVerifyDone.current === installSessionId) return;
     if (frontendConfirmed) {
+      const capturedKey = attemptKeyRef.current;
       autoVerifyDone.current = installSessionId;
-      void verifyWithBackend().catch(() => { autoVerifyDone.current = ''; });
+      void verifyWithBackend().catch(() => {
+        if (attemptKeyRef.current === capturedKey) autoVerifyDone.current = '';
+      });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [frontendConfirmed, installSessionId]);
@@ -99,13 +141,25 @@ export function PostInstallVerification({ serial, serialAliases, started, image,
       {expectedMsp ? (
         <MspStartupCheck
           expected={expectedMsp}
-          restart={{ bootRequested: true, bootAcknowledged: true }}
+          restart={restart}
           onOutcome={(outcome, _classification, portUsed) => {
+            // Prompt 9: cleared outcome (port changed / device gone) drops
+            // the bound port and any unverified backend result; a durable
+            // backend verification stays displayed.
+            if (!outcome) {
+              setMspPort('');
+              if (backendResult && !backendResult.verified) setBackendResult(undefined);
+              autoVerifyDone.current = '';
+              return;
+            }
             if (portUsed) setMspPort(portUsed);
             if (outcome?.state === 'confirmed' && portUsed && installSessionId &&
                 autoVerifyDone.current !== installSessionId) {
+              const capturedKey = attemptKeyRef.current;
               autoVerifyDone.current = installSessionId;
-              void verifyWithBackend(portUsed).catch(() => { autoVerifyDone.current = ''; });
+              void verifyWithBackend(portUsed).catch(() => {
+                if (attemptKeyRef.current === capturedKey) autoVerifyDone.current = '';
+              });
             }
           }}
         />
@@ -123,15 +177,15 @@ export function PostInstallVerification({ serial, serialAliases, started, image,
             onClick={() => run(async () => {
               const res = await verifyWithBackend(mspPort || undefined);
               return res?.verified
-                ? `Backend startup verification confirmed: ${res.detail ?? ''}`
-                : `Backend startup verification did not confirm completion: ${res?.detail ?? 'unconfirmed'}. The installation record remains incomplete.`;
+                ? `Backend startup verification confirmed (${FIRMWARE_VERIFICATION_LABELS[res.outcome]}): ${res.detail}`
+                : `Backend startup verification did not confirm completion (${res ? FIRMWARE_VERIFICATION_LABELS[res.outcome] : 'unavailable'}): ${res?.detail || 'unconfirmed'}. The installation record remains incomplete.`;
             })}
           >
             Verify startup with backend
           </button>
-          {backendResult?.verified && <span role="status">Startup verified by backend{(backendResult.detail ? ` — ${backendResult.detail}` : '')}{backendResult.matchLevel ? ` (${backendResult.matchLevel} version match)` : ''}</span>}
+          {backendResult?.verified && <span role="status">Startup verified by backend ({FIRMWARE_VERIFICATION_LABELS[backendResult.outcome]}){(backendResult.detail ? ` — ${backendResult.detail}` : '')}</span>}
           {backendResult && !backendResult.verified && (
-            <span role="alert">Not completed: {backendResult.detail ?? 'unconfirmed'}</span>
+            <span role="alert">Not completed ({FIRMWARE_VERIFICATION_LABELS[backendResult.outcome]}): {backendResult.detail || 'unconfirmed'}</span>
           )}
           {!backendResult?.verified && confirmCandidates.map((c) => (
             <button

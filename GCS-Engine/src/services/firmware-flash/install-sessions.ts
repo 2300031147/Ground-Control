@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { GcsError } from '../../models/index.js';
 import type { FirmwareInstallSessionRecord } from '../../storage/repositories/index.js';
+import { radioLinkModels } from './radiolink.js';
+import { radioLinkModelConsistent } from './compatibility.js';
 
 export type { FirmwareInstallSessionRecord };
 
@@ -58,24 +60,268 @@ export const STARTUP_VERIFIED_STATUS_PREFIX = 'startup-verified';
  * application-mode serial observed after reboot.
  */
 export function sessionSerialMatches(
-  rec: Pick<FirmwareInstallSessionRecord, 'controllerSerial' | 'applicationSerial'>,
+  rec: Pick<FirmwareInstallSessionRecord, 'controllerSerial' | 'applicationSerial' | 'serialAliases'>,
   presented?: string | null,
 ): boolean {
   if (!presented) return false;
   const p = presented.trim().toLowerCase();
-  return [rec.controllerSerial, rec.applicationSerial].some(
+  return [rec.controllerSerial, rec.applicationSerial, ...(rec.serialAliases ?? [])].some(
     (s) => !!s && s.toLowerCase() === p,
   );
 }
 
-export function canonicalFirmwareVersion(raw?: string | null): string | undefined {
-  // Series + prerelease KIND ('beta', 'rc', ...). Accepts a missing dash
-  // ('4.7.3beta1') and any separator style ('beta.1', 'beta-1'); the exact
-  // build comparison in startup verification normalizes tags the same way.
-  const m = raw?.match(/(\d+\.\d+\.\d+)(?:-?([A-Za-z][0-9A-Za-z.-]*))?/);
+/**
+ * The full session-bound USB identity set (Prompt 4): every verified serial
+ * this installation session has ever bound — bootloader-mode serial,
+ * pre-flash application serial, each post-reboot serial noted at startup
+ * verification, and operator-confirmed replacements. Returned to the
+ * frontend with verification results so it can recognize the same physical
+ * controller after a serial change without ever treating an unrelated
+ * controller's serial as an alias.
+ */
+export function sessionSerialIdentities(
+  rec: Pick<FirmwareInstallSessionRecord, 'controllerSerial' | 'applicationSerial' | 'serialAliases'>,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const candidate of [rec.controllerSerial, rec.applicationSerial, ...(rec.serialAliases ?? [])]) {
+    if (!candidate) continue;
+    const key = candidate.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(candidate);
+  }
+  return out;
+}
+
+/**
+ * The single firmware-version parser shared by package inspection, install
+ * session creation and startup verification. Accepts a missing dash
+ * ('4.7.3beta1'), a leading 'v', and any separator style ('beta.1',
+ * 'beta-1'); '-official' collapses to the bare series. `exact` keeps the
+ * full separator-normalized tag ('4.7.3-beta1'); `kind` is the tag letters
+ * only ('beta'); `tagNumber` is the numbered prerelease when present.
+ */
+export interface FirmwareVersionIdentity {
+  major: number;
+  minor: number;
+  patch: number;
+  /** Fourth numeric component (RadioLink legacy builds: '4.3.7.6',
+   *  '4.2.0.6-beta1'). Distinguishes packages within a series; telemetry
+   *  (MAVLink flightVersion) cannot report it, so its absence in
+   *  reported evidence limits verification to series level. */
+  build?: number;
+  series: string;
+  kind: string;
+  exact: string;
+  tag?: string;
+  tagNumber?: number;
+  /** The source carried an explicit prerelease/official tag (vs bare series, e.g. MSP FC_VERSION). */
+  explicitTag?: boolean;
+}
+
+export function parseFirmwareVersionIdentity(raw?: string | null): FirmwareVersionIdentity | undefined {
+  const m = raw?.match(/(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:-?([A-Za-z][0-9A-Za-z.-]*))?/);
   if (!m) return undefined;
-  const tag = m[2]?.toLowerCase().replace(/[.-]+\d/g, '').replace(/[\d.-]+$/, '');
-  return tag && tag !== 'official' ? `${m[1]}-${tag}` : m[1];
+  const major = Number(m[1]), minor = Number(m[2]), patch = Number(m[3]);
+  const build = m[4] !== undefined ? Number(m[4]) : undefined;
+  const series = `${major}.${minor}.${patch}`;
+  const base = build !== undefined ? `${series}.${build}` : series;
+  const explicitTag = m[5] !== undefined;
+  const exactTag = (m[5] ?? '').toLowerCase().replace(/[.-]+/g, '');
+  if (!exactTag || exactTag === 'official') {
+    return { major, minor, patch, ...(build !== undefined ? { build } : {}), series, kind: 'official', exact: base, ...(explicitTag ? { explicitTag: true } : {}) };
+  }
+  const kind = exactTag.match(/^[a-z]+/)?.[0] ?? exactTag;
+  const num = exactTag.slice(kind.length).match(/^\d+/)?.[0];
+  return {
+    major, minor, patch, ...(build !== undefined ? { build } : {}), series,
+    kind,
+    exact: `${base}-${exactTag}`,
+    tag: exactTag,
+    explicitTag: true,
+    ...(num !== undefined ? { tagNumber: Number(num) } : {}),
+  };
+}
+
+/** Series (+build when present) + prerelease KIND ('beta', 'rc', ...), e.g. '4.7.3-beta', '4.2.0.6-beta'. The fourth component is identity-distinguishing for RadioLink legacy builds and is never dropped. */
+export function canonicalFirmwareVersion(raw?: string | null): string | undefined {
+  const parsed = parseFirmwareVersionIdentity(raw);
+  if (!parsed) return undefined;
+  const base = parsed.build !== undefined ? `${parsed.series}.${parsed.build}` : parsed.series;
+  return parsed.kind === 'official' ? base : `${base}-${parsed.kind}`;
+}
+
+/** Exact normalized version string ('4.7.3-beta1', '4.7.3' for official). */
+export function exactFirmwareVersion(raw?: string | null): string | undefined {
+  return parseFirmwareVersionIdentity(raw)?.exact;
+}
+
+/**
+ * Limited-evidence version compatibility (Prompt 17): telemetry cannot
+ * report a fourth component (RadioLink legacy '4.3.7.6' reports as
+ * '4.3.7'), so a recorded build must not falsely mismatch build-less
+ * live evidence. Compatible when series + release kind agree and the
+ * builds do not positively differ (both present and unequal). Falls
+ * back to canonical equality when either side is unparseable.
+ */
+export function firmwareVersionCompatibleWithLimitedEvidence(
+  recordedRaw?: string | null,
+  liveRaw?: string | null,
+): boolean {
+  const recorded = parseFirmwareVersionIdentity(recordedRaw);
+  const live = parseFirmwareVersionIdentity(liveRaw);
+  if (!recorded || !live) {
+    return canonicalFirmwareVersion(recordedRaw) === canonicalFirmwareVersion(liveRaw);
+  }
+  if (recorded.series !== live.series || recorded.kind !== live.kind) return false;
+  if (recorded.build !== undefined && live.build !== undefined && recorded.build !== live.build) return false;
+  return true;
+}
+
+export type FirmwareVersionMatchLevel = 'exact' | 'series' | 'mismatch' | 'insufficient';
+
+/**
+ * Canonical outcome of a backend startup verification (Prompt 3 contract).
+ * Every install/recovery workflow that asks the backend to confirm startup
+ * receives exactly one of these outcomes with a machine-readable reason:
+ * - `exact`: fresh evidence proves the exact recorded build on the exact
+ *   recorded hardware.
+ * - `series-only`: fresh evidence proves hardware + release series, but the
+ *   transport cannot distinguish the exact build (e.g. MAVLink reports no
+ *   build number).
+ * - `bootloader-verified` (Prompt 8): a restored serial bootloader answered
+ *   a fresh identify probe and reported the recorded board — responsiveness,
+ *   board identity and protocol revision are evidenced, while image
+ *   contents and exact firmware version are NOT checked by that probe and
+ *   must never be inferred from it.
+ * - `mismatch`: fresh evidence contradicts the recorded identity.
+ * - `unavailable`: required evidence could not be obtained (no identity
+ *   recorded, no live device, incomplete expectation).
+ * - `timeout`: the device/vehicle did not answer or report fresh state
+ *   within the verification window.
+ * Only `exact`, `series-only` and `bootloader-verified` accompany
+ * `verified: true`.
+ */
+export type FirmwareVerificationOutcome =
+  | 'exact'
+  | 'series-only'
+  | 'bootloader-verified'
+  | 'mismatch'
+  | 'unavailable'
+  | 'timeout';
+
+export type FirmwareVerificationReasonCode =
+  | 'confirmed-exact'
+  | 'confirmed-series-only'
+  | 'bootloader-verified'
+  | 'version-mismatch'
+  | 'board-mismatch'
+  | 'family-mismatch'
+  | 'vehicle-type-mismatch'
+  | 'model-mismatch'
+  | 'target-mismatch'
+  | 'serial-mismatch'
+  | 'insufficient-evidence'
+  | 'expectation-unknown'
+  | 'identity-unavailable'
+  | 'telemetry-unavailable'
+  | 'telemetry-stale'
+  | 'probe-timeout'
+  | 'programming-incomplete';
+
+/** Derive the canonical outcome from the verify result + version match level. */
+export function firmwareVerificationOutcomeFor(
+  verified: boolean,
+  matchLevel: FirmwareVersionMatchLevel,
+): FirmwareVerificationOutcome {
+  if (verified) return matchLevel === 'exact' ? 'exact' : 'series-only';
+  return matchLevel === 'mismatch' ? 'mismatch' : 'unavailable';
+}
+
+/**
+ * Compare expected vs reported firmware versions at one consistent level.
+ * Every evidence source is parsed with the shared parser and validated on
+ * major, minor, patch, release kind and prerelease number before it can
+ * count — build info is never substring-matched:
+ * - 'exact': reported or build-info version is identical (validated
+ *   series+kind+full tag) to the expected version;
+ * - 'series': same series+kind, but only kind-level evidence (e.g.
+ *   MAVLink telemetry '4.7.3-beta' carries no build number);
+ * - 'mismatch': positively identified different firmware — different
+ *   series, different explicit kind, a different NUMBERED prerelease
+ *   (beta1 never matches beta10), or contradictory evidence sources;
+ * - 'insufficient': no usable evidence either way (missing/unparseable
+ *   expected or reported version, or bare-series evidence that cannot
+ *   establish the expected kind/number).
+ * Only 'exact' and 'series' may confirm an installation.
+ */
+export function firmwareVersionMatchLevel(
+  expectedRaw?: string | null,
+  reportedRaw?: string | null,
+  buildInfo?: string | null,
+): FirmwareVersionMatchLevel {
+  const exp = parseFirmwareVersionIdentity(expectedRaw);
+  if (!exp) return 'insufficient';
+  const rep = parseFirmwareVersionIdentity(reportedRaw);
+  const bi = parseFirmwareVersionIdentity(buildInfo);
+  const sameSeries = (v: FirmwareVersionIdentity) =>
+    v.major === exp.major && v.minor === exp.minor && v.patch === exp.patch;
+  // Contradiction / positive-mismatch checks run before any agreement, so
+  // one agreeing source can never override a disagreeing one.
+  for (const evidence of [rep, bi]) {
+    if (!evidence) continue;
+    if (!sameSeries(evidence)) return 'mismatch';
+    if (evidence.tagNumber !== undefined && exp.tagNumber !== undefined &&
+        evidence.tagNumber !== exp.tagNumber) return 'mismatch';
+    if (evidence.explicitTag && exp.explicitTag && evidence.kind !== exp.kind) return 'mismatch';
+    // Numbered prerelease evidence against an official expectation (or an
+    // explicit-official report against a prerelease expectation) positively
+    // identifies a different build.
+    if (evidence.tag !== undefined && exp.kind === 'official' && !exp.explicitTag) return 'mismatch';
+    // Fourth-component (RadioLink legacy build) evidence: two present
+    // builds that differ are different packages. Symmetrically, build
+    // evidence against a build-less official expectation positively
+    // identifies a different package ('4.3.7.6' ≠ '4.3.7'). A missing
+    // build in evidence is NOT a contradiction (MAVLink telemetry
+    // cannot report it) — it merely caps the outcome at series level
+    // via the exact-string comparison below.
+    if (evidence.build !== undefined && exp.build !== undefined && evidence.build !== exp.build) {
+      return 'mismatch';
+    }
+    if (evidence.build !== undefined && exp.build === undefined && exp.kind === 'official' && !exp.explicitTag) {
+      return 'mismatch';
+    }
+  }
+  if (rep && bi && rep.tagNumber !== undefined && bi.tagNumber !== undefined &&
+      rep.tagNumber !== bi.tagNumber) return 'mismatch';
+  if (rep && bi && rep.build !== undefined && bi.build !== undefined &&
+      rep.build !== bi.build) return 'mismatch';
+  if ((rep && rep.exact === exp.exact) || (bi && bi.exact === exp.exact)) return 'exact';
+  if (rep && sameSeries(rep) && rep.kind === exp.kind) return 'series';
+  if (bi && sameSeries(bi) && bi.kind === exp.kind) return 'series';
+  return 'insufficient';
+}
+
+/** MAV_TYPE → recorded vehicle-type name (mirrors the frontend mapping). */
+export function vehicleTypeFromMavType(mavType: number): string | undefined {
+  if (mavType === 4) return 'Helicopter';
+  if (mavType === 7) return 'Blimp';
+  if ([2, 3, 13, 14, 15, 29, 35].includes(mavType)) return 'Copter';
+  if ([1, 19, 20, 21, 22, 23, 24, 25].includes(mavType)) return 'Plane';
+  if (mavType === 10 || mavType === 11) return 'Rover';
+  if (mavType === 5) return 'AntennaTracker';
+  if (mavType === 12) return 'Sub';
+  return undefined;
+}
+
+const KNOWN_VEHICLE_TYPES = new Set([
+  'copter', 'plane', 'rover', 'sub', 'helicopter', 'blimp', 'antennatracker',
+]);
+
+/** True when the value names a vehicle type a live MAV_TYPE can confirm. */
+export function isKnownVehicleType(value?: string | null): boolean {
+  return !!value && KNOWN_VEHICLE_TYPES.has(value.trim().toLowerCase().replace(/[\s_-]+/g, ''));
 }
 
 const optionalTrimmed = z
@@ -100,11 +346,22 @@ export const beginFirmwareInstallSessionSchema = z.strictObject({
     .string()
     .trim()
     .regex(/^[0-9a-f]{64}$/i, 'firmwareSha256 must be 64 hex characters'),
-  firmwareVersion: optionalTrimmed,
+  // Normalized through the shared version parser at session creation so
+  // startup verification compares the exact reviewed string (unparseable
+  // values such as 'main' are kept verbatim and simply never verify).
+  firmwareVersion: optionalTrimmed.transform((v) => (v ? exactFirmwareVersion(v) ?? v : v)),
   vehicleType: optionalTrimmed,
   manufacturer: optionalTrimmed,
   hardwareRevision: optionalTrimmed,
-});
+  // Validated RadioLink model, persisted independently of the generic
+  // container description (Prompt 12). Required for radiolink-stack
+  // sessions so interruption/recovery/startup verification always know
+  // the exact hardware; the enum rejects invented model names.
+  radioLinkModel: z.enum(radioLinkModels).optional(),
+}).refine(
+  (v) => v.stack !== 'radiolink' || v.radioLinkModel !== undefined,
+  { message: 'radioLinkModel is required for radiolink-stack install sessions', path: ['radioLinkModel'] },
+);
 
 export const updateFirmwareInstallSessionSchema = z.strictObject({
   phase: firmwareInstallPhaseSchema.optional(),
@@ -131,6 +388,7 @@ export interface FirmwareInstallSessionRepository {
       lastError?: string | null;
       interruptedFromPhase?: string | null;
       applicationSerial?: string | null;
+      serialAliases?: string[] | null;
       flashVerifiedAtMs?: number | null;
       updatedAtMs?: number;
     },
@@ -155,6 +413,10 @@ export interface PresentedControllerIdentity {
    * verification still requires fresh telemetry/MSP evidence.
    */
   operatorConfirmedSerial?: boolean;
+  /** USB-evidenced RadioLink model of the presented controller (Prompt 12).
+   *  When both sides carry a model, a contradicting model blocks recovery
+   *  exactly like a board mismatch — board ID 3 is shared by all models. */
+  radioLinkModel?: string | null;
 }
 
 export interface FirmwareInstallSessionWithGuidance extends FirmwareInstallSessionRecord {
@@ -225,7 +487,11 @@ export function effectiveInstallPhase(rec: FirmwareInstallSessionRecord): string
 }
 
 export function firmwareInstallRecoveryGuidance(rec: FirmwareInstallSessionRecord): string {
-  const target = [rec.kind, rec.stack, rec.target].filter(Boolean).join(' ');
+  // The validated RadioLink model (Prompt 12) names the exact hardware;
+  // the generic container description in `target` must never stand in
+  // for it in operator guidance.
+  const modelLabel = rec.radioLinkModel ? `RadioLink ${rec.radioLinkModel}` : rec.target;
+  const target = [rec.kind, rec.stack, modelLabel].filter(Boolean).join(' ');
   const fw = rec.firmwareVersion ? ` (firmware ${rec.firmwareVersion}, sha256 ${rec.firmwareSha256.slice(0, 12)}…)` : '';
   const phase = effectiveInstallPhase(rec);
   switch (phase as FirmwareInstallPhase) {
@@ -262,6 +528,9 @@ export class FirmwareInstallSessionService {
   private readonly now: () => number;
   private readonly newSessionId: () => string;
   private startupScanDone = false;
+  /** Sessions begun by THIS process: a first-scan interrupted sweep must
+   *  never classify a just-started live installation as interrupted. */
+  private readonly ownedSessionIds = new Set<string>();
 
   constructor(
     repo: FirmwareInstallSessionRepository,
@@ -289,12 +558,14 @@ export class FirmwareInstallSessionService {
       boardId: data.boardId ?? null,
       controllerSerial: data.controllerSerial ?? null,
       applicationSerial: data.applicationSerial ?? null,
+      serialAliases: null,
       libraryPackageId: data.libraryPackageId ?? null,
       flashVerifiedAtMs: null,
       firmwareSha256: data.firmwareSha256.toLowerCase(),
       firmwareVersion: data.firmwareVersion ?? null,
       vehicleType: data.vehicleType ?? null,
       manufacturer: data.manufacturer ?? null,
+      radioLinkModel: data.radioLinkModel ?? null,
       hardwareRevision: data.hardwareRevision ?? null,
       interruptedFromPhase: null,
       phase: 'prepared',
@@ -304,6 +575,7 @@ export class FirmwareInstallSessionService {
       updatedAtMs: nowMs,
     };
     this.repo.saveFirmwareInstallSession(rec);
+    this.ownedSessionIds.add(rec.sessionId);
     return rec;
   }
 
@@ -457,9 +729,14 @@ export class FirmwareInstallSessionService {
     // A changed USB serial across reboot is resolvable ONLY by explicit
     // operator confirmation naming the presented serial; a board mismatch
     // always blocks. Without confirmation a serial mismatch stays blocked.
-    const operatorConfirmedChange = serialMismatch && !boardMismatch &&
+    const modelMismatch = !!(
+      rec.radioLinkModel &&
+      presented.radioLinkModel &&
+      radioLinkModelConsistent(rec.radioLinkModel, presented.radioLinkModel) === 'mismatch'
+    );
+    const operatorConfirmedChange = serialMismatch && !boardMismatch && !modelMismatch &&
       presented.operatorConfirmedSerial === true && !!presented.controllerSerial;
-    const identityStatus: FirmwareInstallIdentityStatus = boardMismatch || (serialMismatch && !operatorConfirmedChange)
+    const identityStatus: FirmwareInstallIdentityStatus = boardMismatch || modelMismatch || (serialMismatch && !operatorConfirmedChange)
       ? 'mismatch'
       : operatorConfirmedChange
         ? 'confirmed-changed'
@@ -566,11 +843,33 @@ export class FirmwareInstallSessionService {
    * differs from the DFU/bootloader serial recorded at begin). Both
    * identities are preserved on the record for recovery matching.
    */
+  /** Session-bound verified USB identities (Prompt 4 sync surface). */
+  serialIdentitiesFor(sessionId: string): string[] {
+    return sessionSerialIdentities(this.requireSession(sessionId));
+  }
+
   noteApplicationSerial(sessionId: string, serial?: string | null): void {
     if (!serial) return;
     const rec = this.requireSession(sessionId);
     if (rec.applicationSerial === serial) return;
-    this.repo.updateFirmwareInstallSession(sessionId, { applicationSerial: serial, updatedAtMs: this.now() });
+    // Preserve every previously verified identity: the superseded
+    // application serial (e.g. the one parameter backups were taken under)
+    // moves into serialAliases instead of being overwritten when the USB
+    // serial changed across reboot.
+    const seen = new Set<string>();
+    const aliases: string[] = [];
+    for (const candidate of [serial, ...(rec.serialAliases ?? []), rec.applicationSerial]) {
+      if (!candidate) continue;
+      const key = candidate.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (key !== serial.toLowerCase()) aliases.push(candidate);
+    }
+    this.repo.updateFirmwareInstallSession(sessionId, {
+      applicationSerial: serial,
+      serialAliases: aliases,
+      updatedAtMs: this.now(),
+    });
   }
 
   /**
@@ -603,6 +902,16 @@ export class FirmwareInstallSessionService {
       throw new GcsError(
         'CONFLICT',
         `Firmware install session ${sessionId} belongs to board ${rec.boardId}, not presented board ${String(presented.boardId)}. Refusing to restore to a different controller.`,
+      );
+    }
+    if (
+      rec.radioLinkModel &&
+      presented.radioLinkModel &&
+      radioLinkModelConsistent(rec.radioLinkModel, presented.radioLinkModel) === 'mismatch'
+    ) {
+      throw new GcsError(
+        'CONFLICT',
+        `Firmware install session ${sessionId} belongs to a RadioLink ${rec.radioLinkModel}, not presented RadioLink model ${presented.radioLinkModel}. Refusing to restore to a different controller.`,
       );
     }
     return rec;
@@ -643,9 +952,11 @@ export class FirmwareInstallSessionService {
   detectInterrupted(
     nowMs: number = this.now(),
     staleMs: number = DEFAULT_INTERRUPTED_STALE_MS,
+    opts?: { excludeSessionIds?: ReadonlySet<string> },
   ): FirmwareInstallSessionWithGuidance[] {
     const marked: FirmwareInstallSessionWithGuidance[] = [];
     for (const rec of this.repo.listFirmwareInstallSessions({ incompleteOnly: true })) {
+      if (opts?.excludeSessionIds?.has(rec.sessionId)) continue;
       if (!(ACTIVE_PHASES as readonly string[]).includes(rec.phase)) continue;
       if (nowMs - rec.updatedAtMs < staleMs) continue;
       // Preserve the phase the session was actually in: recovery guidance
@@ -672,7 +983,10 @@ export class FirmwareInstallSessionService {
     if (this.startupScanDone) return [];
     let marked: FirmwareInstallSessionWithGuidance[];
     try {
-      marked = this.detectInterrupted(nowMs, 0);
+      // Previous-process leftovers only: sessions begun by this process
+      // (tracked at begin()) are live installations, however fresh, and
+      // must never be swept up by the zero-age first scan.
+      marked = this.detectInterrupted(nowMs, 0, { excludeSessionIds: this.ownedSessionIds });
     } catch {
       return [];
     }

@@ -49,7 +49,7 @@ it('enforces offline library package identity in the backend at inspect', async 
     firmwareFlash: {
       flashFirmware: vi.fn(async () => ({ crcVerified: true, boardRev: 2, blRev: 5, flashSize: 2097152 })),
     },
-    firmwareLibrary: { list: async () => ({ packages: pkg ? [pkg] : [], totalBytes: 0, count: pkg ? 1 : 0 }) },
+    firmwareLibrary: { list: async () => ({ packages: pkg ? (Array.isArray(pkg) ? pkg : [pkg]) : [], totalBytes: 0, count: pkg ? (Array.isArray(pkg) ? pkg.length : 1) : 0 }) },
   } as unknown as GcsBackendApi);
   const body = (extra: Record<string, unknown>) => ({
     port: device.path, boardId: 50, sha256, base64: apj.toString('base64'), confirmBench: true, ...extra,
@@ -68,6 +68,36 @@ it('enforces offline library package identity in the backend at inspect', async 
   const ok = await recovery.handle(makeGcs(record({})), 'POST inspect',
     body({ manufacturer: 'Holybro', hardwareRevision: 'rev2', family: 'Copter' }));
   expect(ok).toMatchObject({ format: 'apj', sha256 });
+  // Prompt 6: a declared stack that contradicts the validated contents
+  // format is refused — the connected controller's current family (or any
+  // client claim) never overrides the parsed package identity.
+  await expect(recovery.handle(makeGcs(record({})), 'POST inspect', body({ stack: 'px4' })))
+    .rejects.toThrow(/Selected package stack 'px4' does not match the firmware contents format 'apj'/);
+  await expect(recovery.handle(makeGcs(record({})), 'POST inspect', body({ stack: 'radiolink' })))
+    .rejects.toThrow(/Selected package stack 'radiolink' does not match the firmware contents format 'apj'/);
+  const okStack = await recovery.handle(makeGcs(record({})), 'POST inspect', body({ stack: 'ardupilot' }));
+  expect(okStack).toMatchObject({ format: 'apj', sha256 });
+  // Declared version must agree with the resolved record's version.
+  await expect(recovery.handle(makeGcs(record({})), 'POST inspect', body({ version: '4.6.0' })))
+    .rejects.toThrow(/does not match the offline library record version '4.7.0'/);
+  // Prompt 10: identical bytes under two records with conflicting metadata
+  // and no declared version to disambiguate — never guess the first match.
+  const conflictPair = [
+    record({}),
+    record({ packageId: 'pkg-2', version: '4.6.0', storedPath: 'y' }),
+  ];
+  await expect(recovery.handle(makeGcs(conflictPair), 'POST inspect', body({})))
+    .rejects.toThrow(/Multiple offline library packages contain identical firmware bytes but record conflicting metadata/);
+  // Declared version matching exactly one candidate resolves that record.
+  const disambiguated = await recovery.handle(makeGcs(conflictPair), 'POST inspect', body({ version: '4.6.0' }));
+  expect(disambiguated).toMatchObject({ format: 'apj', sha256 });
+  // True duplicates (identical identity metadata) resolve deterministically.
+  const duplicates = [
+    record({}),
+    record({ packageId: 'pkg-1-dup', storedPath: 'z' }),
+  ];
+  const dupOk = await recovery.handle(makeGcs(duplicates), 'POST inspect', body({}));
+  expect(dupOk).toMatchObject({ format: 'apj', sha256 });
   // Exact target: record target disagrees with the image model: blocked.
   await expect(recovery.handle(makeGcs(record({ target: 'CubeOrange' })), 'POST inspect', body({})))
     .rejects.toThrow(/target 'CubeOrange' does not match the image hardware target 'Pixhawk4'/);
@@ -80,6 +110,20 @@ it('enforces offline library package identity in the backend at inspect', async 
   // Declared target must match the record target: blocked.
   await expect(recovery.handle(makeGcs(record({})), 'POST inspect', body({ target: 'CubeOrange' })))
     .rejects.toThrow(/Selected package target 'CubeOrange' does not match/);
+  // Similar-but-different model names never match by substring:
+  // 'Pixhawk4Mini' record must not accept a 'Pixhawk4' image.
+  await expect(recovery.handle(makeGcs(record({ target: 'Pixhawk4Mini' })), 'POST inspect', body({})))
+    .rejects.toThrow(/target 'Pixhawk4Mini' does not match the image hardware target 'Pixhawk4'/);
+  // Manufacturer-wrapped record target matches the bare image model.
+  const wrapped = await recovery.handle(makeGcs(record({ target: 'Holybro Pixhawk4' })), 'POST inspect', body({}));
+  expect(wrapped).toMatchObject({ format: 'apj', sha256 });
+  // Declared package resolves BY ID first: a stored record for different
+  // bytes is rejected on its checksum even when another record matches
+  // these bytes by digest.
+  await expect(recovery.handle(
+    makeGcs([record({}), record({ packageId: 'pkg-other', sha256: 'f'.repeat(64) })]),
+    'POST inspect', body({ libraryPackageId: 'pkg-other' }),
+  )).rejects.toThrow(/has stored checksum .* does not match this firmware digest/);
 });
 
 it('requires independent USB, processor and flash geometry evidence for shared board ID 3', () => {

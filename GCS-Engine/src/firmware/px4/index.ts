@@ -1,3 +1,4 @@
+import boardIdsJson from './board-ids.json' with { type: 'json' };
 import type { CalibrationType } from '../../models/index.js';
 import {
   decodeSemver,
@@ -64,6 +65,67 @@ const PX4_PARAM_META: Readonly<Record<string, ParameterMetadata>> = {
     readOnly: true,
   },
 };
+
+interface Px4BoardIdEntry {
+  vendorId: number;
+  productId: number;
+  boardId: number;
+  target: string;
+}
+
+const PX4_BOARD_ID_ENTRIES = (boardIdsJson as { entries: Px4BoardIdEntry[] }).entries;
+const PX4_BOARD_BY_USB_ID = new Map<string, Set<number>>();
+const PX4_BOARD_BY_PRODUCT_ID = new Map<number, Set<number>>();
+for (const entry of PX4_BOARD_ID_ENTRIES) {
+  const key = `${entry.vendorId}:${entry.productId}`;
+  if (!PX4_BOARD_BY_USB_ID.has(key)) PX4_BOARD_BY_USB_ID.set(key, new Set());
+  PX4_BOARD_BY_USB_ID.get(key)!.add(entry.boardId);
+  if (!PX4_BOARD_BY_PRODUCT_ID.has(entry.productId)) PX4_BOARD_BY_PRODUCT_ID.set(entry.productId, new Set());
+  PX4_BOARD_BY_PRODUCT_ID.get(entry.productId)!.add(entry.boardId);
+}
+
+/**
+ * Decode a genuine PX4 AUTOPILOT_VERSION board identity.
+ *
+ * Upstream PX4 sets `board_version = px4_board_version()`, which returns
+ * CONFIG_CDCACM_PRODUCTID — the USB product ID as a plain 16-bit value,
+ * NOT the bootloader board type and NOT board_id<<16 (that encoding is
+ * ArduPilot's). The USB product ID equals the board ID only for some
+ * PX4-reference boards; vendor boards (e.g. Holybro) use their own PID
+ * numbering. The reviewed mapping in board-ids.json (official PX4
+ * defconfig VID/PID per target, board IDs from px4Targets.json) resolves
+ * (vendorId, productId) to a board ID.
+ *
+ * Returns undefined (identity unconfirmed) when:
+ * - board_version is zero or carries contradictory encodings (both the
+ *   plain PID form and the <<16 form present but disagreeing);
+ * - a nonzero AUTOPILOT_VERSION product_id contradicts the decoded PID
+ *   (genuine PX4 reports the same CONFIG_CDCACM_PRODUCTID in both);
+ * - the (VID,PID) pair is unreviewed, or reviewed but maps to multiple
+ *   board IDs (ambiguous USB identity — e.g. generic H743 PIDs).
+ * A zero vendor_id falls back to product-id-only lookup, accepted only
+ * when that PID is globally unambiguous in the reviewed mapping.
+ */
+export function decodePx4BoardVersion(
+  boardVersion: number,
+  vendorId?: number,
+  productId?: number,
+): number | undefined {
+  const v = boardVersion >>> 0;
+  const low = v & 0xffff;
+  const high = v >>> 16;
+  let pid: number | undefined;
+  if (low !== 0 && high === 0) pid = low;
+  else if (high !== 0 && low === 0) pid = high;
+  else if (low !== 0 && high !== 0 && low === high) pid = low;
+  else return undefined;
+  if (productId && (productId & 0xffff) !== pid) return undefined;
+  const candidates = vendorId
+    ? PX4_BOARD_BY_USB_ID.get(`${vendorId & 0xffff}:${pid}`)
+    : PX4_BOARD_BY_PRODUCT_ID.get(pid);
+  if (!candidates || candidates.size !== 1) return undefined;
+  return [...candidates][0];
+}
 
 export class PX4Adapter implements FirmwareAdapter {
   public readonly family = 'px4' as const;

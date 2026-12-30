@@ -106,6 +106,7 @@ test('requires unchanged backup and final approval, rewrites only complete secto
   assert.deepEqual(erased, [0, 2048]);
   assert.deepEqual(memory, file.slice(293, -16));
   assert.equal(restart.bootAcknowledged, true);
+  assert.equal(restart.outcome, 'acknowledged');
   assert.deepEqual(starts, [address]);
   await assert.rejects(
     transport.program(

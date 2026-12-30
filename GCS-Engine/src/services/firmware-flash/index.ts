@@ -504,12 +504,18 @@ export class FirmwareFlashService implements ManagedService {
       // A new telemetry session must independently confirm the running version.
       let bootRequested = false, bootAcknowledged = false;
       let bootError: string | undefined;
+      // Typed outcome (Prompt 15): derived from the actual write/ACK
+      // evidence below — never assumed. 'failed' = BL_BOOT could not be
+      // sent; 'requested' = sent, no ACK before disconnect/timeout.
+      let rebootOutcome: 'acknowledged' | 'requested' | 'failed' = 'failed';
       try {
         await writeBytes(new Uint8Array([BL_BOOT, BL_EOC]));
         bootRequested = true;
+        rebootOutcome = 'requested';
         markSession('restart-requested');
         await getSync(1500);
         bootAcknowledged = true;
+        rebootOutcome = 'acknowledged';
       } catch (error) {
         // The write was independently verified. Never repeat erase or issue another
         // reboot on a new connection just because the original bootloader disappeared.
@@ -538,6 +544,7 @@ export class FirmwareFlashService implements ManagedService {
         verifiedAt,
         bootRequested,
         bootAcknowledged,
+        rebootOutcome,
         bootError,
         crcVerified: true,
       };

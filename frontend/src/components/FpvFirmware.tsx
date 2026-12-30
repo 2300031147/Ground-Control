@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { saveBytes } from '../api/browserFiles.ts';
 import {
   cloudBuildOptions,
@@ -13,7 +13,18 @@ import { readController, reviewFpv, installFpv, type Board, type InstallConsent,
 import { maxHexBytes, type FpvIdentity, type FpvRelease } from '../planning/fpvImage.ts';
 import { FpvRecoveryPicker } from './FpvRecoveryPicker.tsx';
 import { DfuDriverBar } from './BootloaderRecovery.tsx';
-import { isStartupConfirmedStatus, rebootStatus, restartNotice, type Device, type Installed } from '../planning/firmwareUpdate.ts';
+import {
+  FIRMWARE_VERIFICATION_LABELS,
+  isStartupConfirmedStatus,
+  parseFirmwareVerificationResponse,
+  rebootStatus,
+  restartNotice,
+  type Device,
+  type FirmwareVerificationResult,
+  type Installed,
+  type RebootOutcome,
+} from '../planning/firmwareUpdate.ts';
+import type { Restart } from '../planning/dfuse.ts';
 import { compatibleLibraryQuery, libraryPackageMetaLabel } from '../planning/firmwareLibrary.ts';
 import {
   evaluateMspStartupOutcome,
@@ -54,19 +65,20 @@ function CheckStartup({ installed }: { installed: Installed }) {
   // The backend verdict decides: an unverified response keeps the session
   // incomplete and is shown to the operator instead of assumed success.
   const completedSession = useRef<string | undefined>(undefined);
-  const [backendResult, setBackendResult] = useState<{ verified: boolean; detail?: string; matchLevel?: string }>();
+  const [backendResult, setBackendResult] = useState<FirmwareVerificationResult>();
   useEffect(() => {
     const sessionId = installed.installSessionId;
     if (!sessionId || !isStartupConfirmedStatus(message) || completedSession.current === sessionId) return;
     completedSession.current = sessionId;
-    void post<{ verified: boolean; detail?: string; matchLevel?: string }>('firmware/install-sessions/verify-complete', { sessionId })
-      .then((res) => {
+    void post<unknown>('firmware/install-sessions/verify-complete', { sessionId })
+      .then((raw) => {
+        const res = parseFirmwareVerificationResponse(raw);
         setBackendResult(res);
-        if (!res?.verified) completedSession.current = undefined;
+        if (!res.verified) completedSession.current = undefined;
       })
       .catch((err) => {
         completedSession.current = undefined;
-        setBackendResult({ verified: false, detail: err instanceof Error ? err.message : String(err) });
+        setBackendResult(parseFirmwareVerificationResponse({ verified: false, detail: err instanceof Error ? err.message : String(err) }));
       });
   }, [installed, message]);
   return (
@@ -79,9 +91,9 @@ function CheckStartup({ installed }: { installed: Installed }) {
       {!message && discovery.data?.enabled === false &&
         <p role="alert">Enable USB auto-detection in Connections to check startup.</p>}
       {backendResult?.verified &&
-        <p role="status">Backend startup verification confirmed{backendResult.detail ? ` — ${backendResult.detail}` : ''}{backendResult.matchLevel ? ` (${backendResult.matchLevel} version match)` : ''}. Installation record completed.</p>}
+        <p role="status">Backend startup verification confirmed ({FIRMWARE_VERIFICATION_LABELS[backendResult.outcome]}){backendResult.detail ? ` — ${backendResult.detail}` : ''}. Installation record completed.</p>}
       {backendResult && !backendResult.verified &&
-        <p role="alert">Backend startup verification did not confirm completion: {backendResult.detail ?? 'unconfirmed'}. The installation record remains incomplete; do not fly until startup is confirmed.</p>}
+        <p role="alert">Backend startup verification did not confirm completion ({FIRMWARE_VERIFICATION_LABELS[backendResult.outcome]}): {backendResult.detail || 'unconfirmed'}. The installation record remains incomplete; do not fly until startup is confirmed.</p>}
       <p>Keep propulsion disconnected until you verify the board, settings and calibration.</p>
     </Section>
   );
@@ -89,7 +101,7 @@ function CheckStartup({ installed }: { installed: Installed }) {
 
 export function MspStartupCheck({ expected, restart, onOutcome }: {
   expected?: PostDfuMspContext;
-  restart?: { bootRequested: boolean; bootAcknowledged: boolean; bootError?: string };
+  restart?: { bootRequested?: boolean; bootAcknowledged?: boolean; bootError?: string; outcome?: RebootOutcome };
   onOutcome?: (outcome: EvaluatedMspStartup | undefined, classification?: InavOutcomeClassification, port?: string) => void;
 }) {
   const devices = useRead('recovery/devices', 1500);
@@ -111,7 +123,51 @@ export function MspStartupCheck({ expected, restart, onOutcome }: {
   const { run, busy, feedback } = useTask();
   const ports: Device[] = devices.data?.devices ?? [];
 
+  // Prompt 9 binding: probe results belong to (expected package, port,
+  // probe generation). Changing the port, the expected package, or losing
+  // the device discards prior results and notifies the parent; in-flight
+  // probe responses from a superseded generation are never applied.
+  const generationRef = useRef(0);
+  const portRef = useRef(port);
+  portRef.current = port;
+  const onOutcomeRef = useRef(onOutcome);
+  onOutcomeRef.current = onOutcome;
+  const discardProbeResults = useCallback(() => {
+    generationRef.current += 1;
+    setProbeData(undefined);
+    setEvaluated(undefined);
+    setInavClassification(undefined);
+    setInavSensorHealth(undefined);
+    onOutcomeRef.current?.(undefined, undefined);
+  }, []);
+  const changePort = (next: string) => {
+    setPort(next);
+    setDetectedPort(undefined);
+    discardProbeResults();
+  };
+  const prevExpectedRef = useRef(expected);
+  useEffect(() => {
+    if (prevExpectedRef.current === expected) return;
+    prevExpectedRef.current = expected;
+    setDetectedPort(undefined);
+    discardProbeResults();
+  }, [expected, discardProbeResults]);
+  useEffect(() => {
+    if (!port || devices.data === undefined) return;
+    if ((devices.data.devices ?? []).some((d: Device) => d.path === port)) return;
+    setDetectedPort((cur) => (cur?.path === port ? undefined : cur));
+    discardProbeResults();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [devices.data, port]);
+
   const runProbe = async (targetPort: string) => {
+    const generation = ++generationRef.current;
+    const stale = () => generationRef.current !== generation || portRef.current !== targetPort;
+    const staleResult = (res: MspStartupProbeResponse) => ({
+      applied: false as const,
+      res: { ...res, responded: false },
+      outcome: evaluated,
+    });
     // INAV uses its separate firmware adapter (firmware identity + sensor health,
     // reported separately); Betaflight keeps the shared identity-only probe.
     if (expected?.stack === 'inav') {
@@ -123,11 +179,12 @@ export function MspStartupCheck({ expected, restart, onOutcome }: {
         ...(expected.boardId ? { expectedBoardId: expected.boardId } : {}),
       });
       const flat = flattenInavProbeResponse(res);
+      if (stale()) return staleResult(flat);
       setProbeData(flat);
       const outcome = evaluateInavStartupOutcome(res, expected);
       reportOutcome(outcome.firmware, outcome.classification, targetPort);
       setInavSensorHealth(outcome.sensorHealth);
-      return { res: flat, outcome: outcome.firmware };
+      return { applied: true as const, res: flat, outcome: outcome.firmware };
     }
     const res = await post<MspStartupProbeResponse>('firmware/fpv/msp-probe', {
       port: targetPort,
@@ -139,12 +196,16 @@ export function MspStartupCheck({ expected, restart, onOutcome }: {
         ...(expected.boardId ? { expectedBoardId: expected.boardId } : {}),
       }),
     });
+    if (stale()) return staleResult(res);
     setProbeData(res);
     const outcome = expected
       ? evaluateMspStartupOutcome(res, expected)
       : res.responded
         ? {
             state: 'confirmed' as const,
+            // Identity reported but no expectation to compare against: the
+            // local probe alone cannot confirm; backend outcome decides.
+            verificationOutcome: 'unavailable' as const,
             headline: 'Confirmed startup',
             detail: `Detected ${res.variant ?? '?'} ${res.version ?? '?'} · ${res.boardName || res.targetName || 'target unknown'} on ${res.port}. Serial connection released cleanly.`,
             recoveryGuidance: [] as string[],
@@ -152,6 +213,7 @@ export function MspStartupCheck({ expected, restart, onOutcome }: {
           }
         : {
             state: 'unconfirmed' as const,
+            verificationOutcome: 'timeout' as const,
             headline: 'Startup unconfirmed',
             detail: `No MSP response yet on ${res.port}. Wait for boot to finish and retry read-only verification. Automatic reflashing is disabled.`,
             recoveryGuidance: [
@@ -161,7 +223,7 @@ export function MspStartupCheck({ expected, restart, onOutcome }: {
             autoReflashAllowed: false as const,
           };
     reportOutcome(outcome, undefined, targetPort);
-    return { res, outcome };
+    return { applied: true as const, res, outcome };
   };
 
   // Automatically detect the controller returning from DFU mode (including changed COM/tty port numbers)
@@ -183,6 +245,7 @@ export function MspStartupCheck({ expected, restart, onOutcome }: {
         if (match.state === 'ambiguous') {
           reportOutcome({
             state: 'unconfirmed',
+            verificationOutcome: 'unavailable',
             headline: 'Startup unconfirmed',
             detail: `${match.message} Automatic reflashing is disabled.`,
             recoveryGuidance: match.devices.length === 1
@@ -211,9 +274,11 @@ export function MspStartupCheck({ expected, restart, onOutcome }: {
             `Detected ${match.device.path}${match.portChanged ? ' (port number changed after DFU)' : ''}. Reading MSP identity…`,
           );
           try {
-            const { res, outcome } = await runProbe(match.device.path);
+            const { res, outcome, applied } = await runProbe(match.device.path);
             if (cancelled) return;
-            if (res.responded || Date.now() >= deadline) {
+            // Discarded stale probe (port/attempt changed mid-flight): keep
+            // polling for fresh evidence instead of finishing on it.
+            if (applied && (res.responded || Date.now() >= deadline)) {
               setAutoState('done');
               setStatusNote('');
               void outcome;
@@ -233,6 +298,7 @@ export function MspStartupCheck({ expected, restart, onOutcome }: {
         setStatusNote('');
         reportOutcome({
           state: 'unconfirmed',
+          verificationOutcome: 'timeout',
           headline: 'Startup unconfirmed',
           detail:
             'Timed out waiting for a valid read-only MSP response after DFU exit. ' +
@@ -337,7 +403,7 @@ export function MspStartupCheck({ expected, restart, onOutcome }: {
         </div>
       )}
       <div className="tool-row">
-        <select value={port} disabled={busy || autoState === 'probing'} onChange={(e) => setPort(e.target.value)}>
+        <select value={port} disabled={busy || autoState === 'probing'} onChange={(e) => changePort(e.target.value)}>
           <option value="">Select serial port</option>
           {ports.map((p) => (
             <option key={p.path} value={p.path}>{p.path}{p.friendlyName ? ` · ${p.friendlyName}` : ''}</option>
@@ -846,9 +912,9 @@ export default function FpvFirmware({ back }: { back: () => void }) {
   const [board, setBoard] = useState<Board>();
   const [review, setReview] = useState<Review>();
   const [installed, setInstalled] = useState<Installed>();
-  const [mspCheck, setMspCheck] = useState<{ expected: PostDfuMspContext; installSessionId?: string; restart: { bootRequested: boolean; bootAcknowledged: boolean; bootError?: string } }>();
+  const [mspCheck, setMspCheck] = useState<{ expected: PostDfuMspContext; installSessionId?: string; restart: Restart }>();
   const completedMspSession = useRef<string | undefined>(undefined);
-  const [backendMsp, setBackendMsp] = useState<{ verified: boolean; detail?: string; matchLevel?: string }>();
+  const [backendMsp, setBackendMsp] = useState<FirmwareVerificationResult>();
   const [mspVerifyTarget, setMspVerifyTarget] = useState<{ sessionId: string; port: string }>();
   const [startupOutcome, setStartupOutcome] = useState<EvaluatedMspStartup>();
   const [inavClassification, setInavClassification] = useState<InavOutcomeClassification>();
@@ -1023,6 +1089,15 @@ export default function FpvFirmware({ back }: { back: () => void }) {
           <MspStartupCheck expected={mspCheck?.expected} restart={mspCheck?.restart} onOutcome={(outcome, classification, portUsed) => {
             setStartupOutcome(outcome);
             setInavClassification(classification);
+            // Prompt 9: a cleared outcome (port/expected changed or device
+            // disconnected) drops any unverified backend result so fresh
+            // verification is required on the new port. A backend-verified
+            // completion is durable server-side and stays displayed.
+            if (!outcome && !backendMsp?.verified) {
+              setBackendMsp(undefined);
+              setMspVerifyTarget(undefined);
+              completedMspSession.current = undefined;
+            }
             // Backend verification re-probes MSP itself and completes the
             // session only on its own confirmed evidence (INAV sensor
             // health stays reported separately in the outcome above).
@@ -1030,21 +1105,22 @@ export default function FpvFirmware({ back }: { back: () => void }) {
             if (sessionId && outcome?.state === 'confirmed' && portUsed && completedMspSession.current !== sessionId) {
               completedMspSession.current = sessionId;
               setMspVerifyTarget({ sessionId, port: portUsed });
-              void post<{ verified: boolean; detail?: string; matchLevel?: string }>('firmware/install-sessions/verify-complete', {
+              void post<unknown>('firmware/install-sessions/verify-complete', {
                 sessionId, port: portUsed,
-              }).then((res) => {
+              }).then((raw) => {
+                const res = parseFirmwareVerificationResponse(raw);
                 setBackendMsp(res);
-                if (!res?.verified) completedMspSession.current = undefined;
+                if (!res.verified) completedMspSession.current = undefined;
               }).catch((err) => {
                 completedMspSession.current = undefined;
-                setBackendMsp({ verified: false, detail: err instanceof Error ? err.message : String(err) });
+                setBackendMsp(parseFirmwareVerificationResponse({ verified: false, detail: err instanceof Error ? err.message : String(err) }));
               });
             }
           }} />
           {backendMsp?.verified &&
-            <p role="status">Backend startup verification confirmed{backendMsp.detail ? ` — ${backendMsp.detail}` : ''}{backendMsp.matchLevel ? ` (${backendMsp.matchLevel} version match)` : ''}. Installation record completed.</p>}
+            <p role="status">Backend startup verification confirmed ({FIRMWARE_VERIFICATION_LABELS[backendMsp.outcome]}){backendMsp.detail ? ` — ${backendMsp.detail}` : ''}. Installation record completed.</p>}
           {backendMsp && !backendMsp.verified &&
-            <p role="alert">Backend startup verification did not confirm completion: {backendMsp.detail ?? 'unconfirmed'}. The installation record remains incomplete; do not fly until startup is confirmed.</p>}
+            <p role="alert">Backend startup verification did not confirm completion ({FIRMWARE_VERIFICATION_LABELS[backendMsp.outcome]}): {backendMsp.detail || 'unconfirmed'}. The installation record remains incomplete; do not fly until startup is confirmed.</p>}
           {backendMsp && !backendMsp.verified && mspVerifyTarget && (() => {
             const portSerial = (devices.data?.devices ?? []).find((d: any) => d.path === mspVerifyTarget.port)?.serialNumber;
             return portSerial ? (
@@ -1052,15 +1128,15 @@ export default function FpvFirmware({ back }: { back: () => void }) {
                 disabled={busy}
                 onClick={() => run(async () => {
                   completedMspSession.current = mspVerifyTarget.sessionId;
-                  const res = await post<{ verified: boolean; detail?: string; matchLevel?: string }>('firmware/install-sessions/verify-complete', {
+                  const res = parseFirmwareVerificationResponse(await post<unknown>('firmware/install-sessions/verify-complete', {
                     sessionId: mspVerifyTarget.sessionId, port: mspVerifyTarget.port,
                     confirmApplicationSerial: portSerial, operatorConfirmedSerial: true,
-                  });
+                  }));
                   setBackendMsp(res);
-                  if (!res?.verified) completedMspSession.current = undefined;
-                  return res?.verified
+                  if (!res.verified) completedMspSession.current = undefined;
+                  return res.verified
                     ? 'Backend confirmed startup on the operator-confirmed controller identity.'
-                    : `Backend still did not confirm completion: ${res?.detail ?? 'unconfirmed'}`;
+                    : `Backend still did not confirm completion (${FIRMWARE_VERIFICATION_LABELS[res.outcome]}): ${res.detail || 'unconfirmed'}`;
                 })}
               >
                 Confirm serial {portSerial} on {mspVerifyTarget.port} is this controller

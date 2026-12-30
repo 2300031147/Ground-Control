@@ -239,6 +239,40 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE firmware_install_sessions ADD COLUMN library_package_id TEXT;
     `,
   },
+  {
+    // Verified USB identity aliases (JSON array): every application-mode
+    // serial observed for the controller is preserved alongside the current
+    // applicationSerial, so a serial that changed across reboot does not
+    // erase the identity parameter backups were taken under.
+    version: 11,
+    name: 'firmware_install_session_serial_aliases',
+    sql: `
+      ALTER TABLE firmware_install_sessions ADD COLUMN serial_aliases TEXT;
+    `,
+  },
+  {
+    // Validated RadioLink model (CrossFlight, CrossFlight-CE, CrossRace,
+    // CrossRace-Pro) persisted independently of the generic firmware
+    // description so an interrupted install still identifies the exact
+    // hardware after a restart. NULL for non-RadioLink installs and for
+    // sessions recorded before this migration (never invented).
+    version: 12,
+    name: 'firmware_install_session_radio_link_model',
+    sql: `
+      ALTER TABLE firmware_install_sessions ADD COLUMN radio_link_model TEXT;
+    `,
+  },
+  {
+    // Validated PX4 board identity captured at backup time (the reviewed
+    // USB-PID mapping result from live telemetry), alongside the existing
+    // APJ board_id. NULL for ArduPilot backups, ambiguous/unreviewed PX4
+    // boards, and backups recorded before this migration — never invented.
+    version: 13,
+    name: 'parameter_backup_px4_board_id',
+    sql: `
+      ALTER TABLE parameter_backups ADD COLUMN px4_board_id INTEGER;
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): number {
