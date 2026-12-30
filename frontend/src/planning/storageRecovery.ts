@@ -1,5 +1,8 @@
 import { DfuTransport, digest, pointer, type Restart } from './dfuse.ts';
 import type { Fields } from '../contracts.ts';
+import { BOARD_FLASH_PROFILES, type BoardFlashProfile } from './hardwareProfiles.ts';
+
+export type { BoardFlashProfile };
 
 export const STM32_INTERNAL_BASE = 0x08000000;
 export const STM32_QSPI_BASE = 0x90000000;
@@ -72,43 +75,35 @@ export interface ReservedRange {
 export interface MandatoryFlashProtection {
   /** Verified processor geometry the detection matched. */
   processor: string;
-  /** Mandatory reserved ranges derived from reviewed hardware profiles. */
+  /** Exact reviewed board profile resolved for this layout. */
+  board: BoardFlashProfile;
+  /** All reviewed board candidates for this geometry (for UI display). */
+  candidates: BoardFlashProfile[];
+  /** Mandatory reserved ranges derived from the board profile. */
   reserved: ReservedRange[];
-  /** Bootloader reservation size in KiB (the mandatory floor). */
+  /** Bootloader reservation size in KiB (the board's application offset). */
   bootloaderKiB: number;
 }
 
-/**
- * Verified flash geometries from the hardware compatibility database
- * (GCS-Engine hardware-compatibility-db.json): total flash size and first
- * sector size identify the processor family, and minAppOffset is the
- * smallest reviewed application offset for that geometry. The mandatory
- * floor protects at least the first two sectors (where every reviewed
- * bootloader entry point lives) without ever exceeding the smallest
- * reviewed application offset, so no reviewed board layout is blocked.
- */
-const VERIFIED_FLASH_GEOMETRIES: Array<{
-  flashBytes: number;
-  firstSectorBytes: number;
-  processor: string;
-  minAppOffset: number;
-}> = [
-  { flashBytes: 1048576, firstSectorBytes: 16384, processor: 'STM32F405', minAppOffset: 49152 },
-  { flashBytes: 1048576, firstSectorBytes: 32768, processor: 'STM32F745', minAppOffset: 98304 },
-  { flashBytes: 2097152, firstSectorBytes: 16384, processor: 'STM32F427', minAppOffset: 16384 },
-  { flashBytes: 2097152, firstSectorBytes: 32768, processor: 'STM32F765/F767/F777', minAppOffset: 32768 },
-  { flashBytes: 2097152, firstSectorBytes: 131072, processor: 'STM32H743/H757', minAppOffset: 131072 },
-];
+/** Operator-confirmed exact board (and revision, when the profile requires it). */
+export interface BoardSelection {
+  boardId: string;
+  revision?: string;
+}
 
 /**
- * Mandatory bootloader protection for a detected DFU layout, derived from
- * verified hardware profiles. Returns an error (and no protection) when
- * the layout matches no reviewed geometry: programming must then be
- * blocked rather than guessed at with a hand-entered reservation.
+ * Mandatory flash protection for a detected DFU layout, resolved against
+ * the reviewed board profiles from the hardware compatibility database:
+ * the exact board's application offset (bootloader region) and any
+ * manufacturer-reserved tail are protected. Ambiguous geometries (several
+ * reviewed boards share one flash geometry) require an operator-confirmed
+ * board selection; layouts matching no reviewed board are blocked rather
+ * than guessed at with a hand-entered reservation.
  */
 export function mandatoryFlashProtection(
   detection: DfuStorageDetection,
-): MandatoryFlashProtection | { error: string } {
+  selection?: BoardSelection,
+): MandatoryFlashProtection | { error: string; candidates?: BoardFlashProfile[] } {
   const region = detection.internal.find((r) => r.baseAddress === STM32_INTERNAL_BASE);
   if (!region) {
     return { error: 'No internal flash region at 0x08000000 was detected; the memory layout cannot be verified, so programming is blocked.' };
@@ -120,36 +115,81 @@ export function mandatoryFlashProtection(
   if (!sectors.length || sectors[0]!.address !== STM32_INTERNAL_BASE) {
     return { error: 'Internal flash sector map does not start at 0x08000000; the memory layout cannot be verified, so programming is blocked.' };
   }
-  const bankCount = region.bankSummary?.bankCount ?? 1;
-  const flashBytes = region.size * bankCount;
-  const firstSectorBytes = sectors[0]!.bytes;
-  const profile = VERIFIED_FLASH_GEOMETRIES.find(
-    (g) => g.flashBytes === flashBytes && g.firstSectorBytes === firstSectorBytes,
+  // Total physical capacity from the detected sector maps themselves.
+  // A dual-bank region's sector list already spans BOTH banks (region.size
+  // is the combined total), so banks must never be multiplied in again.
+  const flashBytes = detection.internal.reduce(
+    (sum, r) => sum + r.sectors.reduce((a, s) => a + s.bytes, 0),
+    0,
   );
-  if (!profile) {
+  const firstSectorBytes = sectors[0]!.bytes;
+  const candidates = BOARD_FLASH_PROFILES.filter(
+    (b) => b.flashBytes === flashBytes && b.firstSectorBytes === firstSectorBytes,
+  );
+  if (!candidates.length) {
     return {
-      error: `Flash geometry (${flashBytes} bytes, first sector ${firstSectorBytes} bytes) matches no verified hardware profile; mandatory bootloader protection cannot be established, so programming is blocked.`,
+      error: `Flash geometry (${flashBytes} bytes, first sector ${firstSectorBytes} bytes) matches no reviewed board profile; mandatory bootloader protection cannot be established, so programming is blocked.`,
     };
   }
-  // Floor: first two sectors, rounded up to a sector boundary and capped
-  // at the smallest reviewed application offset for this geometry.
-  const desired = Math.min(firstSectorBytes * 2, profile.minAppOffset);
-  let endOffset = 0;
-  for (const s of sectors) {
-    endOffset += s.bytes;
-    if (endOffset >= desired) break;
+  let board: BoardFlashProfile | undefined;
+  if (selection?.boardId) {
+    board = candidates.find((b) => b.id === selection.boardId);
+    if (!board) {
+      return {
+        error: `Selected board '${selection.boardId}' is not a reviewed profile for this flash geometry; programming is blocked.`,
+        candidates,
+      };
+    }
+    if (board.requiresRevisionConfirm && !selection.revision) {
+      return {
+        error: `Board ${board.manufacturer} ${board.model} requires hardware revision confirmation before programming.`,
+        candidates: [board],
+      };
+    }
+    if (selection.revision && !board.revisions.includes(selection.revision)) {
+      return {
+        error: `Revision '${selection.revision}' is not a reviewed revision of ${board.model}; programming is blocked.`,
+        candidates: [board],
+      };
+    }
+  } else if (candidates.length === 1) {
+    board = candidates[0];
+    // A profile that mandates revision confirmation requires it even when it
+    // lists a single revision (e.g. CubeBlack): the operator must confirm the
+    // printed model/revision; geometry alone never auto-accepts the board.
+    if (board!.requiresRevisionConfirm) {
+      return {
+        error: `Board ${board!.manufacturer} ${board!.model} requires hardware revision confirmation before programming.`,
+        candidates,
+      };
+    }
+  } else {
+    return {
+      error: `Ambiguous flash geometry: ${candidates.length} reviewed boards share this layout (${flashBytes} bytes, first sector ${firstSectorBytes} bytes). Select the exact printed model and revision to continue; programming is blocked until then.`,
+      candidates,
+    };
   }
-  if (endOffset > profile.minAppOffset) endOffset = profile.minAppOffset;
-  const bootloaderKiB = endOffset / 1024;
-  return {
-    processor: profile.processor,
-    bootloaderKiB,
-    reserved: [{
+  const bootloaderKiB = board!.appOffset / 1024;
+  const reserved: ReservedRange[] = [{
+    destination: 'internal',
+    startAddress: STM32_INTERNAL_BASE,
+    endAddress: STM32_INTERNAL_BASE + board!.appOffset,
+    label: `Mandatory bootloader protection (${board!.manufacturer} ${board!.model}, ${board!.processor}, first ${bootloaderKiB} KiB from verified hardware profile)`,
+  }];
+  if (board!.reservedTailBytes) {
+    reserved.push({
       destination: 'internal',
-      startAddress: STM32_INTERNAL_BASE,
-      endAddress: STM32_INTERNAL_BASE + endOffset,
-      label: `Mandatory bootloader protection (${profile.processor}, ${bootloaderKiB} KiB from verified hardware profile)`,
-    }],
+      startAddress: STM32_INTERNAL_BASE + flashBytes - board!.reservedTailBytes,
+      endAddress: STM32_INTERNAL_BASE + flashBytes,
+      label: `Mandatory manufacturer-reserved tail protection (${board!.manufacturer} ${board!.model}, last ${board!.reservedTailBytes / 1024} KiB from verified hardware profile)`,
+    });
+  }
+  return {
+    processor: board!.processor,
+    board: board!,
+    candidates,
+    bootloaderKiB,
+    reserved,
   };
 }
 

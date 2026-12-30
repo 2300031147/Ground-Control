@@ -10,6 +10,8 @@ import {
   parseMultiRegionHex,
   selectRecoveryMethod,
   STM32_INTERNAL_BASE,
+  type BoardFlashProfile,
+  type BoardSelection,
   type DfuStorageDetection,
   type MultiRegionExecutionResult,
   type MandatoryFlashProtection,
@@ -21,6 +23,33 @@ import {
 import { station, useTask, base64 } from './Tools.tsx';
 import { post } from './ReleasePicker.tsx';
 import { saveBytes } from '../api/browserFiles.ts';
+import { compatibleLibraryQuery } from '../planning/firmwareLibrary.ts';
+
+/**
+ * Associate a raw .dfu/.hex package with verified library metadata by exact
+ * SHA-256: when the identical bytes are in the offline library, its recorded
+ * version is trustworthy enough to carry into the install session and
+ * verification. Raw containers themselves carry no version.
+ */
+async function libraryVersionForSha(
+  stack: string,
+  boardId: number | undefined,
+  sha256: string,
+): Promise<string | undefined> {
+  try {
+    const query = compatibleLibraryQuery({
+      stack,
+      target: 'unknown',
+      ...(boardId !== undefined ? { boardId } : {}),
+    });
+    const res = await station(`firmware/library/compatible?${query}`) as any;
+    return (res?.packages ?? []).find(
+      (p: any) => p.sha256?.toLowerCase() === sha256.toLowerCase(),
+    )?.version;
+  } catch {
+    return undefined;
+  }
+}
 import { restartNotice, type Stack } from '../planning/firmwareUpdate.ts';
 import { PostInstallVerification } from './PostInstallVerification.tsx';
 import { persistFirmwareBackup, verifyPersistedFirmwareBackup } from '../planning/backupStore.ts';
@@ -34,19 +63,42 @@ import { persistFirmwareBackup, verifyPersistedFirmwareBackup } from '../plannin
 function effectiveReserved(
   detection: DfuStorageDetection,
   extraKiB: number,
-): { reserved: ReservedRange[]; mandatory: MandatoryFlashProtection | null; error?: string } {
-  const m = mandatoryFlashProtection(detection);
-  if ('error' in m) return { reserved: [], mandatory: null, error: m.error };
+  selection?: BoardSelection,
+): { reserved: ReservedRange[]; mandatory: MandatoryFlashProtection | null; error?: string; candidates: BoardFlashProfile[] } {
+  const m = mandatoryFlashProtection(detection, selection);
+  if ('error' in m) return { reserved: [], mandatory: null, error: m.error, candidates: m.candidates ?? [] };
   const reserved: ReservedRange[] = [...m.reserved];
   if (extraKiB > 0) {
+    // Additional protection starts AT the mandatory boundary (the board's
+    // application offset), never from flash base, and its end is rounded
+    // up to a sector boundary within the detected capacity.
+    const mandatoryEnd = STM32_INTERNAL_BASE + m.board.appOffset;
+    let extraEnd = mandatoryEnd + extraKiB * 1024;
+    const baseRegion = detection.internal.find((r) => r.baseAddress === STM32_INTERNAL_BASE);
+    if (baseRegion) {
+      const sectors = [...baseRegion.sectors].sort((a, b) => a.address - b.address);
+      let cursor = STM32_INTERNAL_BASE;
+      let aligned: number | undefined;
+      for (const s of sectors) {
+        cursor += s.bytes;
+        if (cursor >= extraEnd) { aligned = cursor; break; }
+      }
+      if (aligned === undefined) {
+        return { reserved: [], mandatory: null, candidates: m.candidates, error: 'Additional reserved region exceeds the detected flash capacity.' };
+      }
+      extraEnd = aligned;
+    }
+    if (extraEnd > STM32_INTERNAL_BASE + m.board.flashBytes) {
+      return { reserved: [], mandatory: null, candidates: m.candidates, error: 'Additional reserved region exceeds the verified flash capacity for this board.' };
+    }
     reserved.push({
       destination: 'internal',
-      startAddress: STM32_INTERNAL_BASE,
-      endAddress: STM32_INTERNAL_BASE + extraKiB * 1024,
-      label: `Operator-added bootloader reservation (${extraKiB} KiB beyond mandatory profile minimum)`,
+      startAddress: mandatoryEnd,
+      endAddress: extraEnd,
+      label: `Operator-added reservation beyond mandatory boundary (${extraKiB} KiB past ${m.board.model} application offset, sector-aligned)`,
     });
   }
-  return { reserved, mandatory: m };
+  return { reserved, mandatory: m, candidates: m.candidates };
 }
 
 async function isolated() {
@@ -112,9 +164,13 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
     [confirmed, confirmBench] = useState(false);
   const [verifyState, setVerifyState] = useState<{
     serial: string; started: number; installSessionId?: string; stack: Stack;
+    version?: string; family?: string; channel?: string; model?: string; boardId?: number;
   }>();
   const [multiFile, setMultiFile] = useState<File | null>(null);
   const [multiHash, setMultiHash] = useState('');
+  /** Firmware family of the multi-region package, selected by the operator
+   *  (.dfu/.hex containers carry no family identity of their own). */
+  const [multiFamily, setMultiFamily] = useState<'ardupilot' | 'px4' | ''>('');
   const [multiState, setMultiState] = useState<{
     device: Fields;
     serial: string;
@@ -125,7 +181,21 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
     selection: RecoveryMethodSelection;
     /** Mandatory bootloader protection from the verified hardware profile. */
     mandatory: MandatoryFlashProtection | null;
+    /** Reviewed board candidates when the geometry is ambiguous. */
+    boardCandidates: BoardFlashProfile[];
+    /** Exact board selection snapshot used for this plan. */
+    boardSelection?: BoardSelection;
   } | null>(null);
+  const [chosenBoardId, setChosenBoardId] = useState('');
+  const [chosenRevision, setChosenRevision] = useState('');
+  // Board candidates persist across selection changes (unlike multiState,
+  // which is cleared for revalidation): a single-candidate geometry that
+  // still needs revision confirmation must keep its selectors reachable.
+  const [multiCandidates, setMultiCandidates] = useState<BoardFlashProfile[]>([]);
+  const [singleFamily, setSingleFamily] = useState<'ardupilot' | 'px4' | ''>('');
+  const [singleBoardId, setSingleBoardId] = useState('');
+  const [singleRevision, setSingleRevision] = useState('');
+  const [singleCandidates, setSingleCandidates] = useState<BoardFlashProfile[]>([]);
   const [multiConfirm, setMultiConfirm] = useState(false);
   const [multiResult, setMultiResult] = useState<MultiRegionExecutionResult | null>(null);
   /** Operator-added reservation beyond the mandatory profile floor (KiB). */
@@ -153,7 +223,27 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
             `Detected ${layout.summary}. Use the multi-region / dual-bank / external flash flow below — single-region recovery is blocked for this layout.`,
           );
         }
-        const plan = applicationPlan(descriptor, report);
+        if (!singleFamily) throw Error('Select the firmware family (ArduPilot or PX4) for this package.');
+        const singleSelection: BoardSelection | undefined = singleBoardId
+          ? { boardId: singleBoardId, ...(singleRevision ? { revision: singleRevision } : {}) }
+          : undefined;
+        const protection = mandatoryFlashProtection(layout, singleSelection);
+        if ('error' in protection) {
+          setSingleCandidates(protection.candidates ?? []);
+          if ((protection.candidates ?? []).length === 1) setSingleBoardId(protection.candidates![0]!.id);
+          throw Error(protection.error);
+        }
+        setSingleCandidates(protection.candidates);
+        const board = protection.board;
+        const supported = singleFamily === 'px4' ? board.px4BoardId !== undefined : board.ardupilotBoardId !== undefined;
+        if (!supported) {
+          throw Error(`Board ${board.manufacturer} ${board.model} has no reviewed ${singleFamily} target. Unsupported firmware/board combination blocked.`);
+        }
+        const plan = applicationPlan(descriptor, report, {
+          applicationBase: STM32_INTERNAL_BASE + board.appOffset,
+          flashBytes: board.flashBytes,
+          ...(board.reservedTailBytes ? { reservedTailBytes: board.reservedTailBytes } : {}),
+        });
         update('Reading application backup…');
         const bytes = await io.backup(plan).finally(() => update(''));
         const savedHash = await digest(bytes);
@@ -166,6 +256,7 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
           plan,
           descriptor,
           savedHash,
+          mandatory: protection,
           expires: Date.now() + 300000,
         });
         update('Backup downloaded. Select the saved copy below for comparison.');
@@ -188,12 +279,29 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
         if ((await digest(saved)) !== s.savedHash) throw Error('Wrong backup file.');
         const bytes = new Uint8Array(await file.arrayBuffer());
         await isolated();
+        const singleBoard = (s.mandatory as MandatoryFlashProtection | undefined)?.board;
+        // The firmware family is mandatory: the backend session stack must
+        // be the real family so post-reboot verification uses the matching
+        // protocol/board expectations (a generic 'dfu' stack can never
+        // verify). Re-enforce profile support at program time as in inspect.
+        if (!singleFamily) throw Error('Select the firmware family (ArduPilot or PX4) for this package.');
+        if (singleBoard) {
+          const supported = singleFamily === 'px4' ? singleBoard.px4BoardId !== undefined : singleBoard.ardupilotBoardId !== undefined;
+          if (!supported) {
+            throw Error(`Board ${singleBoard.manufacturer} ${singleBoard.model} has no reviewed ${singleFamily} target. Unsupported firmware/board combination blocked.`);
+          }
+        }
+        const singleProfileBoardId = singleFamily === 'px4' ? singleBoard?.px4BoardId : singleBoard?.ardupilotBoardId;
+        const singleSha = await digest(bytes);
+        const singleLibraryVersion = await libraryVersionForSha(singleFamily, singleProfileBoardId, singleSha);
         const begun = await post<{ sessionId: string }>('firmware/install-sessions', {
           kind: 'dfu',
-          stack: String(s.report?.format ?? 'dfu') === 'apj' ? 'ardupilot' : String(s.report?.format ?? 'dfu'),
+          stack: singleFamily,
           target: file.name,
+          ...(singleProfileBoardId !== undefined ? { boardId: String(singleProfileBoardId) } : {}),
+          ...(singleLibraryVersion ? { firmwareVersion: singleLibraryVersion } : {}),
           controllerSerial: s.serial,
-          firmwareSha256: await digest(bytes),
+          firmwareSha256: singleSha,
         });
         sessionId = begun.sessionId;
         await post('firmware/install-sessions/phase', { sessionId, phase: 'programming' });
@@ -223,6 +331,11 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
               return allowed;
             },
             (pct: any) => update(pct === 100 ? 'Checking full readback…' : 'Programming ' + pct + '%'),
+            singleBoard ? {
+              applicationBase: STM32_INTERNAL_BASE + singleBoard.appOffset,
+              flashBytes: singleBoard.flashBytes,
+              ...(singleBoard.reservedTailBytes ? { reservedTailBytes: singleBoard.reservedTailBytes } : {}),
+            } : undefined,
           );
         });
         if (sessionId) {
@@ -232,7 +345,11 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
         }
         setVerifyState({
           serial: s.serial, started: Date.now(), installSessionId: sessionId,
-          stack: String(s.report?.format ?? '') === 'px4' ? 'px4' : 'ardupilot',
+          stack: singleFamily === 'px4' ? 'px4' : 'ardupilot',
+          version: singleLibraryVersion ?? '',
+          boardId: singleProfileBoardId ?? 0,
+          model: singleBoard?.model ?? '',
+          channel: 'DFU single-region',
         });
         update('Application readback verified. ' + restartNotice(restart) + ' Confirm startup below before flying. Not marked complete until startup is verified.');
       } catch (e) {
@@ -262,9 +379,28 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
       const device = await navigator.usb.requestDevice({ filters: [{ vendorId: 0x0483, productId: 0xdf11 }] });
       await isolated();
       await connectMultiRegion(device, async (detection) => {
-        const { reserved, mandatory, error: mandatoryError } = effectiveReserved(detection, extraReserveKiB);
+        const boardSelection: BoardSelection | undefined = chosenBoardId
+          ? { boardId: chosenBoardId, ...(chosenRevision ? { revision: chosenRevision } : {}) }
+          : undefined;
+        const { reserved, mandatory, error: mandatoryError, candidates } =
+          effectiveReserved(detection, extraReserveKiB, boardSelection);
+        setMultiCandidates(candidates);
+        if (candidates.length === 1 && !candidates.some((b) => b.id === chosenBoardId)) {
+          setChosenBoardId(candidates[0]!.id);
+        }
         const { plan, errors } = buildMultiRegionPlan(detection, payloads, reserved);
         if (mandatoryError) errors.push(mandatoryError);
+        // The selected firmware family must have a reviewed target on the
+        // resolved board profile (most ArduPilot-only boards have no PX4
+        // target); block the combination instead of programming blind.
+        if (multiFamily && mandatory?.board) {
+          const supported = multiFamily === 'px4'
+            ? mandatory.board.px4BoardId !== undefined
+            : mandatory.board.ardupilotBoardId !== undefined;
+          if (!supported) {
+            errors.push(`Board ${mandatory.board.manufacturer} ${mandatory.board.model} has no reviewed ${multiFamily} target. Unsupported firmware/board combination blocked.`);
+          }
+        }
         const selection = selectRecoveryMethod(detection, payloads);
         setMultiState({
           device,
@@ -275,6 +411,8 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
           errors,
           selection,
           mandatory,
+          boardCandidates: candidates,
+          boardSelection,
         });
         update(errors.length ? 'Validation blocked one or more regions.' : 'All storage regions validated independently.');
       });
@@ -285,13 +423,35 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
       if (!multiState || multiState.selection.method === 'blocked' || multiState.errors.length || !multiConfirm || !multiState.plan.length) {
         throw Error('Resolve validation errors and confirm all regions before programming.');
       }
+      if (!multiFamily) throw Error('Select the firmware family (ArduPilot or PX4) for this package before programming.');
+      // Re-enforce family support against the resolved profile at program
+      // time (the family/board selection may have changed after inspect).
+      const programBoard = multiState.mandatory?.board;
+      if (programBoard) {
+        const supported = multiFamily === 'px4'
+          ? programBoard.px4BoardId !== undefined
+          : programBoard.ardupilotBoardId !== undefined;
+        if (!supported) {
+          throw Error(`Board ${programBoard.manufacturer} ${programBoard.model} has no reviewed ${multiFamily} target. Unsupported firmware/board combination blocked.`);
+        }
+      }
       await isolated();
       // Persistent session before any region erase; completion waits for
       // post-restart startup verification like every other install path.
+      // The resolved board profile contributes the target board ID for the
+      // selected family; version stays unrecorded for raw .dfu/.hex
+      // packages, so backend verification stays explicitly unconfirmed
+      // until identity evidence matches what was recorded.
+      const profileBoardId = multiFamily === 'px4'
+        ? multiState.mandatory?.board.px4BoardId
+        : multiState.mandatory?.board.ardupilotBoardId;
+      const libraryVersion = await libraryVersionForSha(multiFamily, profileBoardId, multiHash.toLowerCase());
       const begun = await post<{ sessionId: string }>('firmware/install-sessions', {
         kind: 'dfu-multi-region',
-        stack: 'dfu',
+        stack: multiFamily,
         target: multiFile?.name,
+        ...(profileBoardId !== undefined ? { boardId: String(profileBoardId) } : {}),
+        ...(libraryVersion ? { firmwareVersion: libraryVersion } : {}),
         controllerSerial: multiState.serial,
         firmwareSha256: multiHash.toLowerCase(),
       });
@@ -305,7 +465,7 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
           if (detection.summary !== multiState.detection.summary) {
             throw Error('Storage layout changed before erase. Re-inspect device.');
           }
-          const mandatoryNow = mandatoryFlashProtection(detection);
+          const mandatoryNow = mandatoryFlashProtection(detection, multiState.boardSelection);
           if ('error' in mandatoryNow) throw Error(mandatoryNow.error);
           return executeMultiRegionDfu(multiState.device, multiState.plan, (label, pct) => {
             update(`${label} · ${pct}%`);
@@ -328,7 +488,7 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
               if (ok) update(`Persisted backup read-back verified for ${info.regionName}.`);
               return ok;
             },
-            reserved: effectiveReserved(detection, extraReserveKiB).reserved,
+            reserved: effectiveReserved(detection, extraReserveKiB, multiState.boardSelection).reserved,
           });
         });
         setMultiResult(result);
@@ -337,10 +497,20 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
           await post('firmware/install-sessions/phase', {
             sessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
           }).catch(() => undefined);
-          setVerifyState({ serial: multiState.serial, started: Date.now(), installSessionId: sessionId, stack: 'ardupilot' });
+          setVerifyState({
+            serial: multiState.serial, started: Date.now(), installSessionId: sessionId,
+            stack: multiFamily,
+            version: libraryVersion ?? '',
+            boardId: profileBoardId ?? 0,
+            model: multiState.mandatory?.board.model ?? '',
+            channel: 'DFU multi-region',
+          });
         } else {
           await post('firmware/install-sessions/fail', {
-            sessionId, error: 'Multi-region programming did not verify every region.', beforeErase: false,
+            sessionId, error: 'Multi-region programming did not verify every region.',
+            // Derive from the actual execution outcome: a failure is
+            // "before erase" only when no region was actually modified.
+            beforeErase: !result.regions.some((r: any) => r.flashModified),
           }).catch(() => undefined);
         }
         update(
@@ -392,6 +562,58 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
               }}
             />
           </label>
+          <label>
+            Firmware family in this package
+            <select
+              value={singleFamily}
+              onChange={(e) => { setSingleFamily(e.target.value as 'ardupilot' | 'px4' | ''); clear(); }}
+            >
+              <option value="">Select firmware family</option>
+              <option value="ardupilot">ArduPilot</option>
+              <option value="px4">PX4</option>
+            </select>
+          </label>
+          {singleCandidates.length > 0 && (
+            <>
+              <p role="alert">
+                Confirm the exact printed board model and revision for this flash geometry, then select the
+                device again — programming stays blocked until the board is resolved.
+              </p>
+              <label>
+                Exact board model
+                <select
+                  value={singleBoardId}
+                  onChange={(e) => { setSingleBoardId(e.target.value); setSingleRevision(''); clear(); }}
+                >
+                  <option value="">Confirm printed model</option>
+                  {singleCandidates.map((b) => (
+                    <option key={b.id} value={b.id}>{b.manufacturer} {b.model} ({b.processor})</option>
+                  ))}
+                </select>
+              </label>
+              {singleCandidates.find((b) => b.id === singleBoardId)?.requiresRevisionConfirm && (
+                <label>
+                  Hardware revision
+                  <select
+                    value={singleRevision}
+                    onChange={(e) => { setSingleRevision(e.target.value); clear(); }}
+                  >
+                    <option value="">Confirm revision</option>
+                    {(singleCandidates.find((b) => b.id === singleBoardId)?.revisions ?? []).map((r) => (
+                      <option key={r} value={r}>{r}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </>
+          )}
+          {stage?.mandatory && (
+            <p>
+              Mandatory protection ({(stage.mandatory as MandatoryFlashProtection).board.manufacturer}{' '}
+              {(stage.mandatory as MandatoryFlashProtection).board.model}): application writes start at or after
+              0x{(STM32_INTERNAL_BASE + (stage.mandatory as MandatoryFlashProtection).board.appOffset).toString(16)}.
+            </p>
+          )}
           <button
             disabled={!file || file.size > 3 * 1024 * 1024 || !/^[0-9a-f]{64}$/i.test(hash)}
             onClick={inspect}
@@ -447,6 +669,23 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
                 placeholder="64 hexadecimal characters"
               />
             </label>
+            <label>
+              Firmware family in this package
+              <select
+                value={multiFamily}
+                onChange={(e) => {
+                  setMultiFamily(e.target.value as 'ardupilot' | 'px4' | '');
+                  setMultiState(null);
+                  setMultiResult(null);
+                }}
+              >
+                <option value="">Select firmware family</option>
+                <option value="ardupilot">ArduPilot</option>
+                <option value="px4" disabled={!!multiState?.mandatory?.board && multiState.mandatory.board.px4BoardId === undefined}>
+                  PX4{multiState?.mandatory?.board && multiState.mandatory.board.px4BoardId === undefined ? ' (no reviewed PX4 target for this board)' : ''}
+                </option>
+              </select>
+            </label>
             <div>
               <p>
                 Bootloader protection is mandatory and derived from the verified hardware profile for the
@@ -455,9 +694,49 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
               </p>
               {multiState?.mandatory && (
                 <p>
-                  Mandatory protection for this layout ({multiState.mandatory.processor}): first{' '}
-                  {multiState.mandatory.bootloaderKiB} KiB from 0x08000000.
+                  Mandatory protection for this layout ({multiState.mandatory.board.manufacturer}{' '}
+                  {multiState.mandatory.board.model}, {multiState.mandatory.processor}): first{' '}
+                  {multiState.mandatory.bootloaderKiB} KiB from 0x08000000
+                  {multiState.mandatory.board.reservedTailBytes
+                    ? `, plus the last ${multiState.mandatory.board.reservedTailBytes / 1024} KiB manufacturer-reserved tail`
+                    : ''}
+                  .
                 </p>
+              )}
+              {multiCandidates.length > 0 && !multiState?.mandatory && (
+                <>
+                  <p role="alert">
+                    {multiCandidates.length > 1
+                      ? 'Several reviewed boards share this flash geometry. Select the exact printed model and revision, then detect again — programming stays blocked until the board is resolved.'
+                      : 'The single reviewed board for this geometry requires confirmation. Select its hardware revision, then detect again — programming stays blocked until then.'}
+                  </p>
+                  <label>
+                    Exact board model
+                    <select
+                      value={chosenBoardId}
+                      onChange={(e) => { setChosenBoardId(e.target.value); setChosenRevision(''); setMultiState(null); }}
+                    >
+                      <option value="">Confirm printed model</option>
+                      {multiCandidates.map((b) => (
+                        <option key={b.id} value={b.id}>{b.manufacturer} {b.model} ({b.processor})</option>
+                      ))}
+                    </select>
+                  </label>
+                  {(multiCandidates.find((b) => b.id === chosenBoardId)?.requiresRevisionConfirm) && (
+                    <label>
+                      Hardware revision
+                      <select
+                        value={chosenRevision}
+                        onChange={(e) => { setChosenRevision(e.target.value); setMultiState(null); }}
+                      >
+                        <option value="">Confirm revision</option>
+                        {(multiCandidates.find((b) => b.id === chosenBoardId)?.revisions ?? []).map((r) => (
+                          <option key={r} value={r}>{r}</option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </>
               )}
               <label>
                 Additional reserved internal bootloader region beyond the mandatory minimum (KiB)
@@ -564,7 +843,14 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
           serial={verifyState.serial}
           started={verifyState.started}
           installSessionId={verifyState.installSessionId}
-          image={{ stack: verifyState.stack, version: '', family: '', channel: '', model: '', boardId: 0 }}
+          image={{
+            stack: verifyState.stack,
+            version: verifyState.version ?? '',
+            family: verifyState.family ?? '',
+            channel: verifyState.channel ?? '',
+            model: verifyState.model ?? '',
+            boardId: verifyState.boardId ?? 0,
+          }}
         />
       )}
       {feedback}

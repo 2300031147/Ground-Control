@@ -154,6 +154,12 @@ export async function listFirmware(body: unknown) {
   };
 }
 
+/** Resolve the exact catalog firmware version for one downloaded package digest. */
+export async function resolveArdupilotVersionBySha(boardId: number, sha256: string): Promise<string | undefined> {
+  const entries = (await catalog('ardupilot')).filter((r) => r.boardId === boardId);
+  return entries.find((r) => r.sha256?.toLowerCase() === sha256.toLowerCase())?.version;
+}
+
 export function validatePackage(entry: Release, bytes: Buffer) {
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   if (entry.sha256 && sha256 !== entry.sha256)

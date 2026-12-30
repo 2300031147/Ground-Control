@@ -12,7 +12,19 @@ export async function digest(bytes: any) {
     v.toString(16).padStart(2, '0'),
   ).join('');
 }
-export function applicationPlan(descriptor: string, report: any) {
+export function applicationPlan(
+  descriptor: string,
+  report: any,
+  bounds?: { applicationBase?: number; flashBytes?: number; reservedTailBytes?: number },
+) {
+  // Application boundary and total capacity come from the verified board
+  // profile when supplied; the historical fixed 128 KiB / 2 MiB defaults
+  // only remain for callers without a resolved profile. The manufacturer-
+  // reserved tail (profile.reservedTailBytes) is excluded from the usable
+  // application end exactly as in multi-region protection planning.
+  const appBase = bounds?.applicationBase ?? app;
+  const flashBytes = bounds?.flashBytes ?? 0x200000;
+  const usableEnd = flash + flashBytes - (bounds?.reservedTailBytes ?? 0);
   check(
     report.format === 'DfuSe' &&
       report.dfuVersion === '011a' &&
@@ -28,9 +40,9 @@ export function applicationPlan(descriptor: string, report: any) {
     alternate === 0 &&
       Number.isSafeInteger(address) &&
       Number.isSafeInteger(size) &&
-      address >= app &&
+      address >= appBase &&
       size > 0 &&
-      address + size <= flash + 0x200000,
+      address + size <= usableEnd,
     'Unsupported region. Bootloader and non-application writes are blocked.',
   );
   const match = /^@Internal Flash\s*\/0x08000000\/([^/]+)$/i.exec(descriptor?.trim());
@@ -47,7 +59,7 @@ export function applicationPlan(descriptor: string, report: any) {
     }
   }
   check(
-    cursor <= flash + 0x200000 &&
+    cursor <= flash + flashBytes &&
       sectors[0]?.address === address &&
       sectors.at(-1)!.address + sectors.at(-1)!.bytes === address + size,
     'Image must cover complete application flash sectors.',
@@ -203,8 +215,9 @@ export class DfuTransport {
     backup: any,
     approve: any,
     progress: (percent: number) => void = () => {},
+    bounds?: { applicationBase?: number; flashBytes?: number; reservedTailBytes?: number },
   ) {
-    const plan = applicationPlan(descriptor, report);
+    const plan = applicationPlan(descriptor, report, bounds);
     check(
       file.length === plan.size + 309 && (await digest(file)) === report.sha256,
       'File changed or unsupported prefix.',

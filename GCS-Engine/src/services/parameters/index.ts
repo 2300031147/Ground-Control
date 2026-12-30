@@ -495,6 +495,8 @@ export class ParameterService implements ManagedService {
       firmwareVersion: session.identity.firmwareVersion?.formatted ?? null,
       firmwareFamily: session.adapter.family ?? session.identity.firmwareFamily ?? null,
       deviceSerial: opts?.deviceSerial ?? null,
+      // Backend-observed board identity from live telemetry (not client input).
+      boardId: session.identity.hardware?.apjBoardId ?? null,
     };
     this.repos.saveParameterBackup(rec);
     return rec;
@@ -502,6 +504,32 @@ export class ParameterService implements ManagedService {
 
   listBackups(vehicleKey?: VehicleKey) {
     return this.repos.listParameterBackups(vehicleKey);
+  }
+
+  /**
+   * Record that a backup belongs to a firmware installation (called after
+   * the install session begins). From then on, restoration of this backup
+   * requires binding to that verified session.
+   */
+  attachBackupInstallSession(
+    auth: AuthorizationContext,
+    vehicleKey: VehicleKey,
+    backupId: string,
+    installSessionId: string,
+  ): void {
+    this.security.assertAuthorized(auth, `param_backup_attach:${backupId}`, vehicleKey);
+    const backup = this.repos.getParameterBackup(backupId);
+    if (!backup) throw new GcsError('VALIDATION_ERROR', `Parameter backup '${backupId}' not found`);
+    if (backup.vehicleKey !== vehicleKey && !backup.deviceSerial) {
+      throw new GcsError('VALIDATION_ERROR', 'Backup belongs to another vehicle');
+    }
+    // The installation session must be a real firmware install-session
+    // record (recovery/begin session IDs are a different namespace and
+    // must never be bound here).
+    if (!this.repos.getFirmwareInstallSession(installSessionId)) {
+      throw new GcsError('VALIDATION_ERROR', `Firmware installation session '${installSessionId}' not found`);
+    }
+    this.repos.updateParameterBackupInstallSession(backupId, installSessionId);
   }
 
   /** Backups captured against a physical controller USB serial, newest first. */
@@ -572,22 +600,39 @@ export class ParameterService implements ManagedService {
     backup: ParameterBackupRecord,
     installSessionId?: string,
     liveSerial?: string | null | undefined,
+    presentedSerial?: string,
   ): void {
     const backupVersion = canonicalFirmwareVersion(backup.firmwareVersion);
-    if (!backupVersion) return;
     const session = this.vehicles.getSession(vehicleKey);
     const liveVersion = canonicalFirmwareVersion(session.identity.firmwareVersion?.formatted);
-    if (backupVersion === liveVersion) return;
+    // Ordinary restoration (no install session presented, backup recorded
+    // under the same firmware now running) keeps the normal authorized
+    // workflow. Binding is REQUIRED when: a session is presented (this is
+    // a post-installation restore, including same-version reinstalls), the
+    // backup firmware differs from the running firmware, or the backup has
+    // no recorded firmware version but does record a controller serial.
+    const sessionRequired =
+      !!installSessionId ||
+      !!backup.installSessionId ||
+      (!!backupVersion && backupVersion !== liveVersion) ||
+      (!backupVersion && !!backup.deviceSerial);
+    if (!sessionRequired) return;
     const block = (reason: string) => {
       throw new GcsError('PRECONDITION_FAILED', `${reason} Post-firmware restoration blocked.`);
     };
-    if (!installSessionId) {
-      block(`Backup firmware '${backup.firmwareVersion}' differs from the running firmware '${session.identity.firmwareVersion?.formatted ?? 'unknown'}' and no verified installation session was presented.`);
+    if (backup.installSessionId && installSessionId && backup.installSessionId !== installSessionId) {
+      block(`Presented installation session '${installSessionId}' does not match the session recorded on this backup ('${backup.installSessionId}').`);
     }
-    const rec = this.repos.getFirmwareInstallSession(installSessionId!);
-    if (!rec) block(`Verified installation session '${installSessionId}' was not found.`);
+    const effectiveSessionId = installSessionId ?? backup.installSessionId;
+    if (!effectiveSessionId) {
+      block(backupVersion
+        ? `Backup firmware '${backup.firmwareVersion}' differs from the running firmware '${session.identity.firmwareVersion?.formatted ?? 'unknown'}' and no verified installation session was presented.`
+        : 'Backup firmware version is not recorded and no verified installation session was presented.');
+    }
+    const rec = this.repos.getFirmwareInstallSession(effectiveSessionId!);
+    if (!rec) block(`Verified installation session '${effectiveSessionId}' was not found.`);
     if (rec!.phase !== 'completed-verified' || !rec!.verificationStatus?.startsWith(STARTUP_VERIFIED_STATUS_PREFIX)) {
-      block(`Installation session '${installSessionId}' is not backend-verified (phase ${rec!.phase}).`);
+      block(`Installation session '${effectiveSessionId}' is not backend-verified (phase ${rec!.phase}).`);
     }
     if (backup.deviceSerial && !sessionSerialMatches(rec!, backup.deviceSerial)) {
       block(`Backup controller serial '${backup.deviceSerial}' does not match the verified installation session controller '${rec!.controllerSerial ?? rec!.applicationSerial ?? 'unknown'}'.`);
@@ -596,9 +641,33 @@ export class ParameterService implements ManagedService {
         !sessionSerialMatches(rec!, liveSerial)) {
       block(`Live controller serial '${liveSerial}' does not match the verified installation session controller '${rec!.controllerSerial ?? rec!.applicationSerial}'.`);
     }
+    if (!backup.deviceSerial && presentedSerial && !sessionSerialMatches(rec!, presentedSerial)) {
+      block(`Presented controller serial '${presentedSerial}' does not match the verified installation session controller '${rec!.controllerSerial ?? rec!.applicationSerial ?? 'unknown'}'.`);
+    }
+    if (!backup.deviceSerial && !presentedSerial && typeof liveSerial !== 'string' &&
+        (rec!.controllerSerial || rec!.applicationSerial)) {
+      block('Controller identity cannot be independently established for this post-firmware restoration (no backup serial, no presented serial, and no backend-resolved live serial).');
+    }
     const recVersion = canonicalFirmwareVersion(rec!.firmwareVersion);
     if (recVersion && liveVersion && recVersion !== liveVersion) {
       block(`Verified installation session firmware '${rec!.firmwareVersion}' does not match the running firmware.`);
+    }
+  }
+
+  /**
+   * Backend-observed board identity gate: when the backup recorded the APJ
+   * board ID the backend itself saw at backup time, the live vehicle's
+   * telemetry-reported board ID must match. This evidence comes from the
+   * controller's own telemetry, never from a client-provided serial.
+   */
+  private assertBackupBoardIdentity(vehicleKey: VehicleKey, backup: ParameterBackupRecord): void {
+    if (backup.boardId === undefined || backup.boardId === null) return;
+    const liveBoard = this.vehicles.getSession(vehicleKey).identity.hardware?.apjBoardId;
+    if (liveBoard !== undefined && liveBoard !== backup.boardId) {
+      throw new GcsError(
+        'CONFLICT',
+        `Live controller board ID '${liveBoard}' does not match the backup board ID '${backup.boardId}'. Restoration blocked.`,
+      );
     }
   }
 
@@ -658,7 +727,8 @@ export class ParameterService implements ManagedService {
     // be completely synced before anything is written.
     this.assertRestoreFamilyCompatible(vehicleKey, backup);
     const liveSerial = await this.assertLiveRestoreIdentity(vehicleKey, backup);
-    this.assertPostFirmwareRestoreBinding(vehicleKey, backup, installSessionId, liveSerial);
+    this.assertBackupBoardIdentity(vehicleKey, backup);
+    this.assertPostFirmwareRestoreBinding(vehicleKey, backup, installSessionId, liveSerial, deviceSerial);
     this.assertCompleteSyncForBackup(vehicleKey);
     this.createBackup(vehicleKey, 'Before legacy parameter restore');
     const restored: string[] = [];
@@ -803,7 +873,8 @@ export class ParameterService implements ManagedService {
       ? await this.assertLiveRestoreIdentity(vehicleKey, backupRecord)
       : undefined;
     if (backupRecord) {
-      this.assertPostFirmwareRestoreBinding(vehicleKey, backupRecord, options?.installSessionId, liveSerial);
+      this.assertBackupBoardIdentity(vehicleKey, backupRecord);
+      this.assertPostFirmwareRestoreBinding(vehicleKey, backupRecord, options?.installSessionId, liveSerial, options?.deviceSerial);
     }
     this.checkWrite(vehicleKey);
     const safetyBackupId = this.createBackup(vehicleKey, 'Before guided parameter restore').backupId;

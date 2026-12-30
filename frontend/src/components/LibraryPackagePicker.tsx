@@ -16,6 +16,9 @@ export interface LibraryPackageSummary {
   sha256: string;
   byteCount: number;
   sourceUrl?: string;
+  /** 'verified' = exact target+board identity match; 'potential' matched
+   *  by board ID only and requires explicit printed-model confirmation. */
+  matchClass?: 'verified' | 'potential';
 }
 
 /**
@@ -45,6 +48,7 @@ export function LibraryPackagePicker({
 }) {
   const [pkgs, setPkgs] = useState<LibraryPackageSummary[]>([]);
   const [id, setId] = useState('');
+  const [confirmExactModel, setConfirmExactModel] = useState(false);
   useEffect(() => {
     setId('');
     if (!target && boardId === undefined) { setPkgs([]); return; }
@@ -64,21 +68,40 @@ export function LibraryPackagePicker({
   }, [stack, target, boardId, vehicleType, manufacturer, mcu]);
   if (!pkgs.length) return null;
   const selected = pkgs.find((p) => p.packageId === id);
+  const needsModelConfirmation = selected?.matchClass === 'potential';
   return (
     <div className="tool-row">
       <label>
         Compatible locally available firmware (offline library)
-        <select value={id} disabled={disabled} onChange={(e) => setId(e.target.value)}>
+        <select
+          value={id}
+          disabled={disabled}
+          onChange={(e) => { setId(e.target.value); setConfirmExactModel(false); }}
+        >
           <option value="">Select cached package</option>
           {pkgs.map((p) => (
             <option key={p.packageId} value={p.packageId}>
               {p.target} {p.version} · {p.fileName}
               {libraryPackageMetaLabel(p) ? ` · ${libraryPackageMetaLabel(p)}` : ''}
+              {p.matchClass === 'potential' ? ' (potential — confirm model)' : ''}
             </option>
           ))}
         </select>
       </label>
-      <button disabled={disabled || !selected} onClick={() => selected && onUse(selected)}>
+      {needsModelConfirmation && (
+        <label>
+          <input
+            type="checkbox"
+            checked={confirmExactModel}
+            onChange={(e) => setConfirmExactModel(e.target.checked)}
+          />
+          I confirm the printed controller model is {selected.target} (board-ID-only match)
+        </label>
+      )}
+      <button
+        disabled={disabled || !selected || (needsModelConfirmation && !confirmExactModel)}
+        onClick={() => selected && onUse(selected)}
+      >
         Use offline package
       </button>
     </div>

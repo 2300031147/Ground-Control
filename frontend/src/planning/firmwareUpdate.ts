@@ -89,6 +89,9 @@ export interface Review {
 }
 export interface Installed {
   serial: string;
+  /** Additional recorded USB identities for the same physical controller
+   *  (e.g. application-mode serial captured before bootloader entry). */
+  serialAliases?: string[];
   started: number;
   image: Omit<Package, 'base64'>;
   restart?: Partial<Restart>;
@@ -123,11 +126,12 @@ export function rebootStatus(
   ports: { radio: boolean; path: string; linkId: string }[],
   vehicles: Vehicle[],
 ) {
-  const matches = (devices ?? []).filter((d) => d.serialNumber === installed.serial);
+  const recordedSerials = [installed.serial, ...(installed.serialAliases ?? [])].filter(Boolean);
+  const matches = (devices ?? []).filter((d) => recordedSerials.includes(d.serialNumber));
   if (matches.length === 0) return null;
   if (matches.length > 1) {
     // Identical controllers sharing a serial: never silently pick one after restart.
-    return 'Multiple controllers report the same USB serial number (' + installed.serial + '). Disconnect the extra controllers and confirm this controller by its exact USB port.';
+    return 'Multiple controllers report a recorded USB serial number (' + matches.map((m) => m.serialNumber).join(', ') + '). Disconnect the extra controllers and confirm this controller by its exact USB port.';
   }
   const link = (ports ?? []).find((p) => !p.radio && p.path === matches[0]?.path);
   if (!link) return null;

@@ -15,6 +15,9 @@ import { MspStartupCheck } from './FpvFirmware.tsx';
 export interface PostInstallVerificationProps {
   /** USB serial of the controller that was flashed (before reboot). */
   serial: string;
+  /** Additional recorded USB identity (application-mode serial captured
+   *  before bootloader entry); either identity recognizes the controller. */
+  serialAliases?: string[];
   started: number;
   image: {
     stack: Stack;
@@ -37,17 +40,18 @@ export interface PostInstallVerificationProps {
  * backend (fresh telemetry / backend MSP probe), never by UI state alone.
  * Unverifiable outcomes stay explicitly unconfirmed.
  */
-export function PostInstallVerification({ serial, started, image, installSessionId, expectedMsp }: PostInstallVerificationProps) {
+export function PostInstallVerification({ serial, serialAliases, started, image, installSessionId, expectedMsp }: PostInstallVerificationProps) {
   const devices = useRead('recovery/devices', 1500);
   const discovery = useRead('usb', 1500);
   const links = useRead('vehicles', 1500);
-  const [backendResult, setBackendResult] = useState<{ verified: boolean; detail?: string }>();
+  const [backendResult, setBackendResult] = useState<{ verified: boolean; detail?: string; matchLevel?: string }>();
   const [mspPort, setMspPort] = useState('');
   const autoVerifyDone = useRef('');
   const { run, busy, feedback } = useTask();
 
   const installed: Installed = {
     serial,
+    serialAliases,
     started,
     installSessionId,
     image: { ...image, sha256: '', integrity: '', imageSize: 0 },
@@ -62,16 +66,24 @@ export function PostInstallVerification({ serial, started, image, installSession
   const frontendConfirmed = expectedMsp ? false : isStartupConfirmedStatus(message);
   const overdue = !expectedMsp && !message && Date.now() - started > 90000;
 
-  const verifyWithBackend = (port?: string) => {
+  const verifyWithBackend = (port?: string, confirmSerial?: string) => {
     if (!installSessionId) return Promise.resolve(undefined);
-    return post<{ verified: boolean; detail?: string }>('firmware/install-sessions/verify-complete', {
+    return post<{ verified: boolean; detail?: string; matchLevel?: string }>('firmware/install-sessions/verify-complete', {
       sessionId: installSessionId,
       ...(port ? { port } : {}),
+      ...(confirmSerial ? { confirmApplicationSerial: confirmSerial, operatorConfirmedSerial: true } : {}),
     }).then((res) => {
       setBackendResult(res);
       return res;
     });
   };
+  // Changed-serial resolution: exactly one other USB serial device is
+  // present. The operator may explicitly confirm it is the same physical
+  // controller (printed label / port), which binds the new identity.
+  const recordedSerialsLower = [serial, ...(serialAliases ?? [])].filter(Boolean).map((s) => s.toLowerCase());
+  const confirmCandidates = deviceList.filter(
+    (d) => d.serialNumber && !recordedSerialsLower.includes(d.serialNumber.toLowerCase()),
+  );
 
   useEffect(() => {
     if (!installSessionId || autoVerifyDone.current === installSessionId) return;
@@ -117,10 +129,28 @@ export function PostInstallVerification({ serial, started, image, installSession
           >
             Verify startup with backend
           </button>
-          {backendResult?.verified && <span role="status">Startup verified by backend{(backendResult.detail ? ` — ${backendResult.detail}` : '')}</span>}
+          {backendResult?.verified && <span role="status">Startup verified by backend{(backendResult.detail ? ` — ${backendResult.detail}` : '')}{backendResult.matchLevel ? ` (${backendResult.matchLevel} version match)` : ''}</span>}
           {backendResult && !backendResult.verified && (
             <span role="alert">Not completed: {backendResult.detail ?? 'unconfirmed'}</span>
           )}
+          {!backendResult?.verified && confirmCandidates.map((c) => (
+            <button
+              key={c.path}
+              disabled={busy}
+              onClick={() => run(async () => {
+                // MSP verification probes a concrete port; telemetry binds
+                // by the confirmed serial.
+                const res = expectedMsp
+                  ? await verifyWithBackend(c.path, c.serialNumber)
+                  : await verifyWithBackend(undefined, c.serialNumber);
+                return res?.verified
+                  ? 'Backend confirmed startup on the operator-confirmed controller identity.'
+                  : 'Backend still did not confirm startup on the confirmed identity.';
+              })}
+            >
+              Confirm serial {c.serialNumber} on {c.path} is this controller
+            </button>
+          ))}
         </div>
       ) : (
         <p role="status">No persistent install session is attached to this flow; startup remains operator-confirmed only.</p>

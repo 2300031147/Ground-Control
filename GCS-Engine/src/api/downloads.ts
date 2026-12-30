@@ -63,13 +63,40 @@ export async function stableImage(body: unknown) {
     images[family] +
     '.apj';
   const bytes = await download(url, 8 * 1024 * 1024);
-  const image = z.object({ board_id: z.int(), image: z.string().min(1) }).parse(JSON.parse(bytes.toString()));
+  const image = z
+    .object({
+      board_id: z.int(),
+      image: z.string().min(1),
+      description: z.string().optional(),
+      summary: z.string().optional(),
+    })
+    .parse(JSON.parse(bytes.toString()));
   if (image.board_id !== boardId)
     throw new GcsError('VALIDATION_ERROR', 'Image board ID ' + image.board_id + ' differs from requested board');
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  // Resolve the exact firmware version even for "latest stable" requests:
+  // prefer the version embedded in the APJ description/summary, then the
+  // reviewed catalog entry matching this exact package digest.
+  const embedded = [image.description, image.summary]
+    .map((s) => s?.match(/(\d+\.\d+\.\d+)/)?.[1])
+    .find((v) => v !== undefined);
+  let resolvedVersion = version ?? embedded;
+  if (!resolvedVersion) {
+    const { resolveArdupilotVersionBySha } = await import('./firmwareCatalog.js');
+    resolvedVersion = await resolveArdupilotVersionBySha(boardId, sha256);
+  }
+  if (!resolvedVersion) {
+    throw new GcsError(
+      'VALIDATION_ERROR',
+      'Could not resolve the exact firmware version of the latest stable package; specify a version explicitly.',
+    );
+  }
   return {
     url,
     boardId,
-    sha256: createHash('sha256').update(bytes).digest('hex'),
+    version: resolvedVersion,
+    family,
+    sha256,
     base64: bytes.toString('base64'),
   };
 }

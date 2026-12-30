@@ -26,6 +26,7 @@ class FakeRepo implements FirmwareInstallSessionRepository {
       lastError?: string | null;
       interruptedFromPhase?: string | null;
       applicationSerial?: string | null;
+      flashVerifiedAtMs?: number | null;
       updatedAtMs?: number;
     },
   ): void {
@@ -38,6 +39,7 @@ class FakeRepo implements FirmwareInstallSessionRepository {
       ...(patch.lastError !== undefined ? { lastError: patch.lastError } : {}),
       ...(patch.interruptedFromPhase !== undefined ? { interruptedFromPhase: patch.interruptedFromPhase } : {}),
       ...(patch.applicationSerial !== undefined ? { applicationSerial: patch.applicationSerial } : {}),
+      ...(patch.flashVerifiedAtMs !== undefined ? { flashVerifiedAtMs: patch.flashVerifiedAtMs } : {}),
       updatedAtMs: patch.updatedAtMs ?? existing.updatedAtMs,
     });
   }
@@ -161,6 +163,16 @@ describe('phase transitions', () => {
     expect(() => service.setPhase('missing', 'erasing')).toThrow(GcsError);
   });
 
+  it('entering restart-requested stamps the programming completion time', () => {
+    const { repo, service } = makeService(new FakeRepo(), 5_000_000);
+    const rec = service.begin(baseInput);
+    expect(rec.flashVerifiedAtMs).toBeNull();
+    service.setPhase(rec.sessionId, 'programming');
+    expect(repo.getFirmwareInstallSession(rec.sessionId)?.flashVerifiedAtMs).toBeNull();
+    service.setPhase(rec.sessionId, 'restart-requested', { verificationStatus: 'flash-readback-verified' });
+    expect(repo.getFirmwareInstallSession(rec.sessionId)?.flashVerifiedAtMs).toBe(5_000_000);
+  });
+
   it('setPhase cannot forge completion', () => {
     const { repo, service } = makeService();
     const rec = service.begin(baseInput);
@@ -272,6 +284,26 @@ describe('assessRecovery', () => {
     const unconfirmed = service.assessRecovery(rec.sessionId, {});
     expect(unconfirmed.identityStatus).toBe('unconfirmed');
     expect(unconfirmed.action).toBe('identity-confirmation-required');
+  });
+
+  it('operator-confirmed changed serial resolves to confirmed-changed; unconfirmed change and board mismatch still block', () => {
+    const { service } = makeService();
+    const rec = service.begin(baseInput);
+    service.setPhase(rec.sessionId, 'restart-requested', { verificationStatus: 'flash-readback-verified' });
+    const confirmed = service.assessRecovery(rec.sessionId, {
+      controllerSerial: 'newserial1', operatorConfirmedSerial: true,
+    });
+    expect(confirmed.identityStatus).toBe('confirmed-changed');
+    expect(confirmed.action).toBe('verify-startup');
+    expect(confirmed.canCompleteOnStartupVerification).toBe(true);
+    // Without the explicit confirmation flag the change stays blocked.
+    expect(service.assessRecovery(rec.sessionId, { controllerSerial: 'newserial1' }).identityStatus).toBe('mismatch');
+    // Board mismatch blocks even with serial confirmation.
+    const boardBlocked = service.assessRecovery(rec.sessionId, {
+      controllerSerial: 'newserial1', operatorConfirmedSerial: true, boardId: '9999',
+    });
+    expect(boardBlocked.identityStatus).toBe('mismatch');
+    expect(boardBlocked.action).toBe('blocked-different-controller');
   });
 
   it('records without a serial are not-recorded and still classify by phase', () => {

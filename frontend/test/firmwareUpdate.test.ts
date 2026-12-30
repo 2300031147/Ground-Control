@@ -83,7 +83,7 @@ test('rebootStatus never silently picks one of two controllers sharing a serial 
     { path: 'COM9', serialNumber: 'N', vendorId: 'fff0' },
   ];
   const msg = rebootStatus(installedAny, dupDevices as any, [{ radio: false, linkId: 'new', path: 'COM8' }], [] as any);
-  assert.match(msg!, /Multiple controllers report the same USB serial number/);
+  assert.match(msg!, /Multiple controllers report a recorded USB serial number/);
   assert.match(msg!, /exact USB port/);
 });
 

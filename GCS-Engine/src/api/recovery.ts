@@ -86,6 +86,9 @@ const review = z.strictObject({
   stack: z.enum(['ardupilot', 'px4', 'radiolink']).optional(),
   manufacturer: z.string().trim().min(1).max(64).optional(),
   hardwareRevision: z.string().trim().min(1).max(64).optional(),
+  // USB serial of the controller in application mode, captured BEFORE it
+  // enters bootloader mode (its bootloader-mode serial often differs).
+  applicationSerial: z.string().trim().min(1).max(128).optional(),
 });
 const execute = z.strictObject({
   ticket: z.uuid(),
@@ -398,6 +401,8 @@ export class Recovery {
     /** Reviewed package provenance from the offline library, when declared. */
     manufacturer?: string;
     hardwareRevision?: string;
+    /** Application-mode USB serial captured before bootloader entry. */
+    applicationSerial?: string;
     /** Reviewed firmware family hint (ardupilot/px4/radiolink), when declared. */
     stackHint?: 'ardupilot' | 'px4' | 'radiolink';
     bytes: Buffer;
@@ -627,6 +632,33 @@ export class Recovery {
       const digest = createHash('sha256').update(bytes).digest('hex');
       if (b && digest !== b.sha256) throw new GcsError('VALIDATION_ERROR', 'Firmware digest mismatch');
       const image = parseFirmwareImage(bytes);
+      // Offline-library package identity enforcement (backend): when these
+      // exact bytes match a stored library package by SHA-256, that record
+      // is the authority for board/model/revision. Its board ID must agree
+      // with the parsed image header, and any client-declared provenance
+      // (manufacturer / hardware revision / vehicle type from the picker)
+      // must agree with the record — a frontend claim alone is never
+      // trusted to bind a different model or revision than reviewed.
+      const libraryRecord = (await g.firmwareLibrary.list()).packages
+        .find((p) => p.sha256.toLowerCase() === digest);
+      if (libraryRecord) {
+        const norm = (v?: string) => v?.trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+        const declaredManufacturer = inspect ? b?.manufacturer : previous?.manufacturer;
+        const declaredRevision = inspect ? b?.hardwareRevision : previous?.hardwareRevision;
+        const declaredVehicle = inspect ? b?.family : previous?.vehicleType;
+        if (libraryRecord.boardId !== undefined && libraryRecord.boardId !== image.boardId) {
+          throw new GcsError('CONFLICT', `Offline library package ${libraryRecord.target} ${libraryRecord.version} records board ID ${libraryRecord.boardId}, but the image header reports board ID ${image.boardId}. Refusing to use it.`);
+        }
+        if (declaredManufacturer && libraryRecord.manufacturer && norm(declaredManufacturer) !== norm(libraryRecord.manufacturer)) {
+          throw new GcsError('CONFLICT', `Selected package manufacturer '${declaredManufacturer}' does not match the offline library record manufacturer '${libraryRecord.manufacturer}' for this firmware digest. Refusing to use it.`);
+        }
+        if (declaredRevision && libraryRecord.hardwareRevision && norm(declaredRevision) !== norm(libraryRecord.hardwareRevision)) {
+          throw new GcsError('CONFLICT', `Selected package hardware revision '${declaredRevision}' does not match the offline library record revision '${libraryRecord.hardwareRevision}' for this firmware digest. Refusing to use it.`);
+        }
+        if (declaredVehicle && libraryRecord.vehicleType && norm(declaredVehicle) !== norm(libraryRecord.vehicleType)) {
+          throw new GcsError('CONFLICT', `Selected package vehicle type '${declaredVehicle}' does not match the offline library record vehicle type '${libraryRecord.vehicleType}' for this firmware digest. Refusing to use it.`);
+        }
+      }
       this.state = inspect ? 'inspecting' : 'flashing';
       // Persistent install session, recorded before erase so an interrupted serial
       // install is detected after an app restart (never auto-resumed).
@@ -641,9 +673,10 @@ export class Recovery {
             target: image.description ?? undefined,
             boardId: String(b?.boardId ?? previous!.boardId),
             controllerSerial: device.serialNumber,
-            // Application-mode serial is unknown while in the bootloader;
-            // backend verification records it on success.
-            applicationSerial: undefined,
+            // Application-mode identity captured before bootloader entry
+            // (when the caller supplied it); backend verification fills it
+            // in from observed evidence when absent.
+            applicationSerial: previous?.applicationSerial,
             firmwareSha256: digest,
             firmwareVersion: previous?.firmwareVersion,
             vehicleType: previous?.vehicleType,
@@ -724,6 +757,7 @@ export class Recovery {
         vehicleType: b?.family,
         manufacturer: b?.manufacturer,
         hardwareRevision: b?.hardwareRevision,
+        applicationSerial: b?.applicationSerial,
         stackHint: b?.stack,
       };
       this.state = matched ? 'matched' : 'review';

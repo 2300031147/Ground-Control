@@ -2,7 +2,7 @@ import type { Fields } from '../contracts.ts';
 import React, { useState } from 'react';
 import { Fields as FieldEditor, Section, station, useTask, download } from './Tools.tsx';
 import { px4Target } from '../planning/firmwareTargets.ts';
-import { compatibleLibraryQuery, libraryPackageMetaLabel } from '../planning/firmwareLibrary.ts';
+import { LibraryPackagePicker, type LibraryPackageSummary } from './LibraryPackagePicker.tsx';
 interface FirmwareLibraryProps {
   boardId: any;
   onPackage: (image: Fields, filename: string) => void;
@@ -23,29 +23,12 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
   const [version, setVersion] = useState(''),
     [release, setRelease] = useState('');
   const { run, busy, feedback } = useTask();
-  // Offline library (Prompt 14): cached packages for this board/stack, verified by
-  // the engine (SHA-256) before use — works without network.
-  const [offlinePkgs, setOfflinePkgs] = useState<Fields[]>([]);
-  const [offlineId, setOfflineId] = useState('');
-  React.useEffect(() => {
-    const libraryStack = px4 ? 'px4' : 'ardupilot';
-    const libraryTarget = px4 ? target?.name : model.board;
-    if (!libraryTarget) { setOfflinePkgs([]); return; }
-    let stale = false;
-    // Automatic suggestion: as soon as a controller is identified, offer the
-    // locally cached packages compatible with its board (and vehicle type),
-    // exact hardware-metadata matches ranked first by the engine.
-    const query = compatibleLibraryQuery({
-      stack: libraryStack,
-      target: libraryTarget,
-      ...(boardId > 0 ? { boardId } : {}),
-      ...(!px4 && model.family ? { vehicleType: model.family } : {}),
-    });
-    station(`firmware/library/compatible?${query}`)
-      .then((res: any) => { if (!stale) setOfflinePkgs(res?.packages ?? []); })
-      .catch(() => { if (!stale) setOfflinePkgs([]); });
-    return () => { stale = true; };
-  }, [px4, target?.name, model.board, boardId, model.family]);
+  // Offline library: shared picker (same component as the guided wizard), so
+  // board-ID-only "potential" matches require explicit printed-model
+  // confirmation here too, and verified/potential classification is identical
+  // in every workflow. Package bytes are fetched through the engine's
+  // verify-before-use endpoint (SHA-256 re-checked) and compatibility is
+  // enforced again by recovery inspect/prepare on the selected package.
   const live = React.useRef(true);
   React.useEffect(() => {
     live.current = true;
@@ -55,44 +38,30 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
   }, []);
   return (
     <Section title="">
-      {offlinePkgs.length > 0 && (
-        <div className="tool-row">
-          <label>
-            Compatible locally available firmware (offline library)
-            <select value={offlineId} disabled={busy} onChange={(e) => setOfflineId(e.target.value)}>
-              <option value="">Select cached package</option>
-              {offlinePkgs.map((p: any) => (
-                <option key={p.packageId} value={p.packageId}>
-                  {p.version} · {p.fileName}
-                  {libraryPackageMetaLabel(p) ? ` · ${libraryPackageMetaLabel(p)}` : ''}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            disabled={busy || !offlineId || !(boardId > 0)}
-            onClick={() =>
-              run(async () => {
-                const data = await station('firmware/library/package', { packageId: offlineId });
-                if (data.package.boardId !== undefined && data.package.boardId !== boardId)
-                  throw Error('Cached package board ID differs from the connected controller. Refusing to use it.');
-                if (!live.current) return;
-                onPackage(
-                  {
-                    base64: data.base64, boardId, sha256: data.package.sha256,
-                    version: data.package.version, family: data.package.vehicleType,
-                    manufacturer: data.package.manufacturer, hardwareRevision: data.package.hardwareRevision,
-                  },
-                  data.package.fileName,
-                );
-                return { source: 'offline library (SHA-256 verified)', boardId, sha256: data.package.sha256 };
-              })
-            }
-          >
-            Use offline package
-          </button>
-        </div>
-      )}
+      <LibraryPackagePicker
+        stack={px4 ? 'px4' : 'ardupilot'}
+        target={px4 ? (target?.name ?? '') : model.board}
+        {...(boardId > 0 ? { boardId } : {})}
+        {...(!px4 && model.family ? { vehicleType: model.family } : {})}
+        disabled={busy}
+        onUse={(pkg: LibraryPackageSummary) =>
+          run(async () => {
+            const data = await station('firmware/library/package', { packageId: pkg.packageId });
+            if (data.package.boardId !== undefined && boardId > 0 && data.package.boardId !== boardId)
+              throw Error('Cached package board ID differs from the connected controller. Refusing to use it.');
+            if (!live.current) return;
+            onPackage(
+              {
+                base64: data.base64, boardId, sha256: data.package.sha256,
+                version: data.package.version, family: data.package.vehicleType,
+                manufacturer: data.package.manufacturer, hardwareRevision: data.package.hardwareRevision,
+              },
+              data.package.fileName,
+            );
+            return { source: 'offline library (SHA-256 verified)', boardId, sha256: data.package.sha256 };
+          })
+        }
+      />
       <label>
         Firmware
         <select

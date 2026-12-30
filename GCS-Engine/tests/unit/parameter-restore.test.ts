@@ -171,7 +171,7 @@ describe('parameter backup firmware metadata (migration v2)', () => {
 
       const versions = (db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>)
         .map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
     } finally {
       storage.stop();
     }
@@ -407,6 +407,7 @@ describe('ParametersService guided restore (simulator harness)', () => {
           manufacturer: null,
           hardwareRevision: null,
           applicationSerial: null,
+          flashVerifiedAtMs: null,
           interruptedFromPhase: null,
           phase,
           verificationStatus,
@@ -443,6 +444,106 @@ describe('ParametersService guided restore (simulator harness)', () => {
       await expect(
         gcs.parameters.restoreBackup(key, 'cross-version', auth),
       ).rejects.toThrow(/Post-firmware restoration blocked/);
+
+      // Same-version reinstall: presenting a session makes it a
+      // post-installation restore that must be backend-verified.
+      const baseline = gcs.parameters.createBackup(key, 'same-version-baseline');
+      const baselinePreview = gcs.parameters.previewRestore(key, baseline.backupId);
+      await expect(
+        gcs.parameters.applyRestore(key, baseline.backupId, undefined, baselinePreview.revision, auth, {
+          installSessionId: 'session-unverified',
+        }),
+      ).rejects.toThrow(/not backend-verified/);
+
+      // Missing recorded firmware version + recorded serial: also requires binding.
+      repos.saveParameterBackup({
+        backupId: 'legacy-no-version',
+        vehicleKey: key,
+        label: 'legacy',
+        createdAtMs: Date.now(),
+        paramCount: 1,
+        params: { BATT_CAPACITY: { value: 5200, wireType: 9 } },
+        firmwareVersion: null,
+        firmwareFamily: 'ardupilot',
+        deviceSerial: 'USB-SER-42',
+      });
+      const legacyPreview = gcs.parameters.previewRestore(key, 'legacy-no-version', { deviceSerial: 'USB-SER-42' });
+      await expect(
+        gcs.parameters.applyRestore(key, 'legacy-no-version', ['BATT_CAPACITY'], legacyPreview.revision, auth, {
+          deviceSerial: 'USB-SER-42',
+        }),
+      ).rejects.toThrow(/version is not recorded/);
+    });
+  }, 20000);
+
+  it('backup recorded as belonging to an installation requires that verified session, even same-version and unpresented', async () => {
+    await runHarness(async ({ gcs, sim, key }) => {
+      const repos = new StorageRepositories(gcs.storage);
+      const seedSession = (sessionId: string, phase: string, verificationStatus: string | null) => {
+        repos.saveFirmwareInstallSession({
+          sessionId,
+          kind: 'serial',
+          stack: 'ardupilot',
+          target: null,
+          boardId: null,
+          controllerSerial: null,
+          firmwareSha256: 'a'.repeat(64),
+          firmwareVersion: null,
+          vehicleType: null,
+          manufacturer: null,
+          hardwareRevision: null,
+          applicationSerial: null,
+          flashVerifiedAtMs: null,
+          interruptedFromPhase: null,
+          phase,
+          verificationStatus,
+          lastError: null,
+          createdAtMs: Date.now(),
+          updatedAtMs: Date.now(),
+        });
+      };
+      seedSession('attached-unverified', 'restart-requested', 'flash-readback-verified');
+      seedSession('attached-verified', 'completed-verified', 'startup-verified:telemetry-backend');
+
+      const backup = gcs.parameters.createBackup(key, 'before-update');
+      // Binding to a non-existent install session (e.g. a recovery-session
+      // ID from another namespace) is rejected at attach time.
+      expect(() => gcs.parameters.attachBackupInstallSession(auth, key, backup.backupId, 'no-such-session'))
+        .toThrow(/not found/);
+      simSet(sim, 'BATT_CAPACITY', 6100);
+      expect((await gcs.parameters.syncParameters(key)).complete).toBe(true);
+      const preview = gcs.parameters.previewRestore(key, backup.backupId);
+
+      // Ordinary same-version restore with no installation association: allowed.
+      const ordinary = await gcs.parameters.applyRestore(key, backup.backupId, ['BATT_CAPACITY'], preview.revision, auth);
+      expect(ordinary.complete).toBe(true);
+
+      // Once the backup is recorded as belonging to an installation, binding
+      // is required even for a same-version reinstall and even when the
+      // caller does not present any session ID.
+      gcs.parameters.attachBackupInstallSession(auth, key, backup.backupId, 'attached-unverified');
+      simSet(sim, 'BATT_CAPACITY', 6100);
+      expect((await gcs.parameters.syncParameters(key)).complete).toBe(true);
+      const preview2 = gcs.parameters.previewRestore(key, backup.backupId);
+      await expect(
+        gcs.parameters.applyRestore(key, backup.backupId, ['BATT_CAPACITY'], preview2.revision, auth),
+      ).rejects.toThrow(/not backend-verified/);
+      expect(simGet(sim, 'BATT_CAPACITY')).toBe(6100);
+
+      // Presenting a different session than the recorded one: blocked.
+      await expect(
+        gcs.parameters.applyRestore(key, backup.backupId, ['BATT_CAPACITY'], preview2.revision, auth, {
+          installSessionId: 'attached-verified',
+        }),
+      ).rejects.toThrow(/does not match the session recorded on this backup/);
+
+      // With the recorded session backend-verified, restoration proceeds
+      // without the caller presenting a session (effective session comes
+      // from the backup record).
+      gcs.parameters.attachBackupInstallSession(auth, key, backup.backupId, 'attached-verified');
+      const bound = await gcs.parameters.applyRestore(key, backup.backupId, ['BATT_CAPACITY'], preview2.revision, auth);
+      expect(bound.complete).toBe(true);
+      expect(simGet(sim, 'BATT_CAPACITY')).toBe(5200);
     });
   }, 20000);
 

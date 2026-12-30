@@ -254,12 +254,16 @@ describe('findCompatible + groupedByTarget', () => {
     });
     const flightOnly = await svc.findCompatible({ stack: 'radiolink', target: 'CrossFlight', boardId: 3, vehicleType: 'Copter' });
     expect(flightOnly.map((p) => p.target)).toEqual(['CrossFlight']);
+    expect(flightOnly[0]!.matchClass).toBe('verified');
     const raceOnly = await svc.findCompatible({ stack: 'radiolink', target: 'CrossRace', boardId: 3, vehicleType: 'Copter' });
     expect(raceOnly.map((p) => p.target)).toEqual(['CrossRace']);
+    expect(raceOnly[0]!.matchClass).toBe('verified');
     // Target-less board-ID query (guided picker before model selection)
-    // still lists both; the operator chooses by displayed target name.
+    // still lists both as merely potential; the operator must confirm the
+    // exact printed model before using either.
     const boardOnly = await svc.findCompatible({ stack: 'radiolink', target: 'unknown', boardId: 3 });
     expect(boardOnly.map((p) => p.target).sort()).toEqual(['CrossFlight', 'CrossRace']);
+    expect(boardOnly.every((p) => p.matchClass === 'potential')).toBe(true);
     // Vehicle type still filters conflicting packages.
     const wrongVehicle = await svc.findCompatible({ stack: 'radiolink', target: 'CrossFlight', boardId: 3, vehicleType: 'Plane' });
     expect(wrongVehicle).toEqual([]);

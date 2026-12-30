@@ -14,6 +14,10 @@ export interface ParameterBackupRecord {
   firmwareFamily?: string | null;
   /** Physical controller USB serial captured at backup time; links backups across reconnects. */
   deviceSerial?: string | null;
+  /** Verified firmware installation this backup was captured for, when recorded. */
+  installSessionId?: string | null;
+  /** APJ board ID observed by the backend on the controller at backup time. */
+  boardId?: number | null;
 }
 
 export interface ParameterHistoryRecord {
@@ -51,6 +55,7 @@ export interface FirmwareInstallSessionRecord {
   manufacturer: string | null;
   hardwareRevision: string | null;
   applicationSerial: string | null;
+  flashVerifiedAtMs: number | null;
   interruptedFromPhase: string | null;
   phase: string;
   verificationStatus: string | null;
@@ -113,8 +118,8 @@ export class StorageRepositories implements FirmwareLibraryRepository {
   saveParameterBackup(rec: ParameterBackupRecord): void {
     const db = this.storage.getConnection();
     db.prepare(`
-      INSERT INTO parameter_backups (backup_id, vehicle_key, label, created_at_ms, param_count, payload_json, firmware_version, firmware_family, device_serial)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO parameter_backups (backup_id, vehicle_key, label, created_at_ms, param_count, payload_json, firmware_version, firmware_family, device_serial, install_session_id, board_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       rec.backupId,
       rec.vehicleKey,
@@ -125,13 +130,15 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       rec.firmwareVersion ?? null,
       rec.firmwareFamily ?? null,
       rec.deviceSerial ?? null,
+      rec.installSessionId ?? null,
+      rec.boardId ?? null,
     );
   }
 
   getParameterBackup(backupId: string): ParameterBackupRecord | null {
     const db = this.storage.getConnection();
     const row = db
-      .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, payload_json, firmware_version, firmware_family, device_serial FROM parameter_backups WHERE backup_id = ?')
+      .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, payload_json, firmware_version, firmware_family, device_serial, install_session_id, board_id FROM parameter_backups WHERE backup_id = ?')
       .get(backupId) as
       | {
           backup_id: string;
@@ -143,6 +150,8 @@ export class StorageRepositories implements FirmwareLibraryRepository {
           firmware_version?: string | null;
           firmware_family?: string | null;
           device_serial?: string | null;
+          install_session_id?: string | null;
+          board_id?: number | null;
         }
       | undefined;
     if (!row) return null;
@@ -156,6 +165,8 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       firmwareVersion: row.firmware_version ?? null,
       firmwareFamily: row.firmware_family ?? null,
       deviceSerial: row.device_serial ?? null,
+      installSessionId: row.install_session_id ?? null,
+      boardId: row.board_id ?? null,
     };
   }
 
@@ -164,10 +175,10 @@ export class StorageRepositories implements FirmwareLibraryRepository {
     const rows = (
       vehicleKey
         ? db
-            .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, firmware_version, firmware_family, device_serial FROM parameter_backups WHERE vehicle_key = ? ORDER BY created_at_ms DESC')
+            .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, firmware_version, firmware_family, device_serial, install_session_id, board_id FROM parameter_backups WHERE vehicle_key = ? ORDER BY created_at_ms DESC')
             .all(vehicleKey)
         : db
-            .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, firmware_version, firmware_family, device_serial FROM parameter_backups ORDER BY created_at_ms DESC')
+            .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, firmware_version, firmware_family, device_serial, install_session_id, board_id FROM parameter_backups ORDER BY created_at_ms DESC')
             .all()
     ) as Array<{
       backup_id: string;
@@ -178,6 +189,8 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       firmware_version?: string | null;
       firmware_family?: string | null;
       device_serial?: string | null;
+      install_session_id?: string | null;
+      board_id?: number | null;
     }>;
     return rows.map((r) => ({
       backupId: r.backup_id,
@@ -188,6 +201,8 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       firmwareVersion: r.firmware_version ?? null,
       firmwareFamily: r.firmware_family ?? null,
       deviceSerial: r.device_serial ?? null,
+      installSessionId: r.install_session_id ?? null,
+      boardId: r.board_id ?? null,
     }));
   }
 
@@ -195,7 +210,7 @@ export class StorageRepositories implements FirmwareLibraryRepository {
   listParameterBackupsByDevice(deviceSerial: string): Array<Omit<ParameterBackupRecord, 'params'>> {
     const db = this.storage.getConnection();
     const rows = db
-      .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, firmware_version, firmware_family, device_serial FROM parameter_backups WHERE lower(device_serial) = lower(?) ORDER BY created_at_ms DESC')
+      .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, firmware_version, firmware_family, device_serial, install_session_id, board_id FROM parameter_backups WHERE lower(device_serial) = lower(?) ORDER BY created_at_ms DESC')
       .all(deviceSerial) as Array<{
         backup_id: string;
         vehicle_key: string;
@@ -205,6 +220,8 @@ export class StorageRepositories implements FirmwareLibraryRepository {
         firmware_version?: string | null;
         firmware_family?: string | null;
         device_serial?: string | null;
+        install_session_id?: string | null;
+        board_id?: number | null;
       }>;
     return rows.map((r) => ({
       backupId: r.backup_id,
@@ -215,7 +232,16 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       firmwareVersion: r.firmware_version ?? null,
       firmwareFamily: r.firmware_family ?? null,
       deviceSerial: r.device_serial ?? null,
+      installSessionId: r.install_session_id ?? null,
+      boardId: r.board_id ?? null,
     }));
+  }
+
+  /** Record which firmware installation a backup belongs to (pre-update capture). */
+  updateParameterBackupInstallSession(backupId: string, installSessionId: string): void {
+    const db = this.storage.getConnection();
+    db.prepare('UPDATE parameter_backups SET install_session_id = ? WHERE backup_id = ?')
+      .run(installSessionId, backupId);
   }
 
   appendParameterHistory(entry: Omit<ParameterHistoryRecord, 'id'>): void {
@@ -447,9 +473,9 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       INSERT INTO firmware_install_sessions (
         session_id, kind, stack, target, board_id, controller_serial,
         firmware_sha256, firmware_version, vehicle_type, manufacturer, hardware_revision,
-        application_serial, interrupted_from_phase, phase, verification_status,
+        application_serial, flash_verified_at_ms, interrupted_from_phase, phase, verification_status,
         last_error, created_at_ms, updated_at_ms
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(session_id) DO UPDATE SET
         kind=excluded.kind,
         stack=excluded.stack,
@@ -462,6 +488,7 @@ export class StorageRepositories implements FirmwareLibraryRepository {
         manufacturer=excluded.manufacturer,
         hardware_revision=excluded.hardware_revision,
         application_serial=excluded.application_serial,
+        flash_verified_at_ms=excluded.flash_verified_at_ms,
         interrupted_from_phase=excluded.interrupted_from_phase,
         phase=excluded.phase,
         verification_status=excluded.verification_status,
@@ -480,6 +507,7 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       rec.manufacturer,
       rec.hardwareRevision,
       rec.applicationSerial,
+      rec.flashVerifiedAtMs,
       rec.interruptedFromPhase,
       rec.phase,
       rec.verificationStatus,
@@ -497,6 +525,7 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       lastError?: string | null;
       interruptedFromPhase?: string | null;
       applicationSerial?: string | null;
+      flashVerifiedAtMs?: number | null;
       updatedAtMs?: number;
     },
   ): void {
@@ -522,6 +551,10 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       sets.push('application_serial = ?');
       values.push(patch.applicationSerial);
     }
+    if (patch.flashVerifiedAtMs !== undefined) {
+      sets.push('flash_verified_at_ms = ?');
+      values.push(patch.flashVerifiedAtMs);
+    }
     sets.push('updated_at_ms = ?');
     values.push(patch.updatedAtMs ?? Date.now());
     values.push(sessionId);
@@ -535,7 +568,7 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       .prepare(`
         SELECT session_id, kind, stack, target, board_id, controller_serial,
           firmware_sha256, firmware_version, vehicle_type, manufacturer, hardware_revision,
-          application_serial, interrupted_from_phase, phase, verification_status,
+          application_serial, flash_verified_at_ms, interrupted_from_phase, phase, verification_status,
           last_error, created_at_ms, updated_at_ms
         FROM firmware_install_sessions WHERE session_id = ?
       `)
@@ -553,6 +586,7 @@ export class StorageRepositories implements FirmwareLibraryRepository {
           manufacturer: string | null;
           hardware_revision: string | null;
           application_serial: string | null;
+          flash_verified_at_ms: number | null;
           interrupted_from_phase: string | null;
           phase: string;
           verification_status: string | null;
@@ -573,7 +607,7 @@ export class StorageRepositories implements FirmwareLibraryRepository {
             .prepare(`
               SELECT session_id, kind, stack, target, board_id, controller_serial,
                 firmware_sha256, firmware_version, vehicle_type, manufacturer, hardware_revision,
-                application_serial, interrupted_from_phase, phase, verification_status,
+                application_serial, flash_verified_at_ms, interrupted_from_phase, phase, verification_status,
                 last_error, created_at_ms, updated_at_ms
               FROM firmware_install_sessions
               WHERE phase NOT IN ('completed-verified', 'failed-before-erase', 'cleared')
@@ -584,7 +618,7 @@ export class StorageRepositories implements FirmwareLibraryRepository {
             .prepare(`
               SELECT session_id, kind, stack, target, board_id, controller_serial,
                 firmware_sha256, firmware_version, vehicle_type, manufacturer, hardware_revision,
-                application_serial, interrupted_from_phase, phase, verification_status,
+                application_serial, flash_verified_at_ms, interrupted_from_phase, phase, verification_status,
                 last_error, created_at_ms, updated_at_ms
               FROM firmware_install_sessions
               ORDER BY created_at_ms DESC
@@ -603,6 +637,7 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       manufacturer: string | null;
       hardware_revision: string | null;
       application_serial: string | null;
+      flash_verified_at_ms: number | null;
       interrupted_from_phase: string | null;
       phase: string;
       verification_status: string | null;
@@ -715,6 +750,7 @@ function firmwareInstallSessionFromRow(row: {
   manufacturer: string | null;
   hardware_revision: string | null;
   application_serial: string | null;
+  flash_verified_at_ms: number | null;
   interrupted_from_phase: string | null;
   phase: string;
   verification_status: string | null;
@@ -735,6 +771,7 @@ function firmwareInstallSessionFromRow(row: {
     manufacturer: row.manufacturer ?? null,
     hardwareRevision: row.hardware_revision ?? null,
     applicationSerial: row.application_serial ?? null,
+    flashVerifiedAtMs: row.flash_verified_at_ms ?? null,
     interruptedFromPhase: row.interrupted_from_phase ?? null,
     phase: row.phase,
     verificationStatus: row.verification_status,

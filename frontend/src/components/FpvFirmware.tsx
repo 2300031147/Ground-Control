@@ -54,12 +54,12 @@ function CheckStartup({ installed }: { installed: Installed }) {
   // The backend verdict decides: an unverified response keeps the session
   // incomplete and is shown to the operator instead of assumed success.
   const completedSession = useRef<string | undefined>(undefined);
-  const [backendResult, setBackendResult] = useState<{ verified: boolean; detail?: string }>();
+  const [backendResult, setBackendResult] = useState<{ verified: boolean; detail?: string; matchLevel?: string }>();
   useEffect(() => {
     const sessionId = installed.installSessionId;
     if (!sessionId || !isStartupConfirmedStatus(message) || completedSession.current === sessionId) return;
     completedSession.current = sessionId;
-    void post<{ verified: boolean; detail?: string }>('firmware/install-sessions/verify-complete', { sessionId })
+    void post<{ verified: boolean; detail?: string; matchLevel?: string }>('firmware/install-sessions/verify-complete', { sessionId })
       .then((res) => {
         setBackendResult(res);
         if (!res?.verified) completedSession.current = undefined;
@@ -79,7 +79,7 @@ function CheckStartup({ installed }: { installed: Installed }) {
       {!message && discovery.data?.enabled === false &&
         <p role="alert">Enable USB auto-detection in Connections to check startup.</p>}
       {backendResult?.verified &&
-        <p role="status">Backend startup verification confirmed{backendResult.detail ? ` — ${backendResult.detail}` : ''}. Installation record completed.</p>}
+        <p role="status">Backend startup verification confirmed{backendResult.detail ? ` — ${backendResult.detail}` : ''}{backendResult.matchLevel ? ` (${backendResult.matchLevel} version match)` : ''}. Installation record completed.</p>}
       {backendResult && !backendResult.verified &&
         <p role="alert">Backend startup verification did not confirm completion: {backendResult.detail ?? 'unconfirmed'}. The installation record remains incomplete; do not fly until startup is confirmed.</p>}
       <p>Keep propulsion disconnected until you verify the board, settings and calibration.</p>
@@ -848,12 +848,14 @@ export default function FpvFirmware({ back }: { back: () => void }) {
   const [installed, setInstalled] = useState<Installed>();
   const [mspCheck, setMspCheck] = useState<{ expected: PostDfuMspContext; installSessionId?: string; restart: { bootRequested: boolean; bootAcknowledged: boolean; bootError?: string } }>();
   const completedMspSession = useRef<string | undefined>(undefined);
-  const [backendMsp, setBackendMsp] = useState<{ verified: boolean; detail?: string }>();
+  const [backendMsp, setBackendMsp] = useState<{ verified: boolean; detail?: string; matchLevel?: string }>();
+  const [mspVerifyTarget, setMspVerifyTarget] = useState<{ sessionId: string; port: string }>();
   const [startupOutcome, setStartupOutcome] = useState<EvaluatedMspStartup>();
   const [inavClassification, setInavClassification] = useState<InavOutcomeClassification>();
   const [step, setStep] = useState(0);
   const [status, setStatus] = useState({ label: '', percent: 0 });
   const { run, busy, feedback } = useTask();
+  const devices = useRead('recovery/devices', 1500);
   const lock = useRef<HTMLDialogElement>(null);
   const writing = busy && step === 3;
   function progress(label: string, percent: number) {
@@ -1027,7 +1029,8 @@ export default function FpvFirmware({ back }: { back: () => void }) {
             const sessionId = mspCheck?.installSessionId;
             if (sessionId && outcome?.state === 'confirmed' && portUsed && completedMspSession.current !== sessionId) {
               completedMspSession.current = sessionId;
-              void post<{ verified: boolean; detail?: string }>('firmware/install-sessions/verify-complete', {
+              setMspVerifyTarget({ sessionId, port: portUsed });
+              void post<{ verified: boolean; detail?: string; matchLevel?: string }>('firmware/install-sessions/verify-complete', {
                 sessionId, port: portUsed,
               }).then((res) => {
                 setBackendMsp(res);
@@ -1039,9 +1042,31 @@ export default function FpvFirmware({ back }: { back: () => void }) {
             }
           }} />
           {backendMsp?.verified &&
-            <p role="status">Backend startup verification confirmed{backendMsp.detail ? ` — ${backendMsp.detail}` : ''}. Installation record completed.</p>}
+            <p role="status">Backend startup verification confirmed{backendMsp.detail ? ` — ${backendMsp.detail}` : ''}{backendMsp.matchLevel ? ` (${backendMsp.matchLevel} version match)` : ''}. Installation record completed.</p>}
           {backendMsp && !backendMsp.verified &&
             <p role="alert">Backend startup verification did not confirm completion: {backendMsp.detail ?? 'unconfirmed'}. The installation record remains incomplete; do not fly until startup is confirmed.</p>}
+          {backendMsp && !backendMsp.verified && mspVerifyTarget && (() => {
+            const portSerial = (devices.data?.devices ?? []).find((d: any) => d.path === mspVerifyTarget.port)?.serialNumber;
+            return portSerial ? (
+              <button
+                disabled={busy}
+                onClick={() => run(async () => {
+                  completedMspSession.current = mspVerifyTarget.sessionId;
+                  const res = await post<{ verified: boolean; detail?: string; matchLevel?: string }>('firmware/install-sessions/verify-complete', {
+                    sessionId: mspVerifyTarget.sessionId, port: mspVerifyTarget.port,
+                    confirmApplicationSerial: portSerial, operatorConfirmedSerial: true,
+                  });
+                  setBackendMsp(res);
+                  if (!res?.verified) completedMspSession.current = undefined;
+                  return res?.verified
+                    ? 'Backend confirmed startup on the operator-confirmed controller identity.'
+                    : `Backend still did not confirm completion: ${res?.detail ?? 'unconfirmed'}`;
+                })}
+              >
+                Confirm serial {portSerial} on {mspVerifyTarget.port} is this controller
+              </button>
+            ) : null;
+          })()}
         </>
       ))}
       {step !== 3 && feedback}

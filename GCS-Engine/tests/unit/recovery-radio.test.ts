@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { deflateSync } from 'node:zlib';
 import { expect, it, vi } from 'vitest';
 import { Recovery } from '../../src/api/recovery.js';
 import type { GcsBackendApi } from '../../src/api/index.js';
@@ -20,6 +22,51 @@ it('refuses unguided CrossFlight installation before inspection, including a Win
   expect(flashFirmware).not.toHaveBeenCalled();
   expect(usbFirmwareModel({ path: 'COM7', pnpId: 'USB\\VID_8836&PID_1717' })).toBe('CrossFlight');
   expect(usbFirmwareModel({ path: '/dev/ttyACM0', friendlyName: 'ArduPilot Crossflight-BL' })).toBe('CrossFlight');
+});
+
+it('enforces offline library package identity in the backend at inspect', async () => {
+  const recovery = new Recovery();
+  const device = { path: 'COM6', serialNumber: 'abc', vendorId: '2dae', productId: '1058' };
+  const imageBytes = deflateSync(Buffer.from('firmware-bytes-for-test'));
+  const apj = Buffer.from(JSON.stringify({
+    board_id: 50,
+    mav_autopilot: 3,
+    format: 'apj',
+    image: imageBytes.toString('base64'),
+    image_size: Buffer.from('firmware-bytes-for-test').length,
+  }));
+  const sha256 = createHash('sha256').update(apj).digest('hex');
+  const record = (over: Record<string, unknown>) => ({
+    packageId: 'pkg-1', stack: 'ardupilot', target: 'Pixhawk4', version: '4.7.0',
+    boardId: 50, manufacturer: 'Holybro', hardwareRevision: 'rev2', vehicleType: 'Copter',
+    fileName: 'firmware.apj', sha256, byteCount: apj.length, storedPath: 'x', addedAtMs: 1, lastUsedAtMs: 1,
+    ...over,
+  });
+  const makeGcs = (pkg: unknown) => ({
+    vehicles: { listVehicles: () => [] },
+    connections: { listSerialDevices: async () => [device], serialInUse: () => false },
+    firmwareFlash: {
+      flashFirmware: vi.fn(async () => ({ crcVerified: true, boardRev: 2, blRev: 5, flashSize: 2097152 })),
+    },
+    firmwareLibrary: { list: async () => ({ packages: pkg ? [pkg] : [], totalBytes: 0, count: pkg ? 1 : 0 }) },
+  } as unknown as GcsBackendApi);
+  const body = (extra: Record<string, unknown>) => ({
+    port: device.path, boardId: 50, sha256, base64: apj.toString('base64'), confirmBench: true, ...extra,
+  });
+
+  // Recorded board ID disagrees with the image header: blocked in backend.
+  await expect(recovery.handle(makeGcs(record({ boardId: 999 })), 'POST inspect', body({})))
+    .rejects.toThrow(/records board ID 999.*reports board ID 50/);
+  // Client-declared manufacturer disagrees with the library record: blocked.
+  await expect(recovery.handle(makeGcs(record({})), 'POST inspect', body({ manufacturer: 'WrongCo' })))
+    .rejects.toThrow(/manufacturer 'WrongCo' does not match/);
+  // Client-declared hardware revision disagrees: blocked.
+  await expect(recovery.handle(makeGcs(record({})), 'POST inspect', body({ hardwareRevision: 'rev9' })))
+    .rejects.toThrow(/hardware revision 'rev9' does not match/);
+  // Agreeing declarations inspect successfully.
+  const ok = await recovery.handle(makeGcs(record({})), 'POST inspect',
+    body({ manufacturer: 'Holybro', hardwareRevision: 'rev2', family: 'Copter' }));
+  expect(ok).toMatchObject({ format: 'apj', sha256 });
 });
 
 it('requires independent USB, processor and flash geometry evidence for shared board ID 3', () => {

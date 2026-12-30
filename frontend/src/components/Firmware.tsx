@@ -44,6 +44,8 @@ interface Session {
   startedAt: number;
   /** Engine backup captured automatically before bootloader entry, when a running vehicle was connected. */
   preUpdateBackupId?: string;
+  /** Vehicle key the pre-update backup was captured under (for session binding after execute). */
+  backupVehicleKey?: string;
 }
 type Stage = { image: Package; review: Review; action: 'offer' | 'reinstall' | 'update' };
 const steps = ['Connect', 'Choose', 'Review', 'Install'];
@@ -162,6 +164,21 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
     (p: { linkId: string }) => p.linkId === controller?.identity.linkId,
   )?.path;
   const live = controller && linkedPath === device?.path ? controller : null;
+  // Remember the APPLICATION-mode USB serial while the vehicle is live, so
+  // inspection can record both identities (bootloader serial often differs).
+  const appSerialRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (live && device?.serialNumber) appSerialRef.current = device.serialNumber;
+  }, [live, device?.serialNumber]);
+  // Selecting a different device invalidates the captured application
+  // serial (it belonged to the previously selected controller).
+  const prevSelected = useRef(selected);
+  useEffect(() => {
+    if (prevSelected.current !== selected) {
+      appSerialRef.current = undefined;
+      prevSelected.current = selected;
+    }
+  }, [selected]);
   const hint = detectTarget(device ? live?.identity : controller?.identity, device);
   const restoredMatch = !!(restored && device && restored.device.serialNumber === device.serialNumber);
   const restoredRadioLinkModel =
@@ -200,14 +217,17 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
   const completedSessions = useRef(new Set<string>());
   // Backend startup verdict for the current install session. The frontend
   // telemetry check alone never completes a session or enables restoration.
-  const [backendVerified, setBackendVerified] = useState<{ sessionId: string; detail?: string } | null>(null);
+  const [backendVerified, setBackendVerified] = useState<{ sessionId: string; detail?: string; matchLevel?: string } | null>(null);
   const [backendUnverified, setBackendUnverified] = useState<{ sessionId: string; detail?: string } | null>(null);
-  const verifyWithBackend = (sessionId: string) => {
+  const verifyWithBackend = (sessionId: string, confirmSerial?: string) => {
     completedSessions.current.add(sessionId);
-    return post<{ verified: boolean; detail?: string }>('firmware/install-sessions/verify-complete', { sessionId })
+    return post<{ verified: boolean; detail?: string; matchLevel?: string }>('firmware/install-sessions/verify-complete', {
+      sessionId,
+      ...(confirmSerial ? { confirmApplicationSerial: confirmSerial, operatorConfirmedSerial: true } : {}),
+    })
       .then((res) => {
         if (res?.verified) {
-          setBackendVerified({ sessionId, detail: res.detail });
+          setBackendVerified({ sessionId, detail: res.detail, matchLevel: res.matchLevel });
           setBackendUnverified(null);
         } else {
           completedSessions.current.delete(sessionId);
@@ -344,8 +364,14 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
         radioLink: vendor,
         autoReboot: ar,
         ...(preUpdateBackupId ? { preUpdateBackupId } : {}),
+        ...(preUpdateBackupId && live ? { backupVehicleKey: live.identity.vehicleKey } : {}),
         startedAt: Date.now(),
       });
+      // NOTE: the backup is bound to the firmware *install* session after
+      // recovery/execute succeeds (that is when the backend creates the
+      // install-session record and returns its ID). Binding here with the
+      // recovery session ID from recovery/begin would point at a different
+      // record namespace and block restoration after a successful install.
     } catch (e) {
       warn(message(e));
     } finally {
@@ -474,6 +500,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
         stack: image.stack,
         ...(image.manufacturer ? { manufacturer: image.manufacturer } : {}),
         ...(image.hardwareRevision ? { hardwareRevision: image.hardwareRevision } : {}),
+        ...(appSerialRef.current ? { applicationSerial: appSerialRef.current } : {}),
         ...(probe.radioLink && { radioLink: {
           model: image.model, releaseId: image.sha256, confirmModelAndBootloader: true,
           ...(image.legacy && { confirmLegacy: true }),
@@ -535,8 +562,21 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
         throw Error('Complete internal and external flash verification was not confirmed.');
       active.current = '';
       const { base64, ...image } = stage.image;
-      finish({ serial: probe.serial, started: result.verifiedAt ?? Date.now(), image, restart: result,
+      finish({ serial: probe.serial,
+        ...(appSerialRef.current && appSerialRef.current !== probe.serial ? { serialAliases: [appSerialRef.current] } : {}),
+        started: result.verifiedAt ?? Date.now(), image, restart: result,
         installSessionId: result.installSessionId });
+      // Bind the pre-update backup to this firmware installation session so
+      // post-installation restoration requires the verified session + the
+      // same physical controller (including same-version reinstalls).
+      // Best-effort: the wizard also presents the session ID at restore time.
+      if (result.installSessionId && session?.preUpdateBackupId && session.backupVehicleKey) {
+        void vehicle(session.backupVehicleKey, 'parameters/backup-install-session', {
+          backupId: session.preUpdateBackupId,
+          installSessionId: result.installSessionId,
+          auth,
+        }).catch(() => undefined);
+      }
       setStage(undefined);
     } catch (e) {
       setStage(undefined);
@@ -992,7 +1032,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
             <p role="alert">Enable USB auto-detection in Connections to verify the running version.</p>
           )}
           {backendVerified && backendVerified.sessionId === installed.installSessionId && (
-            <p role="status">Backend startup verification confirmed{backendVerified.detail ? ` — ${backendVerified.detail}` : ''}. Installation record completed.</p>
+            <p role="status">Backend startup verification confirmed{backendVerified.detail ? ` — ${backendVerified.detail}` : ''}{backendVerified.matchLevel ? ` (${backendVerified.matchLevel} version match)` : ''}. Installation record completed.</p>
           )}
           {backendUnverified && backendUnverified.sessionId === installed.installSessionId && (
             <p role="alert">
@@ -1000,11 +1040,30 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
               The installation record remains incomplete and configuration restoration stays disabled.
             </p>
           )}
-          {installed.installSessionId && isStartupConfirmedStatus(reboot) && !backendVerified && (
+          {installed.installSessionId && !backendVerified && (
             <div className="tool-row">
               <button onClick={() => void verifyWithBackend(installed.installSessionId!).catch(() => undefined)}>
                 Verify startup with backend
               </button>
+              {/* Changed-serial resolution must be reachable even when the
+                  frontend reboot check cannot confirm (it requires the
+                  recorded serial): offer one explicit confirmation per
+                  other detected serial; the backend still requires fresh
+                  version/board evidence on that exact identity. */}
+              {(() => {
+                const recorded = [installed.serial, ...(installed.serialAliases ?? [])].map((s) => s.toLowerCase());
+                const candidates = ports.filter(
+                  (d) => d.serialNumber && !recorded.includes(d.serialNumber.toLowerCase()),
+                );
+                return candidates.map((c) => (
+                  <button
+                    key={c.path}
+                    onClick={() => void verifyWithBackend(installed.installSessionId!, c.serialNumber).catch(() => undefined)}
+                  >
+                    Confirm serial {c.serialNumber} on {c.path} is this controller
+                  </button>
+                ));
+              })()}
             </div>
           )}
           {(reboot || restartOverdue) && <div><button onClick={reset}>Close</button></div>}

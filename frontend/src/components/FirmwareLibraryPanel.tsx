@@ -51,22 +51,35 @@ function InterruptedSessionRecovery({ session: s }: { session: any }) {
   const [probeNote, setProbeNote] = useState('');
   const [probeConfirmed, setProbeConfirmed] = useState(false);
   const [dismissChecked, setDismissChecked] = useState(false);
+  const [serialConfirmed, setSerialConfirmed] = useState(false);
   const { run, busy, feedback } = useTask();
 
-  const recordedSerial: string = s.controllerSerial ?? '';
+  const recordedSerials: string[] = [s.controllerSerial, s.applicationSerial].filter(Boolean);
+  const recordedSerial: string = recordedSerials.join(' / ');
   const deviceList: Device[] = (devices.data?.devices as Device[] | undefined) ?? [];
-  const matchingDevices = recordedSerial
-    ? deviceList.filter((d) => d.serialNumber === recordedSerial)
+  const matchingDevices = recordedSerials.length
+    ? deviceList.filter((d) => recordedSerials.includes(d.serialNumber))
     : [];
   const firstMatch = matchingDevices[0];
   const isMsp = s.stack === 'betaflight' || s.stack === 'inav';
-  const identityOk = assessment?.identityStatus === 'matched' || assessment?.identityStatus === 'not-recorded';
+  const identityOk = assessment?.identityStatus === 'matched' || assessment?.identityStatus === 'not-recorded' ||
+    assessment?.identityStatus === 'confirmed-changed';
 
   // MAVLink stacks: startup verification is fresh telemetry on the recorded
   // serial reporting the expected version/board (same check as the install flow).
   const boardNum = Number(s.boardId);
   const installedFromSession: Installed = {
-    serial: recordedSerial,
+    serial: recordedSerials[0] ?? '',
+    // An operator-confirmed changed serial counts as a recorded alias so the
+    // frontend telemetry check can confirm on the new identity (the backend
+    // still requires its own fresh evidence before completing).
+    serialAliases: [
+      ...recordedSerials.slice(1),
+      ...(presented.trim() && serialConfirmed &&
+        !recordedSerials.some((r) => r.toLowerCase() === presented.trim().toLowerCase())
+        ? [presented.trim()]
+        : []),
+    ],
     started: 0,
     image: {
       sha256: String(s.firmwareSha256 ?? ''),
@@ -80,7 +93,7 @@ function InterruptedSessionRecovery({ session: s }: { session: any }) {
       boardId: Number.isFinite(boardNum) ? boardNum : 0,
     },
   };
-  const telemetryMessage = !isMsp && assessment?.action === 'verify-startup' && recordedSerial
+  const telemetryMessage = !isMsp && assessment?.action === 'verify-startup' && recordedSerials.length
     ? rebootStatus(
         installedFromSession,
         deviceList,
@@ -89,13 +102,19 @@ function InterruptedSessionRecovery({ session: s }: { session: any }) {
       )
     : null;
   const telemetryConfirmed = isStartupConfirmedStatus(telemetryMessage);
-  const canComplete = !!assessment?.canCompleteOnStartupVerification && (isMsp ? probeConfirmed : telemetryConfirmed);
+  const needsSerialConfirm = !!presented.trim() && recordedSerials.length > 0 &&
+    !recordedSerials.some((r) => r.toLowerCase() === presented.trim().toLowerCase());
+  const canComplete = !!assessment?.canCompleteOnStartupVerification && (isMsp ? probeConfirmed : telemetryConfirmed) &&
+    (!needsSerialConfirm || serialConfirmed);
 
   const assess = () =>
     run(async () => {
       const res = await post<any>('firmware/install-sessions/assess', {
         sessionId: s.sessionId,
         ...(presented.trim() ? { controllerSerial: presented.trim() } : {}),
+        // Explicit operator confirmation that the presented (changed) serial
+        // is the same physical controller — without it the backend blocks.
+        ...(needsSerialConfirm && serialConfirmed ? { operatorConfirmedSerial: true } : {}),
       });
       setAssessment(res);
       return `Identity: ${res.identityStatus}. Recommended: ${res.action}.`;
@@ -151,9 +170,13 @@ function InterruptedSessionRecovery({ session: s }: { session: any }) {
       // Backend verification gathers its own fresh evidence (telemetry or a
       // backend MSP probe on this port) — a frontend assertion alone never
       // completes the session.
+      const confirmSerial = presented.trim() &&
+        !recordedSerials.some((r) => r.toLowerCase() === presented.trim().toLowerCase())
+        ? presented.trim() : undefined;
       const res = await post<{ verified: boolean; detail?: string }>('firmware/install-sessions/verify-complete', {
         sessionId: s.sessionId,
         ...(isMsp && probePort ? { port: probePort } : {}),
+        ...(confirmSerial ? { confirmApplicationSerial: confirmSerial, operatorConfirmedSerial: true } : {}),
       });
       if (!res.verified) {
         throw Error(`Backend startup verification did not confirm completion: ${res.detail ?? 'unconfirmed'}`);
@@ -178,7 +201,7 @@ function InterruptedSessionRecovery({ session: s }: { session: any }) {
           Step 1 · Review the interrupted install: {s.stack} {s.firmwareVersion ?? ''} · {s.target ?? 'target unknown'} ·
           phase {s.phase}
         </strong>{' '}
-        · controller serial {s.controllerSerial ?? 'not recorded'} · firmware SHA-256{' '}
+        · controller serial {recordedSerial || 'not recorded'} · firmware SHA-256{' '}
         <code>{String(s.firmwareSha256).slice(0, 12)}…</code>
         {s.verificationStatus ? ` · recorded verification: ${s.verificationStatus}` : ''}
         {s.lastError ? ` · last error: ${s.lastError}` : ''}
@@ -191,7 +214,7 @@ function InterruptedSessionRecovery({ session: s }: { session: any }) {
           ? 'Multiple connected controllers report the recorded serial — disconnect the extras; identity will not be guessed.'
           : matchingDevices.length === 1 && firstMatch
             ? `Detected on ${firstMatch.path}${firstMatch.locationId ? ` · USB topology ${firstMatch.locationId}` : ''}${firstMatch.pnpId ? ` · ${firstMatch.pnpId}` : ''}.`
-            : recordedSerial
+            : recordedSerials.length
               ? 'The recorded controller is not currently detected.'
               : 'No serial was recorded for this session.'}
       </p>
@@ -207,6 +230,12 @@ function InterruptedSessionRecovery({ session: s }: { session: any }) {
         </label>
         <button disabled={busy} onClick={assess}>Check identity &amp; assess recovery</button>
       </div>
+      {needsSerialConfirm && (
+        <label>
+          <input type="checkbox" checked={serialConfirmed} onChange={(e) => setSerialConfirmed(e.target.checked)} />
+          I confirm serial {presented.trim()} is the same physical controller (its USB serial changed across reboot)
+        </label>
+      )}
 
       {assessment && (
         <>

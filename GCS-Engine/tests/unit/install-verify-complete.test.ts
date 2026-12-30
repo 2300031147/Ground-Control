@@ -28,8 +28,17 @@ describe('install-sessions backend verification routes', () => {
     return { status: res.status, json };
   };
   const begin = async (extra: Record<string, unknown>) => {
-    const { json } = await post('/firmware/install-sessions', { kind: 'serial', firmwareSha256: SHA, ...extra });
-    return json.sessionId as string;
+    const { __skipPhase, ...rest } = extra as Record<string, unknown> & { __skipPhase?: boolean };
+    const { json } = await post('/firmware/install-sessions', { kind: 'serial', firmwareSha256: SHA, ...rest });
+    const sessionId = json.sessionId as string;
+    // Programming completion is required before startup verification:
+    // simulate the completed flash-readback phase unless opted out.
+    if (!__skipPhase) {
+      await post('/firmware/install-sessions/phase', {
+        sessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
+      });
+    }
+    return sessionId;
   };
 
   beforeAll(async () => {
@@ -79,6 +88,38 @@ describe('install-sessions backend verification routes', () => {
     expect(json.verified).toBe(false);
     expect(json.kind).toBe('telemetry');
     expect(json.detail).toMatch(/recorded controller serial/);
+  });
+
+  it('startup verification requires a completed programming phase', async () => {
+    const sessionId = await begin({
+      stack: 'ardupilot', controllerSerial: 'SER-1', firmwareVersion: '4.7.0', boardId: '50', __skipPhase: true,
+    });
+    const { json } = await post('/firmware/install-sessions/verify-complete', { sessionId });
+    expect(json.verified).toBe(false);
+    expect(json.detail).toMatch(/No completed flash-verification phase/);
+    expect(gcs.installSessions.listIncomplete().map((s) => s.sessionId)).toContain(sessionId);
+  });
+
+  it('restart-requested sessions marked interrupted by a GCS restart can still verify; interrupted programming cannot', async () => {
+    // Programming finished (restart-requested), then the app restarted and
+    // the startup scan marked the session 'interrupted' preserving the
+    // reached phase. Verification must judge by the effective phase: the
+    // gate passes and only the missing live vehicle blocks confirmation.
+    const done = await begin({ stack: 'ardupilot', controllerSerial: 'SER-RESTART', firmwareVersion: '4.7.0', boardId: '50' });
+    const midWrite = await begin({
+      stack: 'ardupilot', controllerSerial: 'SER-MIDWRITE', firmwareVersion: '4.7.0', boardId: '50', __skipPhase: true,
+    });
+    await post('/firmware/install-sessions/phase', { sessionId: midWrite, phase: 'programming' });
+    gcs.installSessions.detectInterrupted(Date.now(), 0);
+
+    const doneCheck = await post('/firmware/install-sessions/verify-complete', { sessionId: done });
+    expect(doneCheck.json.verified).toBe(false);
+    expect(doneCheck.json.detail).toMatch(/recorded controller serial/);
+    expect(doneCheck.json.detail).not.toMatch(/No completed flash-verification phase/);
+
+    const midCheck = await post('/firmware/install-sessions/verify-complete', { sessionId: midWrite });
+    expect(midCheck.json.verified).toBe(false);
+    expect(midCheck.json.detail).toMatch(/No completed flash-verification phase.*effective phase: programming/);
   });
 
   it('verify-complete for MSP stacks requires a port for the backend probe', async () => {

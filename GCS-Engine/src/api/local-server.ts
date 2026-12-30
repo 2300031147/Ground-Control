@@ -18,6 +18,7 @@ import { probeInavStartup } from '../services/firmware-flash/inav-probe.js';
 import {
   beginFirmwareInstallSessionSchema,
   canonicalFirmwareVersion,
+  effectiveInstallPhase,
   sessionSerialMatches,
   updateFirmwareInstallSessionSchema,
 } from '../services/firmware-flash/install-sessions.js';
@@ -260,38 +261,76 @@ export class LocalApiServer {
    * MSP probe, or a serial-bootloader device scan) and only then completes
    * the session. A frontend-asserted status string is never accepted.
    */
-  private async verifyInstallStartup(sessionId: string, port?: string) {
+  private async verifyInstallStartup(
+    sessionId: string,
+    port?: string,
+    confirm?: { serial: string; operatorConfirmed: true },
+  ) {
     const rec = this.gcs.installSessions.assertResumable(sessionId, {});
     const stack = rec.stack.toLowerCase();
     const checks: Record<string, boolean> = {};
+    // Exact-build vs release-series verification level, set by the branch
+    // that gathered the evidence before calling succeed().
+    let matchLevel: 'exact' | 'series' | 'none' = 'none';
     const done = (kind: string) =>
       this.gcs.installSessions.completeWithStartupVerification(
         sessionId,
         rec.controllerSerial ? { controllerSerial: rec.controllerSerial } : {},
-        `startup-verified:${kind}-backend`,
+        `startup-verified:${kind}-backend:${matchLevel}`,
       );
     const succeed = (kind: string, detail: string) => ({
-      verified: true, kind, detail, checks,
+      verified: true, kind, detail, checks, matchLevel,
       completion: done(kind),
     });
-    const fail = (kind: string, detail: string) => ({ verified: false, kind, detail, checks, completion: null });
+    const fail = (kind: string, detail: string) => ({ verified: false, kind, detail, checks, matchLevel, completion: null });
+    // Programming must have completed successfully (restart-requested phase
+    // with its completion timestamp) before any startup evidence is
+    // accepted. Legacy sessions without the timestamp stay unconfirmed.
+    // After a GCS restart the session may be marked 'interrupted' with the
+    // reached phase preserved in interruptedFromPhase: judge by the
+    // EFFECTIVE phase so a restart-requested install can still complete
+    // verification, while interrupted programming still cannot.
+    const effectivePhase = effectiveInstallPhase(rec);
+    if (effectivePhase !== 'restart-requested' || rec.flashVerifiedAtMs === null) {
+      const gateKind = rec.kind === 'dfu-bootloader' ? 'serial-bootloader'
+        : stack === 'betaflight' || stack === 'inav' ? 'msp' : 'telemetry';
+      return fail(
+        gateKind,
+        `No completed flash-verification phase is recorded (phase: ${rec.phase}, effective phase: ${effectivePhase}, programming-completion timestamp: ${rec.flashVerifiedAtMs ?? 'missing'}); startup verification requires successful programming followed by fresh telemetry or MSP evidence.`,
+      );
+    }
     const devices = await this.gcs.connections.listSerialDevices().catch(() => []);
     const serialForPath = (p: string | undefined) =>
       p ? devices.find((d) => d.path === p)?.serialNumber : undefined;
-    const versionOf = (formatted?: string | null) => formatted?.match(/\d+\.\d+\.\d+/)?.[0];
     // Canonical version identity (shared with install sessions): release
     // series plus prerelease kind. Sessions store the exact reviewed
     // string; comparison canonicalizes both sides.
     const canonicalVersion = canonicalFirmwareVersion;
     const expectedVersion = canonicalVersion(rec.firmwareVersion);
-    // MSP_FC_VERSION carries only the release series; a prerelease tag in
-    // the expectation must additionally appear in the reported build info.
-    const mspVersionMatches = (reported?: string | null, buildInfo?: string | null) => {
-      if (!expectedVersion || !reported) return false;
-      if (canonicalVersion(reported) === expectedVersion) return true;
-      const tag = expectedVersion.split('-')[1];
-      return !!tag && versionOf(reported) === versionOf(expectedVersion) &&
-        !!buildInfo?.toLowerCase().includes(tag);
+    // Exact version string: series plus the FULL prerelease tag
+    // ('4.7.3-beta1'), with '-official' collapsing to the bare series.
+    // Tag separators are normalized away ('beta.1' ≡ 'beta1' ≡ 'beta-1')
+    // and a missing dash ('4.7.3beta1', as some telemetry reports) is
+    // accepted, so exact matching is consistent with
+    // canonicalFirmwareVersion's series+kind comparison.
+    const exactVersionOf = (raw?: string | null) => {
+      const m = raw?.match(/(\d+\.\d+\.\d+)(?:-?([A-Za-z][0-9A-Za-z.-]*))?/);
+      if (!m) return undefined;
+      const tag = m[2]?.toLowerCase().replace(/[.-]+/g, '');
+      return tag && tag !== 'official' ? `${m[1]}-${tag}` : m[1];
+    };
+    const expectedExact = exactVersionOf(rec.firmwareVersion);
+    // Distinguish exact-build verification from release-series-only
+    // verification. MSP_FC_VERSION carries only the series, so for MSP a
+    // prerelease tag must additionally appear verbatim in build info to
+    // count as exact; otherwise a series+kind match is reported 'series'.
+    const versionMatchLevelFor = (reported?: string | null, buildInfo?: string | null) => {
+      if (!expectedVersion || !expectedExact || !reported) return 'none' as const;
+      if (exactVersionOf(reported) === expectedExact) return 'exact' as const;
+      if (canonicalVersion(reported) !== expectedVersion) return 'none' as const;
+      const tag = expectedExact.split('-')[1];
+      if (tag && buildInfo?.toLowerCase().includes(tag.toLowerCase())) return 'exact' as const;
+      return 'series' as const;
     };
 
     if (stack === 'betaflight' || stack === 'inav') {
@@ -310,7 +349,16 @@ export class LocalApiServer {
       }
       checks.serialMatchesSession = sessionSerialMatches(rec, serialForPath(port));
       if (!checks.serialMatchesSession) {
-        return fail(kind, `Port ${port} does not belong to the recorded controller serial.`);
+        // Changed-serial resolution: only an explicit operator confirmation
+        // naming THIS port's serial may bind the new identity.
+        const portSerial = serialForPath(port);
+        if (confirm && portSerial && !sessionSerialMatches(rec, portSerial) &&
+            portSerial.toLowerCase() === confirm.serial.trim().toLowerCase()) {
+          checks.serialMatchesSession = true;
+          checks.serialConfirmedByOperator = true;
+        } else {
+          return fail(kind, `Port ${port} does not belong to the recorded controller serial.`);
+        }
       }
       if (stack === 'betaflight') {
         const probe = await probeMspStartup({
@@ -321,7 +369,9 @@ export class LocalApiServer {
         });
         checks.responded = probe.responded;
         checks.variantMatches = probe.variant === 'BTFL';
-        checks.versionMatches = mspVersionMatches(probe.version, probe.buildInfo);
+        matchLevel = versionMatchLevelFor(probe.version, probe.buildInfo);
+        checks.versionMatches = matchLevel !== 'none';
+        checks.versionExact = matchLevel === 'exact';
         checks.targetMatches = [probe.targetName, probe.boardName]
           .some((t) => t?.toUpperCase() === rec.target!.toUpperCase());
         if (!checks.variantMatches || !checks.versionMatches || !checks.targetMatches) {
@@ -341,7 +391,9 @@ export class LocalApiServer {
       });
       checks.responded = probe.responded;
       checks.firmwareConfirmed = probe.firmware.status === 'confirmed';
-      checks.versionMatches = mspVersionMatches(probe.firmware.version, probe.firmware.buildInfo);
+      matchLevel = versionMatchLevelFor(probe.firmware.version, probe.firmware.buildInfo);
+      checks.versionMatches = matchLevel !== 'none';
+      checks.versionExact = matchLevel === 'exact';
       checks.boardMatches = rec.boardId
         ? !!probe.firmware.boardId && probe.firmware.boardId.toUpperCase() === rec.boardId.toUpperCase()
         : true;
@@ -383,6 +435,8 @@ export class LocalApiServer {
         if (!checks.boardMatches) {
           return fail(kind, `Restored bootloader reports board ID ${info.boardId}, expected ${rec.boardId ?? 'recorded board'}.`);
         }
+        matchLevel = 'exact';
+        checks.versionExact = true;
         this.gcs.installSessions.noteApplicationSerial(sessionId, device.serialNumber);
         return succeed(kind, `Restored bootloader answered on ${device.path}: board ${info.boardId}, rev ${info.boardRev}, flash ${info.flashSize} bytes.`);
       } catch (e) {
@@ -406,21 +460,42 @@ export class LocalApiServer {
     }
     const candidates = vehicles.filter((v) => sessionSerialMatches(rec, liveSerialOf(v.identity.linkId)));
     checks.liveVehicleOnRecordedSerial = candidates.length === 1;
+    let vehicle = candidates[0]!;
     if (candidates.length !== 1) {
-      return fail(kind, 'No live telemetry vehicle is bound to the recorded controller serial.');
+      // Changed-serial resolution via topology/operator confirmation: the
+      // operator-confirmed serial must uniquely identify one live vehicle
+      // while NO recorded identity matches any live vehicle.
+      const confirmed = confirm && candidates.length === 0
+        ? vehicles.filter((v) => {
+            const s = liveSerialOf(v.identity.linkId);
+            return !!s && !sessionSerialMatches(rec, s) &&
+              s.toLowerCase() === confirm.serial.trim().toLowerCase();
+          })
+        : [];
+      if (confirmed.length === 1) {
+        vehicle = confirmed[0]!;
+        checks.serialConfirmedByOperator = true;
+      } else {
+        return fail(kind, 'No live telemetry vehicle is bound to the recorded controller serial. If the USB serial changed across reboot, confirm the new serial explicitly to bind it.');
+      }
     }
-    const vehicle = candidates[0]!;
     checks.connected = vehicle.connectionStatus === 'connected' && vehicle.heartbeatAgeMs < 20000;
-    checks.freshSession = vehicle.firstSeenAtMs >= rec.updatedAtMs - 60000;
+    // Fresh post-reboot telemetry only: the vehicle session must have
+    // first appeared AFTER programming completed (flashVerifiedAtMs,
+    // stamped when the session entered restart-requested; presence is
+    // guaranteed by the programming-phase gate above).
+    const freshThreshold = rec.flashVerifiedAtMs!;
+    checks.freshSession = vehicle.firstSeenAtMs >= freshThreshold;
     const family = vehicle.identity.firmwareFamily?.toLowerCase();
     checks.familyMatches = stack === 'radiolink'
       ? family === 'radiolink' || family === 'ardupilot'
       : family === stack;
-    // Exact firmware version is required: a session that recorded no
-    // version can never be confirmed by telemetry alone.
-    checks.versionMatches = expectedVersion
-      ? canonicalVersion(vehicle.identity.firmwareVersion?.formatted) === expectedVersion
-      : false;
+    // Firmware version is required: a session that recorded no version
+    // can never be confirmed by telemetry alone. The match level
+    // distinguishes exact-build from release-series evidence.
+    matchLevel = versionMatchLevelFor(vehicle.identity.firmwareVersion?.formatted);
+    checks.versionMatches = matchLevel !== 'none';
+    checks.versionExact = matchLevel === 'exact';
     const expectedBoard = rec.boardId ? Number(rec.boardId) : undefined;
     const reportedBoard = vehicle.identity.hardware?.apjBoardId;
     // ArduPilot telemetry reports the APJ board ID, so it must match the
@@ -435,7 +510,7 @@ export class LocalApiServer {
     this.gcs.installSessions.noteApplicationSerial(sessionId, liveSerialOf(vehicle.identity.linkId));
     return succeed(
       kind,
-      `Telemetry confirmed ${family} ${vehicle.identity.firmwareVersion?.formatted ?? ''} on serial ${liveSerialOf(vehicle.identity.linkId) ?? rec.controllerSerial}.`,
+      `Telemetry confirmed ${family} ${vehicle.identity.firmwareVersion?.formatted ?? ''} on serial ${liveSerialOf(vehicle.identity.linkId) ?? rec.controllerSerial} (${matchLevel} version match).`,
     );
   }
 
@@ -566,10 +641,12 @@ export class LocalApiServer {
           sessionId: z.uuid(),
           controllerSerial: z.string().max(128).optional(),
           boardId: z.union([z.string().max(64), z.number().int().positive()]).optional(),
+          operatorConfirmedSerial: z.literal(true).optional(),
         }).parse(await this.readJsonBody(req));
         this.sendJson(res, 200, this.gcs.installSessions.assessRecovery(body.sessionId, {
           ...(body.controllerSerial ? { controllerSerial: body.controllerSerial } : {}),
           ...(body.boardId !== undefined ? { boardId: body.boardId } : {}),
+          ...(body.operatorConfirmedSerial ? { operatorConfirmedSerial: true } : {}),
         }));
         return;
       }
@@ -583,8 +660,19 @@ export class LocalApiServer {
           controllerSerial: z.string().max(128).optional(),
           boardId: z.union([z.string().max(64), z.number().int().positive()]).optional(),
           verificationStatus: z.string().max(256).optional(),
+          // Operator-confirmed changed USB identity: only accepted when the
+          // presented serial uniquely matches one live device/vehicle and
+          // no recorded identity matches anything.
+          confirmApplicationSerial: z.string().trim().min(1).max(128).optional(),
+          operatorConfirmedSerial: z.literal(true).optional(),
         }).parse(await this.readJsonBody(req));
-        this.sendJson(res, 200, await this.verifyInstallStartup(body.sessionId, body.port));
+        this.sendJson(res, 200, await this.verifyInstallStartup(
+          body.sessionId,
+          body.port,
+          body.confirmApplicationSerial && body.operatorConfirmedSerial === true
+            ? { serial: body.confirmApplicationSerial, operatorConfirmed: true as const }
+            : undefined,
+        ));
         return;
       }
       if (method === 'POST' && p === '/api/firmware/install-sessions/dismiss') {
@@ -676,9 +764,9 @@ export class LocalApiServer {
             const { family, boardId } = body as { family?: string; boardId?: number };
             const img = await stableImage({
               family, board, boardId, version,
-            }) as { url: string; sha256: string; base64: string };
+            }) as { url: string; sha256: string; base64: string; version?: string };
             this.sendJson(res, 201, await library.importBase64({
-              stack: 'ardupilot', target: board, version, boardId,
+              stack: 'ardupilot', target: board, version: img.version ?? version, boardId,
               ...(family ? { vehicleType: family } : {}),
               fileName: `${board}.apj`, base64: img.base64, sha256: img.sha256, sourceUrl: img.url,
             }));
@@ -713,6 +801,7 @@ export class LocalApiServer {
             };
             this.sendJson(res, 201, await library.importBase64({
               stack: 'radiolink', manufacturer: 'RadioLink', target: pkg.model, version: pkg.version, boardId: 3,
+              vehicleType: pkg.family,
               fileName: `${pkg.model}-${pkg.family}.apj`, base64: pkg.base64, sha256: pkg.sha256,
               ...(slug[pkg.model] ? { sourceUrl: `https://www.radiolink.com/${slug[pkg.model]}_firmware` } : {}),
             }));
@@ -1083,6 +1172,16 @@ export class LocalApiServer {
           const label = typeof body.label === 'string' ? body.label : 'snapshot';
           const deviceSerial = typeof body.deviceSerial === 'string' && body.deviceSerial ? body.deviceSerial : undefined;
           this.sendJson(res, 201, this.gcs.parameters.createBackup(vKey, label, deviceSerial ? { deviceSerial } : undefined));
+          return;
+        }
+        if (method === 'POST' && subPath === 'parameters/backup-install-session') {
+          const body = z.object({
+            backupId: z.string().min(1),
+            installSessionId: z.uuid(),
+            auth: AuthSchema,
+          }).parse(await this.readJsonBody(req));
+          this.gcs.parameters.attachBackupInstallSession(body.auth, vKey, body.backupId, body.installSessionId);
+          this.sendJson(res, 200, { attached: true, backupId: body.backupId, installSessionId: body.installSessionId });
           return;
         }
         if (method === 'POST' && subPath === 'parameters/restore') {

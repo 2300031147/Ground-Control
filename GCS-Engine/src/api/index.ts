@@ -165,6 +165,7 @@ export interface ParameterServiceApi {
   listBackupsForDevice(deviceSerial: string): Array<Omit<ParameterBackupRecord, 'params'>>;
   compareParameters(a: { vehicleKey?: VehicleKey; backupId?: string }, b: { vehicleKey?: VehicleKey; backupId?: string }): ParameterDiffEntry[];
   restoreBackup(vehicleKey: VehicleKey, backupId: string, auth: AuthorizationContext, deviceSerial?: string, installSessionId?: string): Promise<{ restored: string[]; skippedReadOnly: string[]; skippedExcluded: string[]; failed: Array<{ name: string; error: string }> }>;
+  attachBackupInstallSession(auth: AuthorizationContext, vehicleKey: VehicleKey, backupId: string, installSessionId: string): void;
   previewRestore: ParameterService['previewRestore'];
   applyRestore: ParameterService['applyRestore'];
   getHistory(vehicleKey: VehicleKey, paramName?: string): ParameterHistoryRecord[];

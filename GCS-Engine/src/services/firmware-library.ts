@@ -652,7 +652,9 @@ export class FirmwareLibraryService {
     return { totalBytes, count: packages.length, byStack };
   }
 
-  async findCompatible(input: FirmwareLibraryFindCompatibleInput): Promise<FirmwareLibraryPackageRecord[]> {
+  async findCompatible(
+    input: FirmwareLibraryFindCompatibleInput,
+  ): Promise<Array<FirmwareLibraryPackageRecord & { matchClass: 'verified' | 'potential' }>> {
     if (!input || typeof input !== 'object') throw validation('findCompatible input is required');
     if (!isFirmwareStack(input.stack)) {
       throw validation(`stack must be one of ${FIRMWARE_STACKS.join(', ')}`, { stack: input.stack });
@@ -698,8 +700,19 @@ export class FirmwareLibraryService {
         p.hardwareRevision.toLowerCase() === input.hardwareRevision.toLowerCase() ? 1 : 0) +
       (p.vehicleType !== undefined && input.vehicleType !== undefined &&
         p.vehicleType.toLowerCase() === input.vehicleType.toLowerCase() ? 1 : 0);
+    // Classification: 'verified' packages matched the exact requested
+    // target identity (normalized alias) and, when a board ID was given,
+    // the recorded board ID. 'potential' packages only matched by board ID
+    // in a target-less query or lack recorded board identity — the
+    // operator must confirm the exact printed model before using them.
+    const matchClassOf = (p: FirmwareLibraryPackageRecord): 'verified' | 'potential' =>
+      !targetlessQuery &&
+      normTarget(p.target) === wanted &&
+      (input.boardId === undefined || p.boardId === input.boardId)
+        ? 'verified'
+        : 'potential';
     return filtered
-      .map((p) => ({ ...p }))
+      .map((p) => ({ ...p, matchClass: matchClassOf(p) }))
       .sort((a, b) =>
         exactScore(b) - exactScore(a) ||
         compareFirmwareVersions(b.version, a.version) ||

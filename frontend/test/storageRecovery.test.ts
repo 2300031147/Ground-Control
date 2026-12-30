@@ -414,7 +414,7 @@ test('sparse HEX gaps preserve original device bytes; unverified backups block e
   assert.equal(fx.intMem[sectorOff + 0x180], 0x5a, 'sparse gap must keep original device content, not 0xFF');
 });
 
-test('mandatoryFlashProtection derives the bootloader floor from the verified geometry', () => {
+test('mandatoryFlashProtection resolves the exact board profile and protects its offsets', () => {
   const detection = detectDfuStorageLayout([
     {
       interfaceNumber: 0,
@@ -423,12 +423,64 @@ test('mandatoryFlashProtection derives the bootloader floor from the verified ge
       ],
     },
   ]);
-  const m = mandatoryFlashProtection(detection);
+  // F405 geometry is shared by many reviewed boards: ambiguous without selection.
+  const ambiguous = mandatoryFlashProtection(detection);
+  assert.ok('error' in ambiguous && /Ambiguous flash geometry/.test(ambiguous.error), JSON.stringify(ambiguous));
+  assert.ok((ambiguous.candidates ?? []).length > 1);
+
+  const m = mandatoryFlashProtection(detection, {
+    boardId: 'holybro:kakute-f4',
+    revision: 'Kakute F4 v1 / v2 (board ID 122)',
+  });
   assert.ok(!('error' in m), JSON.stringify(m));
   assert.equal(m.processor, 'STM32F405');
-  assert.equal(m.bootloaderKiB, 32);
+  assert.equal(m.board.id, 'holybro:kakute-f4');
+  assert.equal(m.bootloaderKiB, 64);
   assert.equal(m.reserved[0]!.startAddress, 0x08000000);
-  assert.equal(m.reserved[0]!.endAddress, 0x08000000 + 32 * 1024);
+  assert.equal(m.reserved[0]!.endAddress, 0x08000000 + 64 * 1024);
+});
+
+test('mandatoryFlashProtection does not double-count dual-bank capacity', () => {
+  // F427 dual-bank: one 2 MiB region whose sectors span both banks.
+  const detection = detectDfuStorageLayout([
+    {
+      interfaceNumber: 0,
+      alternates: [
+        { alternateSetting: 0, interfaceClass: 254, interfaceSubclass: 1, interfaceProtocol: 2, interfaceName: '@Internal Flash /0x08000000/04*016Kg,01*064Kg,07*128Kg,04*016Kg,01*064Kg,07*128Kg' },
+      ],
+    },
+  ]);
+  assert.equal(detection.internal[0]!.size, 2 * 1024 * 1024);
+  const m = mandatoryFlashProtection(detection, {
+    boardId: 'cubepilot:cube-black',
+    revision: 'CubeBlack / CubeBlack+ (STM32F427, board ID 9, 2 MiB)',
+  });
+  assert.ok(!('error' in m), JSON.stringify(m));
+  assert.equal(m.processor, 'STM32F427');
+  assert.equal(m.bootloaderKiB, 16);
+});
+
+test('mandatoryFlashProtection requires revision confirmation for a sole candidate whose profile mandates it', () => {
+  // CubeBlack geometry (2 MiB, 16 KiB first sector) matches exactly one
+  // reviewed profile, but that profile requires revision confirmation:
+  // geometry alone must never auto-accept it, even with a single revision.
+  const detection = detectDfuStorageLayout([
+    {
+      interfaceNumber: 0,
+      alternates: [
+        { alternateSetting: 0, interfaceClass: 254, interfaceSubclass: 1, interfaceProtocol: 2, interfaceName: '@Internal Flash /0x08000000/04*016Kg,01*064Kg,07*128Kg,04*016Kg,01*064Kg,07*128Kg' },
+      ],
+    },
+  ]);
+  const unconfirmed = mandatoryFlashProtection(detection);
+  assert.ok('error' in unconfirmed && /requires hardware revision confirmation/.test(unconfirmed.error), JSON.stringify(unconfirmed));
+  assert.equal((unconfirmed.candidates ?? [])[0]?.id, 'cubepilot:cube-black');
+
+  const confirmed = mandatoryFlashProtection(detection, {
+    boardId: 'cubepilot:cube-black',
+    revision: 'CubeBlack / CubeBlack+ (STM32F427, board ID 9, 2 MiB)',
+  });
+  assert.ok(!('error' in confirmed), JSON.stringify(confirmed));
 });
 
 test('mandatoryFlashProtection blocks layouts with no verified profile', () => {
@@ -441,7 +493,7 @@ test('mandatoryFlashProtection blocks layouts with no verified profile', () => {
     },
   ]);
   const m1 = mandatoryFlashProtection(unknown);
-  assert.ok('error' in m1 && /no verified hardware profile/.test(m1.error), JSON.stringify(m1));
+  assert.ok('error' in m1 && /no reviewed board profile/.test(m1.error), JSON.stringify(m1));
 
   const noInternal = detectDfuStorageLayout([
     {

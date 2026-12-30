@@ -1,17 +1,18 @@
 import type { Fields, Vehicle } from '../contracts.ts';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { boards, detectTarget } from '../planning/firmwareTargets.ts';
 import { ControllerBackup, BoardSelector, BootloaderCheck, EraseReview } from './FirmwareSteps.tsx';
 import { FirmwareLibrary } from './FirmwareLibrary.tsx';
 import { PostInstallVerification } from './PostInstallVerification.tsx';
 import { IncompleteInstallSessions } from './FirmwareLibraryPanel.tsx';
-import { Section, station, useTask, useRead, base64 } from './Tools.tsx';
+import { Section, station, useTask, useRead, base64, vehicle, auth } from './Tools.tsx';
 import { directUsb, readyForInspection, currentReview } from '../planning/firmwareReview.ts';
 
 export interface ManualInstalledInfo {
   started: number;
   installSessionId?: string;
   serial: string;
+  serialAliases?: string[];
   image: { stack: 'ardupilot' | 'px4'; version: string; family: string; channel: string; model: string; boardId: number };
 }
 
@@ -55,6 +56,32 @@ export default function ManualFirmware({ controller }: { controller: Vehicle | n
     setInstalled(next);
     storeInstalled(next);
   };
+  // Capture the controller's APPLICATION-mode USB serial while it is still
+  // connected (before bootloader entry changes it): join discovery ports
+  // (path + linkId) with recovery devices (path + serialNumber), persist
+  // per link, and hand it to inspection so the install session records
+  // both USB identities from the start.
+  const discoveryOuter = useRead('usb', 2500);
+  const devicesOuter = useRead('recovery/devices', 2500);
+  const appSerialByLink = useRef(new Map<string, string>());
+  useEffect(() => {
+    const devs = devicesOuter.data?.devices ?? [];
+    for (const p of discoveryOuter.data?.ports ?? []) {
+      if (!p.linkId || p.radio) continue;
+      const serial = devs.find((d: any) => d.path === p.path)?.serialNumber;
+      if (serial) appSerialByLink.current.set(p.linkId, serial);
+    }
+  }, [discoveryOuter.data, devicesOuter.data]);
+  // Switching to a different vehicle invalidates previously captured
+  // application serials (a different controller may share the same link).
+  const prevVehicleKey = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const vk = controller?.identity.vehicleKey;
+    if (vk && prevVehicleKey.current && vk !== prevVehicleKey.current) {
+      appSerialByLink.current.clear();
+    }
+    if (vk) prevVehicleKey.current = vk;
+  }, [controller?.identity.vehicleKey]);
   const session = controller ?? last;
   const id = session?.identity;
   const hw = id?.hardware;
@@ -77,15 +104,17 @@ export default function ManualFirmware({ controller }: { controller: Vehicle | n
       identity={id}
       installed={installed}
       onInstalledChange={changeInstalled}
+      applicationSerial={id?.linkId ? appSerialByLink.current.get(id.linkId) : undefined}
     />
   );
 }
 
-function FirmwareSession({ controller, identity, installed, onInstalledChange }: {
+function FirmwareSession({ controller, identity, installed, onInstalledChange, applicationSerial }: {
   controller: Vehicle | null | undefined;
   identity: Fields;
   installed: ManualInstalledInfo | null;
   onInstalledChange: (next: ManualInstalledInfo | null) => void;
+  applicationSerial?: string;
 }) {
   const live = controller?.identity;
   const [chosen, chooseBoard] = useState('');
@@ -183,10 +212,32 @@ function FirmwareSession({ controller, identity, installed, onInstalledChange }:
   }
   function handleInstalled(info: { started: number; installSessionId?: string }) {
     if (!review) return;
+    // Bind the pre-update backup (if one was captured in this session) to this
+    // installation session so post-installation restoration requires the
+    // verified session + physical controller, including same-version reinstalls.
+    const vehicleKey = identity?.vehicleKey;
+    if (vehicleKey && info.installSessionId) {
+      void (async () => {
+        try {
+          const list: any = await vehicle(vehicleKey, 'parameters/backups');
+          const backup = (list?.backups as any[] | undefined)?.find(
+            (b: any) => b.label === 'before-update' && !b.installSessionId,
+          );
+          if (backup?.backupId) {
+            await vehicle(vehicleKey, 'parameters/backup-install-session', {
+              backupId: backup.backupId,
+              installSessionId: info.installSessionId,
+              auth,
+            });
+          }
+        } catch { /* best-effort binding; restore-time checks still apply */ }
+      })();
+    }
     onInstalledChange({
       started: info.started,
       installSessionId: info.installSessionId,
       serial: String(review.serial ?? ''),
+      ...(applicationSerial && applicationSerial !== String(review.serial ?? '') ? { serialAliases: [applicationSerial] } : {}),
       image: {
         stack: review.format === 'px4' ? 'px4' : 'ardupilot',
         version: typeof pkgMeta.version === 'string' ? pkgMeta.version : '',
@@ -215,6 +266,7 @@ function FirmwareSession({ controller, identity, installed, onInstalledChange }:
         ...(identity?.firmwareFamily === 'ardupilot' || identity?.firmwareFamily === 'px4'
           ? { stack: identity.firmwareFamily }
           : {}),
+        ...(applicationSerial ? { applicationSerial } : {}),
       });
       if (compare)
         return result.crcVerified
@@ -483,6 +535,7 @@ function FirmwareSession({ controller, identity, installed, onInstalledChange }:
         {installed && (
           <PostInstallVerification
             serial={installed.serial}
+            serialAliases={installed.serialAliases}
             started={installed.started}
             installSessionId={installed.installSessionId}
             image={installed.image}

@@ -210,6 +210,28 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE firmware_install_sessions ADD COLUMN application_serial TEXT;
     `,
   },
+  {
+    // Programming-completion timestamp: when flash readback finished and
+    // the session entered restart-requested. Startup verification requires
+    // telemetry first seen AFTER this moment, never a pre-install session.
+    version: 8,
+    name: 'install_session_flash_verified_at',
+    sql: `
+      ALTER TABLE firmware_install_sessions ADD COLUMN flash_verified_at_ms INTEGER;
+    `,
+  },
+  {
+    // Parameter-backup provenance: which verified firmware installation a
+    // backup belongs to (pre-update capture), and the APJ board ID the
+    // backend observed on the controller at backup time, so restoration
+    // can establish identity from telemetry rather than client assertions.
+    version: 9,
+    name: 'parameter_backup_install_session_board',
+    sql: `
+      ALTER TABLE parameter_backups ADD COLUMN install_session_id TEXT;
+      ALTER TABLE parameter_backups ADD COLUMN board_id INTEGER;
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): number {

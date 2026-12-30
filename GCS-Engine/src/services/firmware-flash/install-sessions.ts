@@ -69,9 +69,12 @@ export function sessionSerialMatches(
 }
 
 export function canonicalFirmwareVersion(raw?: string | null): string | undefined {
-  const m = raw?.match(/(\d+\.\d+\.\d+)(?:-([0-9A-Za-z.-]+))?/);
+  // Series + prerelease KIND ('beta', 'rc', ...). Accepts a missing dash
+  // ('4.7.3beta1') and any separator style ('beta.1', 'beta-1'); the exact
+  // build comparison in startup verification normalizes tags the same way.
+  const m = raw?.match(/(\d+\.\d+\.\d+)(?:-?([A-Za-z][0-9A-Za-z.-]*))?/);
   if (!m) return undefined;
-  const tag = m[2]?.toLowerCase().replace(/\d+$/, '').replace(/\.+$/, '');
+  const tag = m[2]?.toLowerCase().replace(/[.-]+\d/g, '').replace(/[\d.-]+$/, '');
   return tag && tag !== 'official' ? `${m[1]}-${tag}` : m[1];
 }
 
@@ -126,6 +129,7 @@ export interface FirmwareInstallSessionRepository {
       lastError?: string | null;
       interruptedFromPhase?: string | null;
       applicationSerial?: string | null;
+      flashVerifiedAtMs?: number | null;
       updatedAtMs?: number;
     },
   ): void;
@@ -142,6 +146,13 @@ export interface FirmwareInstallSessionServiceOptions {
 export interface PresentedControllerIdentity {
   controllerSerial?: string | null;
   boardId?: string | number | null;
+  /**
+   * The operator explicitly confirmed the presented (changed) USB serial
+   * belongs to the same physical controller recorded on the session.
+   * Only assessRecovery honours it (identity classification); startup
+   * verification still requires fresh telemetry/MSP evidence.
+   */
+  operatorConfirmedSerial?: boolean;
 }
 
 export interface FirmwareInstallSessionWithGuidance extends FirmwareInstallSessionRecord {
@@ -153,7 +164,7 @@ export interface FirmwareInstallResumeGuidance {
   guidance: string;
 }
 
-export type FirmwareInstallIdentityStatus = 'matched' | 'mismatch' | 'unconfirmed' | 'not-recorded';
+export type FirmwareInstallIdentityStatus = 'matched' | 'mismatch' | 'unconfirmed' | 'not-recorded' | 'confirmed-changed';
 
 export type FirmwareInstallRecoveryAction =
   | 'blocked-different-controller'
@@ -276,6 +287,7 @@ export class FirmwareInstallSessionService {
       boardId: data.boardId ?? null,
       controllerSerial: data.controllerSerial ?? null,
       applicationSerial: data.applicationSerial ?? null,
+      flashVerifiedAtMs: null,
       firmwareSha256: data.firmwareSha256.toLowerCase(),
       firmwareVersion: data.firmwareVersion ?? null,
       vehicleType: data.vehicleType ?? null,
@@ -314,11 +326,16 @@ export class FirmwareInstallSessionService {
       );
     }
     this.requireSession(sessionId);
+    const nowMs = this.now();
     this.repo.updateFirmwareInstallSession(sessionId, {
       phase: parsedPhase,
       ...(details?.verificationStatus !== undefined ? { verificationStatus: details.verificationStatus } : {}),
       ...(details?.lastError !== undefined ? { lastError: errorMessage(details.lastError) } : {}),
-      updatedAtMs: this.now(),
+      // Entering restart-requested means flash readback just finished:
+      // stamp the programming-completion time startup verification uses
+      // to require genuinely post-reboot telemetry.
+      ...(parsedPhase === 'restart-requested' ? { flashVerifiedAtMs: nowMs } : {}),
+      updatedAtMs: nowMs,
     });
     return this.requireSession(sessionId);
   }
@@ -429,13 +446,20 @@ export class FirmwareInstallSessionService {
       presented.boardId !== null &&
       String(presented.boardId) !== rec.boardId
     );
-    const identityStatus: FirmwareInstallIdentityStatus = serialMismatch || boardMismatch
+    // A changed USB serial across reboot is resolvable ONLY by explicit
+    // operator confirmation naming the presented serial; a board mismatch
+    // always blocks. Without confirmation a serial mismatch stays blocked.
+    const operatorConfirmedChange = serialMismatch && !boardMismatch &&
+      presented.operatorConfirmedSerial === true && !!presented.controllerSerial;
+    const identityStatus: FirmwareInstallIdentityStatus = boardMismatch || (serialMismatch && !operatorConfirmedChange)
       ? 'mismatch'
-      : rec.controllerSerial || rec.applicationSerial
-        ? presented.controllerSerial
-          ? 'matched'
-          : 'unconfirmed'
-        : 'not-recorded';
+      : operatorConfirmedChange
+        ? 'confirmed-changed'
+        : rec.controllerSerial || rec.applicationSerial
+          ? presented.controllerSerial
+            ? 'matched'
+            : 'unconfirmed'
+          : 'not-recorded';
     const base = { sessionId, phase: rec.phase, identityStatus, guidance, neverResumeErase: true as const };
     if (identityStatus === 'mismatch') {
       return {
