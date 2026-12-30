@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { Package, RadioLinkModel, RadioLinkProbe, Release } from '../planning/firmwareUpdate.ts';
-import { Section } from './Tools.tsx';
+import { Section, base64 } from './Tools.tsx';
+import { digest } from '../planning/dfuse.ts';
 import { post } from './ReleasePicker.tsx';
 
 const names: Record<string, string> = {
@@ -18,6 +19,9 @@ export function RadioLinkPicker({ probe, initialFamily, busy, stage, back }: {
   const [model, setModel] = useState<RadioLinkModel | ''>(probe.model ?? '');
   const [family, setFamily] = useState(initialFamily || probe.installed?.family || '');
   const [confirmed, confirm] = useState(false);
+  const [releaseId, chooseRelease] = useState('');
+  const [local, setLocal] = useState<File>();
+  const [legacyConfirmed, confirmLegacy] = useState(false);
   const [list, setList] = useState<Release[]>();
   const [error, setError] = useState('');
   const [retry, reload] = useState(0);
@@ -36,14 +40,34 @@ export function RadioLinkPicker({ probe, initialFamily, busy, stage, back }: {
       .catch(e => { if (!stale) setError(e.message); });
     return () => { stale = true; };
   }, [model, retry]);
-  const selected = list?.find(r => r.model === model && r.family === family);
+  const available = list?.filter(r => r.model === model) ?? [];
+  const versions = available.filter(r => r.family === family);
+  const selected = releaseId ? versions.find(r => r.id === releaseId) : versions.find(r => !r.legacy);
+  function resetRelease() {
+    chooseRelease('');
+    setLocal(undefined);
+    confirmLegacy(false);
+    confirm(false);
+  }
   async function download() {
-    if (!confirmed || !selected || !model) throw Error('Check the CrossFlight label before continuing.');
+    if (!confirmed || !selected || !model) throw Error('Check the RadioLink model before continuing.');
+    if (selected.legacy && !legacyConfirmed) throw Error('Confirm the older release before continuing.');
+    if (local) {
+      if (!/\.apj$/i.test(local.name) || local.size > 8 * 1024 * 1024 || !selected.size ||
+          await digest(await local.arrayBuffer()) !== selected.id)
+        throw Error('The file does not match the selected RadioLink model, vehicle and version. Check the download.');
+      return {
+        model, family, boardId: 3, channel: 'RadioLink', stack: 'ardupilot' as const,
+        version: selected.version, imageSize: selected.size, legacy: selected.legacy,
+        sha256: selected.id, base64: await base64(local), integrity: 'Local APJ matches the pinned RadioLink download',
+      };
+    }
     const pkg = await post<Package>('firmware/package', {
       stack: 'radiolink', model, boardId: 3, id: selected.id,
     });
     if (pkg.model !== model || pkg.sha256 !== selected.id || pkg.channel !== 'RadioLink' ||
-        pkg.family !== family || pkg.version !== selected.version || pkg.stack !== 'ardupilot')
+        pkg.family !== family || pkg.version !== selected.version || pkg.stack !== 'ardupilot' ||
+        !!pkg.legacy !== !!selected.legacy)
       throw Error('The downloaded package differs from the selected RadioLink release.');
     return pkg;
   }
@@ -62,7 +86,7 @@ export function RadioLinkPicker({ probe, initialFamily, busy, stage, back }: {
             Printed model
             <select value={model} onChange={e => {
               setModel(e.target.value as RadioLinkModel | '');
-              confirm(false);
+              resetRelease();
             }}>
               <option value="">Select the exact model</option>
               <option>CrossFlight</option>
@@ -73,20 +97,47 @@ export function RadioLinkPicker({ probe, initialFamily, busy, stage, back }: {
         {model && list && (
           <label>
             Vehicle firmware
-            <select value={selected?.family ?? ''} onChange={e => setFamily(e.target.value)}>
+            <select value={selected?.family ?? ''} onChange={e => { setFamily(e.target.value); resetRelease(); }}>
               <option value="">Choose a vehicle</option>
-              {list.filter(r => r.model === model).map(r => (
-                <option key={r.id} value={r.family}>{names[r.family] ?? r.family} · {r.version}</option>
+              {available.filter(r => !r.legacy).map(r => (
+                <option key={r.id} value={r.family}>{names[r.family] ?? r.family}{model !== 'CrossFlight' && ' · ' + r.version}</option>
               ))}
+            </select>
+          </label>
+        )}
+        {versions.length > 1 && (
+          <label>
+            Version
+            <select value={selected?.id ?? ''} onChange={e => { resetRelease(); chooseRelease(e.target.value); }}>
+              {versions.map(r => <option key={r.id} value={r.id}>
+                {r.version} · {r.legacy ? 'Older release' : 'Current'}
+              </option>)}
             </select>
           </label>
         )}
       </fieldset>
       {model && !list && !error && <p role="status">Loading RadioLink releases…</p>}
+      {selected && (
+        <details key={selected.id} open={!!local || undefined}>
+          <summary>{local ? 'Local APJ · ' + local.name : 'Use a saved RadioLink APJ'}</summary>
+          <p>Only the exact file for {model} · {names[family]} {selected.version} is accepted.</p>
+          {!local && <input type="file" aria-label="Saved RadioLink APJ" disabled={busy} accept=".apj"
+            onChange={e => { setLocal(e.target.files?.[0]); confirm(false); confirmLegacy(false); }} />}
+          {local && <button disabled={busy} onClick={() => { setLocal(undefined); confirm(false); confirmLegacy(false); }}>
+            Use online download
+          </button>}
+        </details>
+      )}
       {error && <p role="alert">{error} <button disabled={busy} onClick={() => reload(retry + 1)}>Retry</button></p>}
       {model && (
         <>
           <p>Use RadioLink’s updater first if bootloader compatibility is unknown. Changing vehicle type can reset settings.</p>
+          {selected?.legacy && (
+            <label className="fw-check" role="alert">
+              <input type="checkbox" disabled={busy} checked={legacyConfirmed} onChange={e => confirmLegacy(e.target.checked)} />
+              I chose {selected.version}. Older firmware may change settings or lack newer features, including Remote ID.
+            </label>
+          )}
           {model === 'CrossFlight' && (
             <details>
               <summary>Check an older CrossFlight</summary>
@@ -103,8 +154,8 @@ export function RadioLinkPicker({ probe, initialFamily, busy, stage, back }: {
       )}
       <div className="tool-row">
         <button disabled={busy} onClick={back}>Cancel</button>
-        <button className="primary" disabled={busy || !selected || !confirmed}
-          onClick={() => stage(download)}>Download and review</button>
+        <button className="primary" disabled={busy || !selected || !confirmed || (selected.legacy && !legacyConfirmed)}
+          onClick={() => stage(download)}>{local ? 'Check file and review' : 'Download and review'}</button>
       </div>
     </Section>
   );

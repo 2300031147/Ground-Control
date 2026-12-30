@@ -5,14 +5,14 @@ Use the x64 portable EXE on Windows or the x64 AppImage on Linux. Both include E
 On Linux use the following commands from the download directory.
 
 ```sh
-chmod +x Aerovhyn-GCS-0.1.16-linux-x64.AppImage
-./Aerovhyn-GCS-0.1.16-linux-x64.AppImage
+chmod +x Aerovhyn-GCS-0.1.18-linux-x64.AppImage
+./Aerovhyn-GCS-0.1.18-linux-x64.AppImage
 ```
 
 If FUSE mounting is unavailable, launch with the built-in extraction flag.
 
 ```sh
-./Aerovhyn-GCS-0.1.16-linux-x64.AppImage --appimage-extract-and-run
+./Aerovhyn-GCS-0.1.18-linux-x64.AppImage --appimage-extract-and-run
 ```
 
 Desktop data is stored in Electron's per-user app directory. The bundled API listens on loopback with a fresh token and port per launch. The app restores the bundled API connection on every startup. Flight control commands and bench outputs default to disabled as in the standalone server.
@@ -77,6 +77,14 @@ Use the same package version in the frontend, engine and desktop manifests and l
 
 ## RadioLink firmware
 
-Open Calibration & Setup → Firmware with one controller directly connected by USB. Export a parameter backup, remove propellers and disconnect the flight battery. Confirm the model printed on the case. Both variants share the same USB ID. The guided update offers reviewed RadioLink 4.7.3 packages for the selected vehicle type and asks before erasing. Keep USB connected through the restart check.
+Open Calibration & Setup → Firmware with one controller directly connected by USB. Export a parameter backup, remove propellers and disconnect the flight battery. Confirm the model printed on the case. The guided update checks online and saved RadioLink APJs for CrossFlight, CrossFlight-CE, CrossRace and CrossRace Pro. Older releases for the original CrossFlight require an extra confirmation. Keep USB connected through the restart check.
 
-Check the official [CrossFlight](https://www.radiolink.com/crossflight_firmware) or [CrossFlight-CE](https://www.radiolink.com/crossflightce_firmware) instructions first. Older CrossFlight bootloaders may require RadioLink’s own upgrade procedure. Aerovhyn does not replace bootloaders. These test builds have been checked against a serial emulator. Physical validation is pending.
+Check the official [CrossFlight](https://www.radiolink.com/crossflight_firmware) or [CrossFlight-CE](https://www.radiolink.com/crossflightce_firmware) instructions first. Older CrossFlight bootloaders may require RadioLink’s own upgrade procedure. Aerovhyn does not replace bootloaders. Physical validation of the new packages is pending.
+
+## USB DFU recovery and updates
+
+Use **Firmware → USB recovery → Recover in USB DFU mode** with a supported blank or damaged board, **PX4 & RadioLink bootloader recovery** for missing bootloaders (STM32 DFU for PX4 and CrossRace-Pro H743; guided manufacturer recovery for HC32F4A0 CrossFlight/CrossRace), or **Betaflight & INAV · DFU** for same-target updates. The desktop app includes an automatic DFU driver/permission helper:
+- **Linux** (`desktop/dfu-access.cjs`): grants temporary `setfacl` access on `/dev/bus/usb/<bus>/<dev>` or installs `/etc/udev/rules.d/99-aerovhyn-dfu.rules` via `pkexec` + `udevadm`.
+- **Windows** (`desktop/windows-driver.cjs` / `windows-driver.ps1`): checks `0483:df11` for missing or non-WinUSB drivers, attempts Windows Update + `pnputil /scan-devices`, and shows guided Zadig instructions if no unattended WinUSB driver is offered.
+
+The desktop USB picker is restricted to the main app window and the selected DFU device. The app checks the board target, package and saved backup before writing. Release BOOT once DFU is active and keep USB connected for automatic restart after readback. See the [workflow and hardware restrictions](../START-HERE.md#usb-dfu-recovery). These builds have not been verified on physical DFU hardware.

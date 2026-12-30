@@ -1,7 +1,9 @@
 import type { Fields } from '../contracts.ts';
 import React, { useState } from 'react';
 import { DfuTransport, applicationPlan, digest } from '../planning/dfuse.ts';
-import { station, useTask, base64, download } from './Tools.tsx';
+import { station, useTask, base64 } from './Tools.tsx';
+import { saveBytes } from '../api/browserFiles.ts';
+import { restartNotice } from '../planning/firmwareUpdate.ts';
 
 async function isolated() {
   const [usb, links, recovery] = await Promise.all([station('usb'), station('links'), station('recovery/status')]);
@@ -35,7 +37,7 @@ async function connect(device: Fields, fn: any) {
       .interfaceName;
     return await fn(new DfuTransport(device, index), descriptor);
   } finally {
-    await device.close();
+    await device.close().catch(() => {});
   }
 }
 export default function DfuRecovery() {
@@ -65,7 +67,7 @@ export default function DfuRecovery() {
         const bytes = await io.backup(plan).finally(() => update(''));
         const savedHash = await digest(bytes);
         const name = 'application-' + device.serialNumber + '-' + plan.address.toString(16) + '.bin';
-        download(name, bytes);
+        saveBytes(name, bytes);
         setStage({
           device,
           serial: device.serialNumber,
@@ -90,10 +92,10 @@ export default function DfuRecovery() {
         if ((await digest(saved)) !== s.savedHash) throw Error('Wrong backup file.');
         const bytes = new Uint8Array(await file.arrayBuffer());
         await isolated();
-        await connect(s.device, async (io: any, descriptor: string) => {
+        const restart = await connect(s.device, async (io: DfuTransport, descriptor: string) => {
           if (s.serial !== s.device.serialNumber || descriptor !== s.descriptor)
             throw Error('USB identity changed.');
-          await io.program(
+          return io.program(
             descriptor,
             s.report,
             bytes,
@@ -116,7 +118,7 @@ export default function DfuRecovery() {
             (pct: any) => update(pct === 100 ? 'Checking full readback…' : 'Programming ' + pct + '%'),
           );
         });
-        update('Application readback verified. Check firmware and calibration after reboot.');
+        update('Application readback verified. ' + restartNotice(restart) + ' Check startup and calibration.');
       } catch (e) {
         update('Recovery stopped. Check the board before rebooting.');
         throw e;

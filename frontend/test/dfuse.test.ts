@@ -14,12 +14,18 @@ const report = {
 };
 function fixture() {
   const memory = new Uint8Array(4096).fill(99),
-    erased: number[] = [];
+    erased: number[] = [], starts: number[] = [];
   let offset = 0,
     state = 2;
   const device = {
     async controlTransferOut({ request, value }: { request: number; value: number }, data: Uint8Array) {
       if (request === 6) state = 2;
+      else if (!data.length) {
+        assert.equal(request, 1);
+        assert.equal(value, 0);
+        assert.equal(state, 5);
+        state = 6;
+      }
       else {
         assert.equal(request, 1);
         if (value === 0) {
@@ -40,7 +46,14 @@ function fixture() {
     },
     async controlTransferIn({ request, value }: { request: number; value: number }, size: number) {
       let bytes;
-      if (request === 3) bytes = Uint8Array.of(0, 0, 0, 0, state, 0);
+      if (request === 3) {
+        if (state === 6) {
+          starts.push(address + offset);
+          state = 7;
+        }
+        bytes = Uint8Array.of(0, 0, 0, 0, state, 0);
+        if (state === 7) state = 2;
+      }
       else {
         assert.equal(request, 2);
         assert.equal(value, 2);
@@ -50,7 +63,7 @@ function fixture() {
       return { data: new DataView(bytes.buffer), status: 'ok' };
     },
   };
-  return { transport: new DfuTransport(device, 0), memory, erased };
+  return { transport: new DfuTransport(device, 0), memory, erased, starts };
 }
 test('rejects bootloader, partial sector, wrong device, unsupported flash or missing checksum', () => {
   const target = report.targets[0];
@@ -61,7 +74,7 @@ test('rejects bootloader, partial sector, wrong device, unsupported flash or mis
   assert.throws(() => applicationPlan('@Option Bytes /0x08000000/01*256Kg', report));
 });
 test('requires unchanged backup and final approval, rewrites only complete sectors and verifies the readback', async () => {
-  const { transport, memory, erased } = fixture(),
+  const { transport, memory, erased, starts } = fixture(),
     plan = applicationPlan(descriptor, report);
   const file = new Uint8Array(4096 + 309).fill(23);
   const header = new DataView(file.buffer);
@@ -69,6 +82,8 @@ test('requires unchanged backup and final approval, rewrites only complete secto
   header.setUint32(281, 1, true);
   header.setUint32(285, address, true);
   header.setUint32(289, 4096, true);
+  header.setUint32(293, 0x20001000, true);
+  header.setUint32(297, address + 513, true);
   const r = { ...report, sha256: await digest(file) };
   const backup = await transport.backup(plan);
   const other = file.slice();
@@ -86,9 +101,12 @@ test('requires unchanged backup and final approval, rewrites only complete secto
     /backup/,
   );
   assert.deepEqual(erased, []);
-  await transport.program(descriptor, r, file, backup, () => true);
+  assert.deepEqual(starts, []);
+  const restart = await transport.program(descriptor, r, file, backup, () => true);
   assert.deepEqual(erased, [0, 2048]);
-  assert.ok(memory.every((x) => x === 23));
+  assert.deepEqual(memory, file.slice(293, -16));
+  assert.equal(restart.bootAcknowledged, true);
+  assert.deepEqual(starts, [address]);
   await assert.rejects(
     transport.program(
       descriptor,
@@ -102,4 +120,5 @@ test('requires unchanged backup and final approval, rewrites only complete secto
     ),
     /mismatch/,
   );
+  assert.deepEqual(starts, [address]);
 });

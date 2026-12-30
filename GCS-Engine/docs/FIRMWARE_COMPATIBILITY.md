@@ -22,14 +22,21 @@ Shared services interact exclusively through `FirmwareAdapter` (`src/firmware/in
 | Log Download | `LOG_REQUEST_LIST/DATA` + DataFlash `.bin` metadata reader | `LOG_REQUEST_LIST/DATA` / MAVFTP + ULog `.ulg` header/metadata reader | `LOG_*` if capability set |
 | Simulation vs Hardware | All protocol workflows validated in mock & SITL; physical sensor motion requires hardware | All protocol workflows validated in mock & SITL; physical sensor motion requires hardware | Mock validated |
 
-## RadioLink CrossFlight USB updates
+## RadioLink USB updates
 
-Aerovhyn 0.1.13 supports a guided application update for compatible serial bootloaders. The reviewed [CrossFlight](https://www.radiolink.com/crossflight_firmware) and [CrossFlight-CE](https://www.radiolink.com/crossflightce_firmware) catalogs contain the six 4.7.3 APJs per variant. Downloading requires internet access. The app ships metadata only. The manufacturer’s CrossFlight instructions describe a separate upgrade for older bootloaders. Check these before using the guided update. Firmware installation has been exercised with a serial test double. Hardware validation remains outstanding.
+The reviewed catalog includes the following official application packages. Hardware validation is pending. The updater neither installs a bootloader nor enables unsupported board IDs.
 
-1. Identify a single direct USB device. Live USB identity and the product label are retained for the same serial number across a port change. Both product variants publish USB ID 8836:1717 and share board ID 3 with Mini Pix. The latter is a different processor.
-2. The bootloader must report board ID 3, board revision 0, protocol revision 3–5 and 1,908,736 bytes. A specific CE label or the padded CRC of a reviewed installed build helps select the variant. An unknown checksum with only the common USB ID leaves the model blank. Verify the printed model and bootloader compatibility. Stop if the label disagrees.
-3. The firmware catalog and package endpoints accept stack `radiolink`, boardId `3` and model `CrossFlight` or `CrossFlight-CE`. The package request also requires the returned release id. Releases are pinned by Aerovhyn using SHA-256 of the complete APJ downloaded from RadioLink. These pins do not establish a manufacturer signature. The package response uses the ArduPilot telemetry stack and RadioLink channel.
-4. The recovery inspection requires a probed session, skipMatching and a radioLink selection with model, releaseId and confirmModelAndBootloader. The ticket binds the exact bytes and device. The service checks the original digest, APJ summary, HC32 processor, layout and installed CRC before erase. Changing the vehicle type may reset parameters. Export a backup first.
+| Model | Current packages | Older versions | Application capacity |
+|---|---|---|---|
+| [CrossFlight](https://www.radiolink.com/crossflight_firmware) | 4.7.3 for six vehicle types | 4.3.7.6 Copter, Plane and Helicopter, 4.2.3.6 Rover, 4.2.0.6-beta1 AntennaTracker, 4.1.1.6 Sub | 1,908,736 bytes |
+| [CrossFlight-CE](https://www.radiolink.com/crossflightce_firmware) | 4.7.3 for six vehicle types | None listed | 1,908,736 bytes |
+| [CrossRace](https://www.radiolink.com/crossrace_firmware) | 4.7.3 Copter and Rover | None listed | 1,908,736 bytes |
+| [CrossRace Pro](https://www.radiolink.com/crossracepro_firmware) | 4.7.3 Copter and Rover | None listed | 1,703,936 bytes |
+
+1. Identify one direct USB controller and verify the printed model. All four products use board ID 3, also shared with Mini Pix. CrossRace reports USB ID 8836:1718. The other three share 8836:1717. Conflicting labels or a changed device block the operation.
+2. Check revision 0, bootloader protocol 3–5 and the application capacity above. CrossRace Pro uses STM32H743 and needs an explicit product label or a known installed build with matching capacity. The others use HC32F4A0. Select the printed CrossFlight variant when ambiguous. Older CrossFlight bootloaders may require the manufacturer’s upgrade procedure. Older releases require an extra confirmation and are never selected automatically. The older tracker identifies itself as beta in the firmware, despite the shorter download label.
+3. The firmware catalog and package endpoints accept stack `radiolink`, boardId `3` and model `CrossFlight`, `CrossFlight-CE`, `CrossRace` or `CrossRace-Pro`. The package request also requires the returned release id. Releases are pinned by Aerovhyn using SHA-256 of the complete APJ downloaded from RadioLink. These pins do not establish a manufacturer signature. The package response uses the ArduPilot telemetry stack and RadioLink channel.
+4. The recovery inspection requires a probed session, skipMatching and a radioLink selection with model, releaseId and confirmModelAndBootloader. The ticket binds the exact bytes and device. The service checks the original digest, APJ summary, processor, layout and installed CRC before erase. Changing the vehicle type may reset parameters. Export a backup first.
 5. A matching image skips erase by default. The guided wizard sends `offerReinstall` with `skipMatching` to keep the USB session open on a match. The one-use review expires after 60 seconds. Only a matching review accepts and requires `confirmReinstall` in addition to the backup, erase and operator confirmations. The service rechecks the controller and firmware comparison before erasing. A verification-only request cannot request reinstall.
 6. After writing, the bootloader CRC must match before a boot request. Keep USB connected for the independent telemetry and version check. A successful CRC alone cannot establish a working controller. If startup is unconfirmed, stop and follow the manufacturer’s recovery instructions.
 
@@ -38,3 +45,45 @@ Aerovhyn 0.1.13 supports a guided application update for compatible serial bootl
 Run `npm run build` in both the engine and frontend first. Set the environment variable `GCS_TEST_RADIOLINK_DOWNLOADS=1` for `npm test` in GCS-Engine and `npm run e2e` in frontend. These optional tests fetch official APJs and exercise the in-memory serial fixture, with no physical port access. The regular suites can run offline.
 
 When adding a release, review each source page and APJ separately. Verify the printed variant, family and version against the listing, and verify the APJ processor, summary, USB ID and geometry. Record the HTTPS download key, byte count, SHA-256, decompressed size and bootloader CRC padded with 0xff to flash capacity in `src/services/firmware-flash/radiolink-releases.json`. Re-run the download and transfer tests. Do not silently accept changed upstream content.
+
+## USB DFU recovery
+
+This experimental workflow supports blank internal flash and specific cases of interrupted or unidentifiable firmware. USB identifies the STM32 DFU service. Only the operator can confirm the PCB model and revision from its marking. Use the [setup guide](../../START-HERE.md#usb-dfu-recovery) before connecting. Firmware and configuration backups stay on the local machine.
+
+| Printed model | Chip and internal capacity | Betaflight 2026.12.2 | INAV 9.1.0 | ArduPilot 4.7.3 with bootloader |
+|---|---|---|---|---|
+| [iFlight BLITZ F7 V1.2](https://shop.iflight.com/index.php?product_id=2148&route=product/product) | F722, 512 KiB | IFLIGHT_BLITZ_F722 | — | — |
+| [Matek F405-miniTE](https://www.mateksys.com/?portfolio=f405-minite) | F405, 1 MiB | MATEKF405TE | MATEKF405TE | MatekF405-TE |
+| [Matek F405-HDTE](https://www.mateksys.com/?portfolio=f405-hdte), [F405-WMN](https://www.mateksys.com/?portfolio=f405-wmn) | F405, 1 MiB | — | MATEKF405TE | MatekF405-TE |
+| [Matek F405-TE](https://www.mateksys.com/?portfolio=f405-te), [F405-WTE](https://www.mateksys.com/?portfolio=f405-wte), [F405-VTOL](https://www.mateksys.com/?portfolio=f405-vtol) | F405, 1 MiB | — | MATEKF405TE_SD | MatekF405-TE |
+| [SpeedyBee F405 V3 30x30](https://www.speedybee.com/speedybee-f405-v3-30x30-flight-controller/) | F405, 1 MiB | — | — | speedybeef4v3 |
+| [SpeedyBee F405 V4 30x30](https://www.speedybee.com/speedybee-f405-v4-bls-55a-30x30-fc-esc-stack/) | F405, 1 MiB | — | SPEEDYBEEF405V4 | speedybeef4v4 |
+
+Each ArduPilot entry covers Copter, Plane and Rover. A dash means no reviewed recovery package in this release. The table applies to manual DFU recovery only. Recognizable Betaflight or INAV installations use the broader same-target update flow. RadioLink firmware uses the separate guided serial path.
+
+### File and device checks
+
+- Recovery accepts exact release files from [Betaflight](https://github.com/betaflight/betaflight/releases/tag/2026.12.2), [INAV](https://github.com/iNavFlight/inav/releases/tag/9.1.0) and [ArduPilot](https://firmware.ardupilot.org/). A saved HEX must match the same pinned size and SHA-256. These are application-maintained hashes. They do not establish a publisher signature.
+- The approved ArduPilot images include the bootloader. See the [combined image format](https://ardupilot.org/copter/docs/common-loading-firmware-onto-chibios-only-boards.html), [Matek](https://ardupilot.org/copter/docs/common-matekf405-te.html) and [SpeedyBee](https://ardupilot.org/copter/docs/common-speedybeef4-v3.html) target guides. Each combined HEX was compared with the decompressed application in the corresponding stable APJ. The application starts at 64 KiB on board 1054 and 48 KiB on boards 1082 and 1136. Check the full HEX and application digests, both vectors, reserved bytes, model strings, vehicle type and release. Never install an APJ as a raw DFU image.
+- Blank means every read byte is 0xff. An interrupted combined write must still have an erased first 1 KiB and all nonempty blocks must match the selected image. The workflow rejects an existing bootloader. Damaged Betaflight or INAV images need matching target evidence or matching interrupted blocks. Conflicting metadata and unrelated contents block the write. A completely unidentifiable PCB requires manufacturer support.
+- The controller must expose readable internal flash on one supported interface, a stable serial and a supported sector layout. Check the saved backup, serial, approved target, layout, full current contents and package again before erase. Recovery clears the settings gap and only rewrites sectors through the application end. It does not unprotect memory, write option bytes or automatically retry. The first block is committed last, followed by full readback.
+
+### Automatic restart
+
+Serial bootloaders receive one BOOT request after verification. STM32 DFU follows [ST AN3156 §5.5](https://www.st.com/resource/en/application_note/an3156-usb-dfu-protocol-used-in-the-stm32-bootloader-stmicroelectronics.pdf#page=20). After readback the updater sets the startup vector base, issues a zero-length download and requests status to leave DFU. Release the BOOT button after entering DFU. Keep USB connected. The controller may disappear before acknowledgement. Verification, restart acceptance and running-version confirmation are separate outcomes. Inspection, a skipped install and a failed verification do not issue this request.
+
+### Implemented firmware recovery & driver additions (awaiting physical validation)
+
+1. **PX4 & RadioLink bootloader recovery.** `src/services/firmware-flash/bootloader-recovery.ts` and `frontend/src/components/BootloaderRecovery.tsx` provide STM32 DFU bootloader recovery (`0483:df11` -> `0x08000000`) for common PX4 targets (FMUv2/v3/v5/v5X/v6C/v6X, CubeOrange/CubeOrange+, Kakute H7, Matek H743, Durandal V1, RadioLink PIX6) and RadioLink CrossRace-Pro (STM32H743), plus structured manufacturer-utility guidance for HC32F4A0 boards (CrossFlight, CrossFlight-CE, CrossRace). All DFU bootloader writes require operator-supplied SHA-256 verification, Cortex-M vector/size validation, backup re-selection, serial match, and explicit erase confirmation.
+2. **Automatic DFU driver & permission setup.** Desktop helpers expose `window.dfuDriverStatus` and `window.requestDfuAccess` on Linux (`desktop/dfu-access.cjs`: temporary `setfacl` or permanent `/etc/udev/rules.d/99-aerovhyn-dfu.rules` via `pkexec`) and Windows (`desktop/windows-driver.ps1` / `windows-driver.cjs`: `0483:df11` WinUSB check via Windows Update + `pnputil /scan-devices`, falling back to guided Zadig instructions when no unattended WinUSB package is offered).
+3. **Extended STM32 DFU layouts & diagnostics.** `frontend/src/planning/fpvImage.ts` and `dfuse.ts` parse STM32F4/F7 single-bank and 2 MiB dual-bank layouts as well as STM32H7 128 KiB sector layouts, select alternate 0 (`@Internal Flash`) when extra alternates exist, and surface ST AN3156 Readout Protection (RDP) and status error diagnostics.
+4. **Reboot-to-bootloader, MSP startup probe, Cloud Build, migration, legacy tags.**
+   - `POST /api/recovery/reboot-bootloader` sends `MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN(p1=3)` on a connected, trusted, disarmed vehicle.
+   - `POST /api/firmware/fpv/msp-probe` performs read-only MSP v1 identity verification (`MSP_API_VERSION`, `MSP_FC_VARIANT`, `MSP_FC_VERSION`, `MSP_BOARD_INFO`) after Betaflight/INAV DFU exit.
+   - `POST /api/firmware/betaflight-cloud/{submit,status,log,hex}` integrates with `build.betaflight.com` with strict validation and local SHA-256 calculation.
+   - `POST /api/vehicles/:key/parameters/migration` produces a read-only parameter diff and selective restore preview from a backup or `.param` file.
+   - `GET /api/firmware/px4/legacy-tags` surfaces older stable PX4 releases lacking GitHub SHA-256 digests so operators can inspect them locally.
+
+### Remaining physical validation
+
+All DFU, bootloader flashing, WinUSB/udev setup, reboot-to-bootloader, MSP post-flash probing, and hardware startup checks still require testing on physical flight controllers. Unlisted board revisions, hardware-protected (RDP) chips, and HC32F4A0 low-level recovery still require manufacturer tools.

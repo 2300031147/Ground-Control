@@ -161,6 +161,41 @@ async function start() {
         throw Error('Request unavailable.');
       return setup(path);
     });
+    const { scanDfuDevices, requestDfuAccess } = require('./dfu-access.cjs');
+    const isMainOrigin = (event) =>
+      event.sender === win.webContents &&
+      event.senderFrame === win.webContents.mainFrame &&
+      event.senderFrame.url.startsWith(origin + '/');
+    ipcMain.handle('dfu-status', (event) => {
+      if (!isMainOrigin(event)) throw Error('Request unavailable.');
+      return scanDfuDevices();
+    });
+    ipcMain.handle('dfu-access', async (event, targetPath) => {
+      if (!isMainOrigin(event)) throw Error('Request unavailable.');
+      const pathArg = typeof targetPath === 'string' ? targetPath : undefined;
+      const result = await requestDfuAccess(pathArg, async (device, ruleInstalled) => {
+        const buttons = device ? ['Cancel', 'Until unplugged'] : ['Cancel'];
+        if (!ruleInstalled) buttons.push('Install udev rule');
+        const detail = device
+          ? 'Device: ' + device.product + ' (' + device.vidPid.toUpperCase() + ') at ' + device.path +
+            '.\n\nUntil unplugged grants temporary read/write access to this USB device node only.' +
+            (!ruleInstalled ? '\n\nInstall udev rule adds /etc/udev/rules.d/99-aerovhyn-dfu.rules so DFU and bootloader devices open automatically without prompts.' : '')
+          : 'Install /etc/udev/rules.d/99-aerovhyn-dfu.rules to allow automatic user access to STM32 DFU (0483:DF11) and supported flight controller bootloaders.';
+        const answer = await dialog.showMessageBox(win, {
+          type: 'question',
+          buttons,
+          defaultId: 0,
+          cancelId: 0,
+          message: device ? 'Allow USB DFU access?' : 'Set up Linux DFU permissions?',
+          detail,
+        });
+        if (answer.response === 0) return null;
+        if (device && answer.response === 1) return 'temporary';
+        return 'permanent';
+      });
+      await dialog.showMessageBox(win, { type: 'info', message: result });
+      return result;
+    });
     const timer = setInterval(() => {
       if (!win?.isFocused()) return;
       void setup().catch((err) => {
@@ -192,6 +227,23 @@ async function start() {
     });
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  if (!smoke) {
+    win.webContents.session.on('select-usb-device', async (event, details, select) => {
+      event.preventDefault();
+      const { frame, deviceList } = details;
+      const allowed = () => !stopping && win && !win.isDestroyed() && frame &&
+        frame === win.webContents.mainFrame && frame.url.startsWith(origin + '/');
+      const devices = deviceList.filter(d => d.vendorId === 0x0483 && d.productId === 0xdf11);
+      if (!allowed() || devices.length !== 1 || !devices[0].serialNumber) return select();
+      const device = devices[0];
+      const answer = await dialog.showMessageBox(win, {
+        type: 'question', buttons: ['Cancel', 'Allow USB access'], defaultId: 0, cancelId: 0,
+        message: 'Open this controller in DFU mode?',
+        detail: 'USB serial ' + device.serialNumber + '. Access starts with reading the installed firmware. Writing requires a separate confirmation.',
+      }).catch(() => null);
+      select(answer?.response === 1 && allowed() ? device.deviceId : undefined);
+    });
+  }
   win.webContents.on('will-navigate', (e, url) => {
     if (!url.startsWith(origin + '/')) e.preventDefault();
   });
@@ -201,11 +253,53 @@ async function start() {
     });
   await win.loadURL(origin + '/');
   if (process.platform === 'win32') {
-    const { monitorDrivers, scanCommand } = require('./windows-driver.cjs');
+    const {
+      monitorDrivers,
+      scanCommand,
+      checkDfuDriverStatus,
+      installDfuCommand,
+      dfuMessages,
+    } = require('./windows-driver.cjs');
+    const { execFile } = require('node:child_process');
+    const { promisify } = require('node:util');
+    const runPs = async (command) => {
+      const exe = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const result = await promisify(execFile)(exe, ['-NoProfile', '-NonInteractive', '-Command', command], {
+        windowsHide: true,
+      });
+      return result.stdout.trim();
+    };
+    const isMainOrigin = (event) =>
+      event.sender === win.webContents &&
+      event.senderFrame === win.webContents.mainFrame &&
+      event.senderFrame.url.startsWith(origin + '/');
+    ipcMain.handle('dfu-status', (event) => {
+      if (!isMainOrigin(event)) throw Error('Request unavailable.');
+      return checkDfuDriverStatus(runPs);
+    });
+    ipcMain.handle('dfu-access', async (event) => {
+      if (!isMainOrigin(event)) throw Error('Request unavailable.');
+      const status = await checkDfuDriverStatus(runPs);
+      if (!status.needsSetup) return 'STM32 DFU (0483:DF11) WinUSB driver is ready or no DFU device is connected.';
+      const answer = await dialog.showMessageBox(win, {
+        type: 'question',
+        buttons: ['Cancel', 'Install WinUSB driver'],
+        defaultId: 0,
+        cancelId: 0,
+        message: 'Set up Windows WinUSB driver for STM32 DFU (0483:DF11)?',
+        detail:
+          'WebUSB DFU requires the WinUSB driver on 0483:DF11. Windows will request administrator approval to check Windows Update and rescan PnP devices. If no unattended match is found, guided Zadig instructions will be shown.',
+      });
+      if (answer.response !== 1) return 'DFU driver setup cancelled.';
+      const code = await runPs(installDfuCommand('0483:df11')).catch(() => '15');
+      const message = dfuMessages[code] || dfuMessages[15];
+      await dialog.showMessageBox(win, { type: code === '0' ? 'info' : 'warning', message });
+      return message;
+    });
     const ids = [
       ...JSON.parse(fs.readFileSync(join(engineRoot, 'dist/api/flightUsbIds.json'), 'utf8')),
       '2dae:1017',
-      '8836:1717', // RadioLink CrossFlight family, outside the ArduPilot manifest
+      '8836:1717', '8836:1718', // RadioLink CrossFlight and CrossRace
     ];
     if (smoke) {
       scanCommand(ids);

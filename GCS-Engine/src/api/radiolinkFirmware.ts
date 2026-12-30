@@ -20,7 +20,7 @@ export async function fetchRadioLink(body: unknown) {
   checkRadioLinkImage(model, id, image);
   return {
     boardId, model, stack: 'ardupilot', family: release.family, channel: 'RadioLink', version: release.version,
-    imageSize: image.imageSize, sha256: release.sha256, base64: bytes.toString('base64'),
+    imageSize: image.imageSize, sha256: release.sha256, base64: bytes.toString('base64'), legacy: release.legacy === true,
     integrity: 'SHA-256 matches the pinned RadioLink download',
   };
 }

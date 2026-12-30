@@ -5,13 +5,45 @@ import {
   assertRadioLinkSelection, radioLinkModels, type RadioLinkProbe, type RadioLinkSelection,
 } from '../services/firmware-flash/radiolink.js';
 import { inspectDfu } from '../services/firmware-flash/dfu.js';
+import { recoveryImage, recoverySelection } from '../services/firmware-flash/dfu-recovery.js';
+import {
+  getBootloaderRecoveryTarget,
+  inspectBootloaderImage,
+  listBootloaderRecoveryTargets,
+  rebootBootloaderSchema,
+  rebootVehicleToBootloader,
+} from '../services/firmware-flash/bootloader-recovery.js';
 import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import type { GcsBackendApi } from './index.js';
-import { GcsError } from '../models/index.js';
+import { GcsError, type VehicleKey } from '../models/index.js';
 import { parseFirmwareImage, type FlashProgress } from '../services/firmware-flash/index.js';
 
 const port = z.string().min(1).max(256);
+const fpvDfuRecovery = recoverySelection.extend({
+  serial: z.string().regex(/^(?!0+$)[a-f0-9]{8,32}$/i),
+  backupHash: z.string().regex(/^[a-f0-9]{64}$/),
+  state: z.enum(['blank', 'unidentified']),
+  confirmModel: z.literal(true),
+  confirmBootloader: z.literal(true).optional(),
+}).refine(v => (v.stack === 'ardupilot') === !!v.confirmBootloader,
+  'Only an explicit ArduPilot recovery may install a bootloader.');
+const blDfuRecovery = z.strictObject({
+  mode: z.enum(['bootloader', 'combined']),
+  targetId: z.string().min(1).max(96),
+  stack: z.enum(['px4', 'radiolink']),
+  target: z.string().min(1).max(64),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  serial: z.string().regex(/^(?!0+$)[a-f0-9]{8,32}$/i),
+  backupHash: z.string().regex(/^[a-f0-9]{64}$/),
+  state: z.enum(['blank', 'unidentified', 'blocked', 'identified']),
+  flashBytes: z.int().positive(),
+  firstSector: z.int().positive(),
+  confirmModel: z.literal(true),
+  confirmBootloader: z.literal(true),
+});
+const dfuRecovery = z.union([fpvDfuRecovery, blDfuRecovery]);
 const target = z.strictObject({ port, serial: z.string().min(1), confirmBench: z.literal(true) });
 const review = z.strictObject({
   session: z.uuid().optional(),
@@ -22,6 +54,7 @@ const review = z.strictObject({
     model: z.enum(radioLinkModels),
     releaseId: z.string().regex(/^[0-9a-f]{64}$/),
     confirmModelAndBootloader: z.literal(true),
+    confirmLegacy: z.literal(true).optional(),
   }).optional(),
   port,
   boardId: z.int().positive(),
@@ -37,6 +70,7 @@ const execute = z.strictObject({
   auth: z.strictObject({ actor: z.string().trim().min(1), authorized: z.literal(true) }),
 });
 export class Recovery {
+  private fpv?: { id: string; timer: NodeJS.Timeout; writing: boolean; recovery?: z.infer<typeof dfuRecovery>; approved: boolean };
   private session?: {
     id: string;
     serial: string;
@@ -58,10 +92,15 @@ export class Recovery {
       Partial<Pick<UsbDiscovery, 'expectRestart'>>,
   ) {}
   get exclusive() {
-    return this.busy || !!this.session;
+    return this.busy || !!this.session || !!this.fpv;
   }
   private cancelWhenIdle = false;
   endSession() {
+    if (this.fpv) {
+      clearTimeout(this.fpv.timer);
+      this.fpv = undefined;
+      this.usb?.resume();
+    }
     if (!this.session) return;
     clearTimeout(this.session.timer);
     this.cancelWhenIdle = false;
@@ -84,7 +123,8 @@ export class Recovery {
       const live = g.vehicles.listVehicles().find(v => v.connectionStatus === 'connected' &&
         v.identity.linkId === link?.linkId && v.identity.componentId === 1);
       const hardware = live?.identity.hardware;
-      const reported = hardware?.vendorId === 0x8836 && hardware.productId === 0x1717 ? 'CrossFlight' : undefined;
+      const reported = hardware?.vendorId !== 0x8836 ? undefined :
+        hardware.productId === 0x1718 ? 'CrossRace' : hardware.productId === 0x1717 ? 'CrossFlight' : undefined;
       const initialModel = radioLinkIdentity(device, reported) ?? usbFirmwareModel(device);
       if (initialModel && hardware?.apjBoardId && hardware.apjBoardId !== 3)
         throw new GcsError('CONFLICT', 'Connected controller and USB label report different boards.');
@@ -144,7 +184,7 @@ export class Recovery {
     session.timer.refresh();
     const info = vendor ? await g.firmwareFlash.identify(device.path, vendor) : await g.firmwareFlash.identify(device.path);
     if (vendor && (!('radioLink' in info) || !info.radioLink))
-      throw new GcsError('UNSUPPORTED', 'Could not verify the CrossFlight bootloader. Use RadioLink recovery.');
+      throw new GcsError('UNSUPPORTED', 'Could not verify the bootloader. Use RadioLink recovery.');
     session.probe = { ...info, port: device.path, vendorId: device.vendorId, productId: device.productId };
     this.state = 'identified';
     return { ...info, serial: session.serial, port: device.path };
@@ -165,7 +205,7 @@ export class Recovery {
   };
   private progress?: FlashProgress;
   private busy = false;
-  get installing() { return this.busy && this.state === 'flashing'; }
+  get installing() { return this.fpv?.writing === true || (this.busy && this.state === 'flashing'); }
   get active() { return this.exclusive || (!!this.pending && Date.now() < this.pending.expires); }
   private state = 'idle';
   async handle(g: GcsBackendApi, route: string, body: unknown) {
@@ -174,7 +214,17 @@ export class Recovery {
         this.pending = undefined;
         this.state = 'expired';
       }
-      return { state: this.state, progress: this.progress, busy: this.busy };
+      return { state: this.state, progress: this.progress, busy: this.busy || !!this.fpv };
+    }
+    if (route === 'POST bootloaders') {
+      return { targets: listBootloaderRecoveryTargets(body) };
+    }
+    if (route === 'POST bootloader-inspect') {
+      return inspectBootloaderImage(body);
+    }
+    if (route === 'POST reboot-bootloader') {
+      const parsed = rebootBootloaderSchema.parse(body);
+      return await rebootVehicleToBootloader(g, parsed.vehicleKey as VehicleKey, parsed.auth);
     }
     if (route === 'GET devices')
       return {
@@ -184,6 +234,75 @@ export class Recovery {
             firmwareModel: usbFirmwareModel(d) };
         }),
       };
+    // WebUSB owns DFU transfers in the local UI. Hold off serial discovery and competing sessions.
+    if (route === 'POST fpv-begin') {
+      const { writing, recovery } = z.strictObject({
+        writing: z.boolean(), confirmBench: z.literal(true), recovery: dfuRecovery.optional(),
+      }).parse(body);
+      if (recovery) {
+        if (!writing) throw new GcsError('VALIDATION_ERROR', 'Recovery requires an explicit write review.');
+        if ('mode' in recovery) {
+          const t = getBootloaderRecoveryTarget(recovery.targetId);
+          if (t.recoveryMethod !== 'stm32-dfu' || t.stack !== recovery.stack ||
+              t.flashBytes !== recovery.flashBytes || t.firstSector !== recovery.firstSector)
+            throw new GcsError('CONFLICT', 'Bootloader recovery target does not match the selected board layout.');
+        } else {
+          recoveryImage(recovery);
+        }
+      }
+      if (!this.usb || this.active) throw new GcsError('CONFLICT', 'Finish USB maintenance first.');
+      this.busy = true;
+      try {
+        await this.usb.suspend();
+        this.requireIsolation(g);
+        const id = randomUUID();
+        const timer = setTimeout(() => {
+          this.state = 'session expired';
+          this.endSession();
+        }, 600000);
+        timer.unref();
+        this.fpv = { id, timer, writing, recovery, approved: false };
+        this.progress = undefined;
+        this.state = writing ? 'DFU install' : 'DFU backup';
+        return { session: id };
+      } catch (error) {
+        this.usb.resume();
+        throw error;
+      } finally {
+        this.busy = false;
+      }
+    }
+    if (route === 'POST fpv-check' || route === 'POST fpv-end') {
+      const { session, recovery, verifiedSerial } = z.strictObject({
+        session: z.uuid(), recovery: dfuRecovery.optional(), verifiedSerial: z.string().max(32).optional(),
+      }).parse(body);
+      if (this.fpv?.id !== session) throw new GcsError('CONFLICT', 'FPV maintenance session expired.');
+      if (route === 'POST fpv-end') {
+        if (verifiedSerial && this.fpv.approved && this.fpv.recovery &&
+            ('mode' in this.fpv.recovery || this.fpv.recovery.stack === 'ardupilot') &&
+            this.fpv.recovery.serial === verifiedSerial)
+          this.usb?.expectRestart?.(verifiedSerial);
+        this.endSession();
+        this.state = 'idle';
+      } else {
+        if (!this.fpv.writing || this.fpv.approved || !isDeepStrictEqual(recovery, this.fpv.recovery))
+          throw new GcsError('CONFLICT', 'USB write review changed or already used. Start over.');
+        if (recovery) {
+          if ('mode' in recovery) {
+            const t = getBootloaderRecoveryTarget(recovery.targetId);
+            if (t.recoveryMethod !== 'stm32-dfu' || t.stack !== recovery.stack)
+              throw new GcsError('CONFLICT', 'Bootloader recovery target changed.');
+          } else {
+            recoveryImage(recovery);
+          }
+        }
+        this.requireIsolation(g);
+        this.fpv.approved = true;
+        this.fpv.timer.refresh();
+      }
+      return { ok: true };
+    }
+    if (this.fpv) throw new GcsError('CONFLICT', 'Finish FPV firmware maintenance first.');
     if (
       this.busy &&
       route === 'POST cancel' &&
@@ -252,7 +371,7 @@ export class Recovery {
         if (!vendor || !selection || !device || (b && (!b.skipMatching || b.verifyInstalled)) ||
             (b && b.sha256 !== selection.releaseId) ||
             radioLinkIdentity(device, this.session?.initialModel) !== vendor.usbModel)
-          throw new GcsError('CONFLICT', 'Identify one CrossFlight and confirm its official RadioLink package.');
+          throw new GcsError('CONFLICT', 'Identify one controller and confirm its official RadioLink package.');
         assertRadioLinkSelection(vendor, selection);
       }
       const classification = device && classifyUsb(device);
@@ -317,7 +436,7 @@ export class Recovery {
       }
       if (!inspect) {
         this.state = 'verified';
-        const verifiedAt = Date.now();
+        const verifiedAt = result.verifiedAt ?? Date.now();
         this.usb?.expectRestart?.(device.serialNumber);
         this.endSession();
         return { ...result, verifiedAt };
@@ -358,6 +477,11 @@ export class Recovery {
       this.busy = false;
       if (this.cancelWhenIdle) this.endSession();
     }
+  }
+  private requireIsolation(g: GcsBackendApi) {
+    if (g.vehicles.listVehicles().some(v => v.connectionStatus !== 'disconnected') ||
+        g.connections.listLinks().some(link => link.state !== 'disconnected'))
+      throw new GcsError('PRECONDITION_FAILED', 'Disconnect all vehicle links before using USB DFU.');
   }
 }
 

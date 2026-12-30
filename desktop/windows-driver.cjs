@@ -12,6 +12,7 @@ const messages = {
   14: 'Windows requires a restart to complete driver installation. Restart when ready.',
   15: 'Windows Update could not complete the search. Check network access and Windows Update policy.',
   16: 'Driver setup was cancelled or blocked by Windows.',
+  17: 'Windows did not bind WinUSB automatically for STM32 DFU (0483:DF11). Open Zadig (zadig.akeo.ie), choose Options -> List All Devices, select STM32 BOOTLOADER (0483:DF11), and install WinUSB. Then reconnect the controller.',
 };
 const valid = (key) => typeof key === 'string' && /^[a-f0-9]{4}:[a-f0-9]{4}$/.test(key);
 function installCommand(key) {
@@ -104,4 +105,50 @@ function monitorDrivers(win, dialog, ids, execute = powershell) {
   schedule();
   return check;
 }
-module.exports = { monitorDrivers, installCommand, scanCommand };
+function scanDfuCommand(ids = ['0483:df11']) {
+  if (!ids.length || !ids.every(valid)) throw Error('Invalid DFU USB catalog');
+  return (
+    helper +
+    "\nGet-MissingDfuDevice @('" +
+    ids.join("','") +
+    "') | ConvertTo-Json -Compress"
+  );
+}
+function installDfuCommand(key = '0483:df11') {
+  if (!valid(key)) throw Error('Invalid DFU hardware ID');
+  const script =
+    helper + "\ntry { $status = Install-DfuWinUsbDriver '" + key + "'; exit $status } catch { exit 15 }";
+  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  return `try {
+    $p = Start-Process -FilePath "$PSHOME\\powershell.exe" -Verb RunAs -ArgumentList '-NoProfile -NonInteractive -EncodedCommand ${encoded}' -Wait -PassThru
+    Write-Output $p.ExitCode
+  } catch { Write-Output 16 }`;
+}
+async function checkDfuDriverStatus(execute = powershell) {
+  try {
+    const raw = await execute(scanDfuCommand(['0483:df11']));
+    if (!raw) return { devices: [], needsSetup: false };
+    const parsed = JSON.parse(raw);
+    const devices = Array.isArray(parsed) ? parsed : [parsed];
+    return {
+      devices: devices.map((d) => ({
+        vidPid: String(d.Key || d.key || '').toLowerCase(),
+        service: String(d.Service || d.service || ''),
+        errorCode: Number(d.ErrorCode ?? d.errorCode ?? 0),
+        needsSetup: true,
+      })),
+      needsSetup: devices.length > 0,
+    };
+  } catch {
+    return { devices: [], needsSetup: false };
+  }
+}
+module.exports = {
+  monitorDrivers,
+  installCommand,
+  scanCommand,
+  scanDfuCommand,
+  installDfuCommand,
+  checkDfuDriverStatus,
+  dfuMessages: messages,
+};

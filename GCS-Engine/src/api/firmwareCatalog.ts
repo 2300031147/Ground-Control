@@ -90,10 +90,39 @@ export function px4Releases(data: unknown): Release[] {
 }
 async function px4Index() {
   const bytes = await download(
-    'https://api.github.com/repos/PX4/PX4-Autopilot/releases?per_page=12',
+    'https://api.github.com/repos/PX4/PX4-Autopilot/releases?per_page=15',
     20 * 1024 * 1024,
   );
   return px4Releases(JSON.parse(bytes.toString()));
+}
+export async function listUnverifiedPx4OlderTags(): Promise<Array<{ tag: string; assetCount: number; reason: string }>> {
+  const bytes = await download(
+    'https://api.github.com/repos/PX4/PX4-Autopilot/releases?per_page=15',
+    20 * 1024 * 1024,
+  );
+  const rows = z
+    .array(
+      z.object({
+        tag_name: z.string(),
+        draft: z.boolean(),
+        prerelease: z.boolean(),
+        assets: z.array(z.object({ name: z.string(), digest: z.string().nullish() })),
+      }),
+    )
+    .parse(JSON.parse(bytes.toString()));
+  return rows
+    .filter((r) => !r.draft && !r.prerelease && /^v\d+\.\d+\.\d+$/.test(r.tag_name))
+    .flatMap((r) => {
+      const px4Assets = r.assets.filter((a) => a.name.endsWith('_default.px4'));
+      const missingDigest = px4Assets.some((a) => !a.digest?.match(/^sha256:[a-f0-9]{64}$/));
+      return missingDigest
+        ? [{
+            tag: r.tag_name,
+            assetCount: px4Assets.length,
+            reason: 'GitHub release does not publish SHA-256 digests for these legacy assets; use local verified .px4 inspection.',
+          }]
+        : [];
+    });
 }
 async function catalog(stack: Release['stack']) {
   const current = cache.get(stack);

@@ -118,5 +118,111 @@
     "size": 972396,
     "crc32": 3956118269,
     "sha256": "fd1c7c58ac16bda2f4209339c2d3e48ff75e759e3e9ae11d68ae204da36f5b32"
+  },
+  {
+    "model": "CrossFlight",
+    "family": "Copter",
+    "version": "4.3.7.6",
+    "legacy": true,
+    "download": "01338b04bd574853b19ba3e4231e01d1-4686",
+    "bytes": 1241747,
+    "size": 1404104,
+    "crc32": 24722016,
+    "sha256": "237526305ac9d5b286424ec164e4dc884738d9eeddab82728e0d7f0dc6f81d7d"
+  },
+  {
+    "model": "CrossFlight",
+    "family": "Plane",
+    "version": "4.3.7.6",
+    "legacy": true,
+    "download": "b801a02a2836776da48cbbfea9864c16-4690",
+    "bytes": 1227571,
+    "size": 1386816,
+    "crc32": 2921801991,
+    "sha256": "6fae916fbd0f3910d6d048cc640796045c70fdc615682e94e64842bd25442b36"
+  },
+  {
+    "model": "CrossFlight",
+    "family": "Rover",
+    "version": "4.2.3.6",
+    "legacy": true,
+    "download": "91d1b83f04b2c9aa995adb934ed7af6b-4688",
+    "bytes": 1092231,
+    "size": 1219716,
+    "crc32": 497159169,
+    "sha256": "09bd66145f047dbb81549917ca53c4c8ab2abd9c7f815a9ae2d4882f21b5f1ce"
+  },
+  {
+    "model": "CrossFlight",
+    "family": "Sub",
+    "version": "4.1.1.6",
+    "legacy": true,
+    "download": "031a79902f2cfd7bbfd8990675df0392-4685",
+    "bytes": 1020020,
+    "size": 1144840,
+    "crc32": 4250530239,
+    "sha256": "495edde9f953f6a70d82d86888d67f7a89b3c88dc8e19fb33ac84fba64fc8308"
+  },
+  {
+    "model": "CrossFlight",
+    "family": "Helicopter",
+    "version": "4.3.7.6",
+    "legacy": true,
+    "download": "618e9c7f4ec1833311fa29c075139a23-4687",
+    "bytes": 1246479,
+    "size": 1408640,
+    "crc32": 2459889507,
+    "sha256": "7e8ac62651b436b155039753b19a442c9b919a7372baf27fa75c590b0e427076"
+  },
+  {
+    "model": "CrossFlight",
+    "family": "AntennaTracker",
+    "version": "4.2.0.6-beta1",
+    "legacy": true,
+    "download": "bf5d40e2fd86c179b998ee8edea440d2-4689",
+    "bytes": 907775,
+    "size": 1009840,
+    "crc32": 3217477441,
+    "sha256": "cb6716d99b704c77af1ba09bc88e5c0df2b39c539985de234f4cdc8881070e79"
+  },
+  {
+    "model": "CrossRace",
+    "family": "Copter",
+    "version": "4.7.3",
+    "download": "8bbed9ec4742afe4c487ca76f265241f-18991",
+    "bytes": 1200833,
+    "size": 1358944,
+    "crc32": 3145211544,
+    "sha256": "7229f3f745a6b1fbfda15a35f351995d9fbd0ff8a32c650292ae9e3fbdfd0635"
+  },
+  {
+    "model": "CrossRace",
+    "family": "Rover",
+    "version": "4.7.3",
+    "download": "74d052572e959a63680e9fbc83ee74b8-18992",
+    "bytes": 1094249,
+    "size": 1222184,
+    "crc32": 3696674178,
+    "sha256": "6c97f699be6846823b54e7876748e608c1e2863826003197e158773df7249a71"
+  },
+  {
+    "model": "CrossRace-Pro",
+    "family": "Copter",
+    "version": "4.7.3",
+    "download": "2a3a0c0e213b402223f44ee3f99ed24f-18989",
+    "bytes": 1207414,
+    "size": 1378328,
+    "crc32": 297645520,
+    "sha256": "65a933735a43518f90dfa7598c46c20b402a1e9360a7f502d09bdbe0503b2320"
+  },
+  {
+    "model": "CrossRace-Pro",
+    "family": "Rover",
+    "version": "4.7.3",
+    "download": "46353e9395328999f1d6ab00c2c633b3-18990",
+    "bytes": 1098322,
+    "size": 1240808,
+    "crc32": 3188614843,
+    "sha256": "38cb90bf76d5d962ad948d4f0777b2e8557aafd5f05fba688de8e0340e2ae2cb"
   }
 ]

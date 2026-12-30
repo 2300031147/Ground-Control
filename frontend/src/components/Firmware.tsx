@@ -4,6 +4,8 @@ import type { Vehicle } from '../contracts.ts';
 import { detectTarget, firmwareRestriction, vehicleFamily } from '../planning/firmwareTargets.ts';
 import { directUsb } from '../planning/firmwareReview.ts';
 import {
+  radioLinkMatches,
+  restartNotice,
   rebootStatus,
   type Device,
   type Package,
@@ -13,8 +15,11 @@ import {
   type Stack,
 } from '../planning/firmwareUpdate.ts';
 import { ControllerBackup } from './FirmwareSteps.tsx';
+import type { Restart } from '../planning/dfuse.ts';
 import { Section, auth, useRead, useTask, station } from './Tools.tsx';
 import ManualFirmware from './ManualFirmware.tsx';
+import FpvFirmware from './FpvFirmware.tsx';
+import BootloaderRecovery from './BootloaderRecovery.tsx';
 import { ReleasePicker, post } from './ReleasePicker.tsx';
 import { RadioLinkPicker } from './RadioLinkPicker.tsx';
 import './firmware.css';
@@ -33,19 +38,23 @@ const steps = ['Connect', 'Choose', 'Review', 'Install'];
 const message = (e: unknown) => (e instanceof Error ? e.message : 'Operation failed');
 const cancel = (session: string) => post('recovery/cancel', { session });
 export default function Firmware({ controller }: { controller: Vehicle | null | undefined }) {
-  const [manual, setManual] = useState(false);
-  if (manual)
+  const [mode, setMode] = useState<'guided' | 'manual' | 'fpv' | 'bootloader'>('guided');
+  if (mode === 'bootloader') return <BootloaderRecovery back={() => setMode('guided')} />;
+  if (mode === 'fpv') return <FpvFirmware back={() => setMode('guided')} />;
+  if (mode === 'manual')
     return (
       <>
         <div className="tools">
-          <button onClick={() => setManual(false)}>Back to guided update</button>
+          <button onClick={() => setMode('guided')}>Back to guided update</button>
         </div>
         <ManualFirmware controller={controller} />
       </>
     );
-  return <GuidedUpdate controller={controller} manual={() => setManual(true)} />;
+  return <GuidedUpdate controller={controller} manual={() => setMode('manual')} fpv={() => setMode('fpv')} bootloader={() => setMode('bootloader')} />;
 }
-function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | undefined; manual: () => void }) {
+function GuidedUpdate({ controller, manual, fpv, bootloader }: {
+  controller: Vehicle | null | undefined; manual: () => void; fpv: () => void; bootloader: () => void;
+}) {
   const discovery = useRead('usb', 1100);
   const devices = useRead('recovery/devices', 850);
   const links = useRead('vehicles', 1200);
@@ -92,8 +101,8 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
   const connected = !!probe && !!current && keyOf(current) === confirmed;
   const blocked = probe?.radioLink
     ? (probe.boardId !== 3 || current?.firmwareModel === 'mini-pix' || current?.firmwareModel === 'conflict' ||
-        (current?.firmwareModel === 'CrossFlight-CE' && probe.radioLink.model !== 'CrossFlight-CE')
-      ? 'CrossFlight identity changed. Identify the controller again.' : null)
+        !radioLinkMatches(current?.firmwareModel, probe.radioLink.model)
+      ? 'RadioLink identity changed. Identify the controller again.' : null)
     : session?.radioLink ? 'RadioLink verification unavailable. Update the GCS or use RadioLink recovery.'
       : firmwareRestriction(probe?.boardId, current);
   const expired = stage && now >= stage.review.expires;
@@ -236,6 +245,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
         offerReinstall: true,
         ...(probe.radioLink && { radioLink: {
           model: image.model, releaseId: image.sha256, confirmModelAndBootloader: true,
+          ...(image.legacy && { confirmLegacy: true }),
         } }),
       });
       if (!alive.current) {
@@ -273,7 +283,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
     warn('');
     working('Installing firmware. Keep USB connected.');
     try {
-      const result = await post<{ crcVerified: boolean; boardId: number; verifiedAt?: number }>('recovery/execute', {
+      const result = await post<{ crcVerified: boolean; boardId: number } & Partial<Restart>>('recovery/execute', {
         ticket: stage.review.ticket,
         confirmErase: true,
         confirmBackup: true,
@@ -284,7 +294,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
         throw Error('Flash verification was not confirmed.');
       active.current = '';
       const { base64, ...image } = stage.image;
-      finish({ serial: probe.serial, started: result.verifiedAt ?? Date.now(), image });
+      finish({ serial: probe.serial, started: result.verifiedAt ?? Date.now(), image, restart: result });
       setStage(undefined);
     } catch (e) {
       setStage(undefined);
@@ -308,6 +318,10 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
     <div className="tools firmware-flow fw-wizard">
       <header className="firmware-heading">
         <h2>Firmware</h2>
+        {!session && <button disabled={busy || !!controller} onClick={fpv}
+          title={controller ? 'Disconnect the vehicle link first' : 'Open USB DFU updates and blank board recovery'}>
+          Betaflight &amp; INAV{!controller && ' · DFU'}
+        </button>}
         {!session && (
           <label>
             <input
@@ -332,23 +346,26 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
       </ol>
       {!session && (
         <>
-          {advanced && (
+          {(advanced || recovery || !controller) && (
             <div className="tool-row">
               <button disabled={busy} aria-pressed={recovery} onClick={() => recover(!recovery)}>
                 USB recovery
               </button>
-              <button disabled={busy || vendor} onClick={manual}>
+              {advanced && <button disabled={busy || vendor} onClick={manual}>
                 Manual package tools
-              </button>
+              </button>}
             </div>
           )}
           {advanced && !recovery && <PeripheralFirmware />}
           {recovery && (
             <Section title="Recover a board that will not start">
-              <p>
-                Connect the board in serial bootloader mode. A missing or incompatible bootloader requires the
-                manufacturer’s recovery process.
-              </p>
+              <p>ArduPilot, PX4 or RadioLink · Connect the serial bootloader by direct USB and select Identify controller below.</p>
+              <p>Blank board or damaged Betaflight or INAV · Disconnect all vehicle links and use the board’s DFU boot procedure. Selected blank F405 boards can also install ArduPilot.</p>
+              <p>Missing PX4 or RadioLink bootloader · Use STM32 DFU recovery (PX4 &amp; CrossRace-Pro H743) or guided RadioLink HC32F4A0 manufacturer recovery.</p>
+              <div className="tool-row">
+                <button disabled={busy || !!controller || vendor} onClick={fpv}>Recover in USB DFU mode</button>
+                <button disabled={busy || !!controller} onClick={bootloader}>PX4 &amp; RadioLink bootloader recovery</button>
+              </div>
             </Section>
           )}
           <ControllerBackup
@@ -384,7 +401,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
               <p role="alert">{restriction}</p>
             ) : device ? (
               <>
-                <p>{vendor ? 'CrossFlight detected. Only RadioLink firmware will be offered.' :
+                <p>{vendor ? 'RadioLink detected. Only matching manufacturer firmware will be offered.' :
                   'USB device detected. Identify the board before choosing firmware.'}</p>
                 <label className="fw-check">
                   <input
@@ -395,7 +412,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
                   />
                   Direct USB, battery disconnected and propellers removed
                 </label>
-                <div>
+                <div className="tool-row">
                   <button
                     className="primary"
                     disabled={busy || confirmed !== keyOf(device) || !!(controller && controller.armed !== false)}
@@ -403,6 +420,28 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
                   >
                     Identify controller
                   </button>
+                  {live && live.identity.trusted && live.armed === false && (
+                    <button
+                      disabled={busy}
+                      onClick={async () => {
+                        warn('');
+                        working('Sending reboot-to-bootloader command…');
+                        try {
+                          await post('recovery/reboot-bootloader', {
+                            vehicleKey: live.identity.vehicleKey,
+                            confirmBench: true,
+                            auth,
+                          });
+                        } catch (e) {
+                          warn(message(e));
+                        } finally {
+                          working('');
+                        }
+                      }}
+                    >
+                      Reboot to bootloader
+                    </button>
+                  )}
                 </div>
               </>
             ) : (
@@ -520,6 +559,7 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
               <p>{stage.action === 'reinstall'
                 ? 'The stored image matches. Keep USB connected through the erase, rewrite and restart check.'
                 : 'Board and flash capacity checked. The installed image differs.'}</p>
+              {stage.image.legacy && <p role="alert">Older RadioLink release. Recheck settings and safety features after restart.</p>}
               {familyChange && (
                 <label className="fw-check" role="alert">
                   <input type="checkbox" disabled={busy || expired} checked={changeAccepted}
@@ -585,11 +625,14 @@ function GuidedUpdate({ controller, manual }: { controller: Vehicle | null | und
       )}
       {installed && (
         <Section title={reboot ? 'Controller restart check' : restartOverdue ? 'Restart unconfirmed' : 'Keep USB connected'}>
+          {!reboot && <p role={installed.restart?.bootRequested === false ? 'alert' : 'status'}>
+            {restartNotice(installed.restart)}
+          </p>}
           <p role={restartOverdue ? 'alert' : 'status'}>
             {reboot ??
               (restartOverdue
                 ? 'No confirmed startup. Do not fly or repeat the flash. Check the USB connection and manufacturer recovery instructions.'
-                : 'Write checksum matched. Waiting for the same controller to start and report its firmware version…')}
+                : 'Write checksum matched. Waiting for the same controller to report its firmware version…')}
           </p>
           {!reboot && discovery.data?.enabled === false && (
             <p role="alert">Enable USB auto-detection in Connections to verify the running version.</p>

@@ -73,7 +73,11 @@ test('production UI connects and opens planner, setup and parameter deep links',
   await fw.getByRole('button', { name: 'USB recovery' }).click();
   await fw.getByText('Recover a board that will not start').waitFor();
   await fw.getByRole('checkbox', { name: 'Advanced' }).uncheck();
-  await fw.getByRole('button', { name: 'USB recovery' }).waitFor({ state: 'hidden' });
+  await fw.getByText('Recover a board that will not start').waitFor({ state: 'hidden' });
+  await fw.getByRole('button', { name: 'USB recovery' }).click();
+  await fw.getByRole('button', { name: 'Recover in USB DFU mode' }).click();
+  assert.ok(await fw.getByRole('button', { name: 'Identify and save backup' }).isDisabled());
+  await fw.getByRole('button', { name: 'Back to firmware' }).click();
   await page.route('**/recovery/devices', (route) =>
     route.fulfill({
       json: {

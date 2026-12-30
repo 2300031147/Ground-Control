@@ -1,14 +1,22 @@
 import { crossFlightUsb, vehicleFamily } from './firmwareTargets.ts';
 import type { Vehicle } from '../contracts.ts';
 import { isLive } from '../api/controllers.ts';
+import type { Restart } from './dfuse.ts';
 export type Stack = 'ardupilot' | 'px4';
-export type RadioLinkModel = 'CrossFlight' | 'CrossFlight-CE';
+export type RadioLinkModel = 'CrossFlight' | 'CrossFlight-CE' | 'CrossRace' | 'CrossRace-Pro';
+// 8836:1717 is a family hint. Only a more specific USB label distinguishes CE and Pro.
+export function radioLinkMatches(hint: RadioLinkModel | null | undefined, model?: string) {
+  if (!hint) return true;
+  if (hint === 'CrossFlight') return model !== 'CrossRace';
+  return hint === model;
+}
 export interface RadioLinkProbe {
   usbModel: RadioLinkModel;
   model?: RadioLinkModel;
   installed?: { family: string; version: string };
 }
 export interface Release {
+  legacy?: boolean;
   id: string;
   model: string;
   family: string;
@@ -35,6 +43,7 @@ export interface Probe {
   boardRev: number;
 }
 export interface Package {
+  legacy?: boolean;
   base64: string;
   sha256: string;
   integrity: string;
@@ -59,6 +68,13 @@ export interface Installed {
   serial: string;
   started: number;
   image: Omit<Package, 'base64'>;
+  restart?: Partial<Restart>;
+}
+export function restartNotice(result?: Partial<Restart>) {
+  if (result?.bootAcknowledged) return 'Automatic restart accepted. Keep USB connected.';
+  if (result?.bootRequested) return 'Restart requested. The controller did not acknowledge before disconnect or timeout. Keep USB connected and check startup.';
+  if (result?.bootRequested === false) return 'Automatic restart could not be sent. Check the controller before retrying. Do not repeat the flash.';
+  return 'Keep USB connected and check startup.';
 }
 export function optionsFor(releases: Release[], channel: string, family: string, model: string) {
   const track = releases.filter((r) => r.channel === channel);
@@ -96,10 +112,12 @@ export function rebootStatus(
   const image = installed.image;
   if (image.channel === 'RadioLink' && (matches[0]?.firmwareModel === 'mini-pix' ||
       matches[0]?.firmwareModel === 'conflict' ||
-      (crossFlightUsb(matches[0]) === 'CrossFlight-CE' && image.model !== 'CrossFlight-CE')))
-    return 'CrossFlight model differs after restart. Check the USB device.';
+      !radioLinkMatches(crossFlightUsb(matches[0]), image.model)))
+    return 'RadioLink model differs after restart. Check the USB device.';
   if (firmwareFamily !== image.stack || (hardware?.apjBoardId && hardware.apjBoardId !== image.boardId))
     return 'Controller identity differs after restart. Check the USB device.';
+  if (image.channel === 'DFU' && !hardware?.apjBoardId)
+    return 'Telemetry received. Board ID unavailable, so recovery remains unconfirmed.';
   if (image.stack === 'ardupilot' && image.family !== 'Custom') {
     const reported = vehicleFamily(vehicle.identity.mavType);
     if (!reported) return 'Reconnected. Vehicle type unavailable. Check the installed firmware.';
@@ -107,13 +125,13 @@ export function rebootStatus(
       return 'Vehicle mismatch. Expected ' + image.family + ', but the controller reports ' + reported + '.';
   }
   if (!version) return null;
-  const target = /^v?(\d+\.\d+\.\d+)(?:-(beta|rc|dev|alpha))?/i.exec(image.version);
+  const target = /^v?(\d+\.\d+\.\d+)(?:\.\d+)?(?:-(beta|rc|dev|alpha))?/i.exec(image.version);
   if (!target) return 'Reconnected · ' + version.formatted + '. This package has no release number to compare.';
   const semver = [version.major, version.minor, version.patch].join('.');
   const kind = target[2]?.toLowerCase() || 'official';
   if (semver !== target[1] || version.releaseType !== kind)
     return 'Version mismatch. Controller reports ' + version.formatted + ' instead of ' + image.version + '.';
-  if (target[0] !== image.version)
+  if (target[0] !== image.version || image.legacy)
     return 'Release series matches · ' + version.formatted + '. Exact build unconfirmed.';
   return 'Running version confirmed · ' + version.formatted +
     (hardware?.apjBoardId ? '' : '. Board ID unavailable after restart.');

@@ -1,0 +1,92 @@
+[
+  {
+    "target": "MatekF405-TE",
+    "boardId": 1054,
+    "family": "Copter",
+    "offset": 65536,
+    "end": 930732,
+    "bytes": 2559768,
+    "sha256": "c3ebdd35eccbcd30b8afcb435bf51290763dfaaac842b4aec4ea888020050f12",
+    "applicationSha256": "4e4e8953017fb006aa6a0d4469eae8d21e18aa354289c27416c7c762df539ddf"
+  },
+  {
+    "target": "MatekF405-TE",
+    "boardId": 1054,
+    "family": "Plane",
+    "offset": 65536,
+    "end": 982420,
+    "bytes": 2701916,
+    "sha256": "e2a181b0eba6051371ac53b19c596bc86c976f3fe11084788fc92a8263f2b765",
+    "applicationSha256": "8e4aa59ed1b831b0cd884570952002103beb7cdb42d2a0187f9fc5de7725ef5b"
+  },
+  {
+    "target": "MatekF405-TE",
+    "boardId": 1054,
+    "family": "Rover",
+    "offset": 65536,
+    "end": 839736,
+    "bytes": 2309500,
+    "sha256": "ed87670f8e06a6a29d4df13bde359d539ab56096714a65602f97af984b846ea5",
+    "applicationSha256": "0787273fc535caac74cd61e58fc28bc4eec33ba86f0081d5a71938f9789378c7"
+  },
+  {
+    "target": "speedybeef4v3",
+    "boardId": 1082,
+    "family": "Copter",
+    "offset": 49152,
+    "end": 919356,
+    "bytes": 2528484,
+    "sha256": "33f0a5cb74df1bbc30a4b9cf4ef5b25fa9c16f7aad98e26a4e0fab10262edc2c",
+    "applicationSha256": "5f75116141c1c949790e5fe45448cec1a20b29904d92d3e58e4a969b0d8e885d"
+  },
+  {
+    "target": "speedybeef4v3",
+    "boardId": 1082,
+    "family": "Plane",
+    "offset": 49152,
+    "end": 971852,
+    "bytes": 2672848,
+    "sha256": "81321f91112c5a7d9144349bcadd23cace6fdac22e4531aa7ffbe5c91f73204c",
+    "applicationSha256": "a7908da09a1263dc75a0004a10043b15fe9e5e846279d90caae8322e6f1ee467"
+  },
+  {
+    "target": "speedybeef4v3",
+    "boardId": 1082,
+    "family": "Rover",
+    "offset": 49152,
+    "end": 827512,
+    "bytes": 2275884,
+    "sha256": "def87aa2a9566e07405562006812bf58b1473d4c6a1814c1d73995f16a96bf72",
+    "applicationSha256": "e6a69c60b40bdefbb1353d4ad16915768e11d67afa58a88314119d733ff48e08"
+  },
+  {
+    "target": "speedybeef4v4",
+    "boardId": 1136,
+    "family": "Copter",
+    "offset": 49152,
+    "end": 936420,
+    "bytes": 2575416,
+    "sha256": "b819aca4d93b82c360b8f586ec93c3ca635235124e459ff4984372d32dd56c8f",
+    "applicationSha256": "0c92aee7bd4acc2fa9dc0948e45f86cfa1628007f0c2e6f1b6c691a00a27d9e2"
+  },
+  {
+    "target": "speedybeef4v4",
+    "boardId": 1136,
+    "family": "Plane",
+    "offset": 49152,
+    "end": 988748,
+    "bytes": 2719328,
+    "sha256": "1f879bfc79c64b7dc6fcfb4260e67e4b32c175724b278dea25857a07fb778a3d",
+    "applicationSha256": "52c41b54d9722c6c6e108d015b5a6f42d105ace404f69b77afb6bc029b4cafa8"
+  },
+  {
+    "target": "speedybeef4v4",
+    "boardId": 1136,
+    "family": "Rover",
+    "offset": 49152,
+    "end": 844472,
+    "bytes": 2322524,
+    "sha256": "af6f140d092372853028aadbdde9879584b07e729d6f5185e25b5382e907cac3",
+    "applicationSha256": "a27831099433760da8b1ae846aa3101668c0192accc239795b3a9ac25c5ded16"
+  }
+]

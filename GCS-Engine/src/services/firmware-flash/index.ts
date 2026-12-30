@@ -94,7 +94,10 @@ export function parseFirmwareImage(rawJsonBytes: Uint8Array): ParsedFirmwareImag
   const externalBytes=externalImage(doc);
   const format: 'apj' | 'px4' =
     doc.mav_autopilot === 3 || doc.format === 'apj' || doc.magic === 'APJFWv1' ? 'apj' : 'px4';
-  const flashSize = typeof doc.image_maxsize === 'number' ? doc.image_maxsize : undefined;
+  // The original RadioLink Sub APJ gives its application capacity only as flash_total.
+  const legacySub = boardId === 3 && doc.summary === 'Crossflight' && doc.git_identity === 'abc2ee04' &&
+    doc.USBID === '0x8836/0x1717' && doc.image_maxsize === undefined && doc.flash_total === 1908736;
+  const flashSize = typeof doc.image_maxsize === 'number' ? doc.image_maxsize : legacySub ? 1908736 : undefined;
   if (
     flashSize !== undefined &&
     (!Number.isSafeInteger(flashSize) || flashSize < imageBytes.length || flashSize > 16777216)
@@ -173,7 +176,7 @@ export class FirmwareFlashService implements ManagedService {
       const { probe, selection } = vendor;
       assertRadioLinkSelection(probe, selection);
       if (!opts.inspectedGeometry || (opts.inspectOnly && !opts.verifyInstalled))
-        throw new GcsError('PRECONDITION_FAILED', 'Inspect the CrossFlight flash before installation.');
+        throw new GcsError('PRECONDITION_FAILED', 'Inspect the RadioLink flash before installation.');
       checkRadioLinkBytes(selection.model, selection.releaseId, bytes);
     }
     const fw = bytes && parseFirmwareImage(bytes);
@@ -284,17 +287,17 @@ export class FirmwareFlashService implements ManagedService {
       };
       if (!fw) {
         const usbModel = opts.identifyOnly && opts.usbModel;
-        if (usbModel) assertRadioLinkBoard(boardId, boardRev, flashSize, blRev);
-        const radioLink = usbModel ? radioLinkProbe(usbModel, await readCrc(), blRev) : undefined;
+        const radioLink = usbModel ? radioLinkProbe(usbModel, await readCrc(), blRev, flashSize) : undefined;
+        if (usbModel) assertRadioLinkBoard(boardId, boardRev, flashSize, blRev, radioLink?.model ?? usbModel);
         return { boardId, boardRev, flashSize, blRev, crcVerified: false, radioLink };
       }
       if (boardId !== fw.boardId) {
         throw new GcsError('VALIDATION_ERROR', `Connected board ID ${boardId} != firmware board ID ${fw.boardId}`);
       }
       if (vendor) {
-        assertRadioLinkBoard(boardId, boardRev, flashSize, blRev);
+        assertRadioLinkBoard(boardId, boardRev, flashSize, blRev, vendor.selection.model);
         if (blRev !== vendor.probe.blRev || await readCrc() !== vendor.probe.installedCrc)
-          throw new GcsError('CONFLICT', 'CrossFlight bootloader or installed firmware changed. Identify again.');
+          throw new GcsError('CONFLICT', 'RadioLink bootloader or installed firmware changed. Identify again.');
       } else assertImageTarget(fw, flashSize);
       if (
         opts.inspectedGeometry &&
@@ -385,24 +388,30 @@ export class FirmwareFlashService implements ManagedService {
         );
       }
 
-      opts.onProgress?.({ phase: 'boot', progressPct: 98, message: 'Booting flight controller' });
-      await writeBytes(new Uint8Array([BL_BOOT, BL_EOC]));
+      const verifiedAt = Date.now();
+      opts.onProgress?.({ phase: 'boot', progressPct: 98, message: 'Checksum verified. Requesting automatic restart.' });
       // Some bootloaders remove the serial port before the final ACK.
       // A new telemetry session must independently confirm the running version.
-      let bootAcknowledged = true;
+      let bootRequested = false, bootAcknowledged = false;
+      let bootError: string | undefined;
       try {
+        await writeBytes(new Uint8Array([BL_BOOT, BL_EOC]));
+        bootRequested = true;
         await getSync(1500);
+        bootAcknowledged = true;
       } catch (error) {
-        if (!disconnected && !(error instanceof GcsError && error.code === 'TIMEOUT')) throw error;
-        bootAcknowledged = false;
+        // The write was independently verified. Never repeat erase or issue another
+        // reboot on a new connection just because the original bootloader disappeared.
+        bootError = error instanceof Error ? error.message : 'Restart unconfirmed.';
       }
       opts.onProgress?.({
         phase: 'done',
         progressPct: 100,
-        message: 'Write checksum matched. Keep USB connected while the controller restarts.',
+        message: bootAcknowledged ? 'Restart accepted. Keep USB connected for the startup check.'
+          : 'Write verified. Restart unconfirmed. Keep USB connected and check telemetry.',
       });
 
-      return { boardId, boardRev, flashSize, blRev, bootAcknowledged, crcVerified: true };
+      return { boardId, boardRev, flashSize, blRev, verifiedAt, bootRequested, bootAcknowledged, bootError, crcVerified: true };
     } finally {
       await closePort(port);
     }

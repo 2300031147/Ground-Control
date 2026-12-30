@@ -59,7 +59,8 @@ it('uses a CE USB label across a port change and rejects a generic or swapped re
 it('distinguishes known installed images but refuses to infer the physical variant from the shared USB ID', () => {
   expect(radioLinkProbe('CrossFlight', 0, 5).model).toBeUndefined();
   for (const r of releases) {
-    const info = radioLinkProbe('CrossFlight', r.crc32, 5);
+    const info = radioLinkProbe(r.model === 'CrossRace' ? 'CrossRace' : 'CrossFlight', r.crc32, 5,
+      r.model === 'CrossRace-Pro' ? 1703936 : 1908736);
     expect(info.model).toBe(r.model);
     expect(info.installed?.family).toBe(r.family);
     if (r.model === 'CrossFlight') expect(() => radioLinkProbe('CrossFlight-CE', r.crc32, 5)).toThrow(/conflicts/);
@@ -79,7 +80,9 @@ it('blocks mismatched board geometry and unsupported bootloaders without erasing
 it('serves distinct pinned catalogs, rejects arbitrary URLs, altered downloads and variant substitution', async () => {
   const request = { stack: 'radiolink', boardId: 3, model: 'CrossFlight' };
   const {releases: catalog} = await listFirmware(request);
-  expect(catalog).toHaveLength(6);
+  expect(catalog).toHaveLength(12);
+  expect(radioLinkReleases('CrossFlight').filter(r => r.legacy)).toHaveLength(6);
+  expect(radioLinkReleases('CrossFlight-CE').some(r => r.legacy)).toBe(false);
   const id = catalog[0]!.id;
   const network = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(Buffer.alloc(releases[0]!.bytes)));
   try {
@@ -101,12 +104,18 @@ for (const model of radioLinkModels) for (const entry of radioLinkReleases(model
       const expected = inflateSync(Buffer.from(fw.image, 'base64'));
       const b = bench();
       const {fc} = b;
+      if (model === 'CrossRace') fc.device.productId = '1718';
+      if (model === 'CrossRace-Pro') {
+        fc.device.friendlyName = 'CrossRace-Pro';
+        fc.flash = Buffer.alloc(1703936, 255);
+      }
       if (model === 'CrossFlight-CE') fc.device.path = '/dev/ttyACM0';
       async function review() {
         const {session} = await b.begin();
         await b.probe(session);
         return b.inspect({ session, sha256: pkg.sha256, base64: pkg.base64,
-          radioLink: { model, releaseId: entry.id, confirmModelAndBootloader: true } });
+          radioLink: { model, releaseId: entry.id, confirmModelAndBootloader: true,
+            ...(entry.legacy && { confirmLegacy: true }) } });
       }
       const ticket = (await review()).ticket;
       expect(fc.erases).toBe(0);

@@ -1,7 +1,16 @@
 import {createRequire} from 'node:module';
 import {PeripheralUpdates,peripheralCatalog} from './peripheral-updates.js';
 import {StationRuntime} from './station-runtime.js';
-import { listFirmware, fetchFirmware } from './firmwareCatalog.js';
+import { listFirmware, fetchFirmware, listUnverifiedPx4OlderTags } from './firmwareCatalog.js';
+import { fpvFirmware } from './fpvFirmware.js';
+import {
+  submitBetaflightBuild,
+  getBetaflightBuildStatus,
+  getBetaflightBuildLog,
+  downloadBetaflightBuildHex,
+} from './betaflightCloud.js';
+import { probeMspStartup } from '../services/firmware-flash/msp-probe.js';
+import { buildParameterMigrationReport } from '../services/parameters/migration.js';
 import { dispatchVehicleAction } from './vehicle-actions.js';
 import { encodeWsTextFrame } from './websocket-frame.js';
 import { AuthSchema, ParamSetBodySchema } from './request-schemas.js';
@@ -273,6 +282,34 @@ export class LocalApiServer {
         const query = await this.readJsonBody(req);
         this.sendJson(res,200,p.endsWith('/catalog')?await listFirmware(query):await fetchFirmware(query));return;
       }
+      if (method === 'POST' && (p === '/api/firmware/fpv/catalog' || p === '/api/firmware/fpv/package')) {
+        this.sendJson(res, 200, await fpvFirmware(await this.readJsonBody(req), p.endsWith('/package')));
+        return;
+      }
+      if (method === 'POST' && p === '/api/firmware/fpv/msp-probe') {
+        if (this.recovery.exclusive || this.peripherals.busy)
+          throw new GcsError('CONFLICT', 'Finish active firmware operation before probing MSP.');
+        this.sendJson(res, 200, await probeMspStartup(await this.readJsonBody(req)));
+        return;
+      }
+      if (method === 'POST' && p.startsWith('/api/firmware/betaflight-cloud/')) {
+        const body = await this.readJsonBody(req);
+        const sub = p.slice('/api/firmware/betaflight-cloud/'.length);
+        const out =
+          sub === 'submit' ? await submitBetaflightBuild(body)
+          : sub === 'status' ? await getBetaflightBuildStatus(body)
+          : sub === 'log' ? await getBetaflightBuildLog(body)
+          : sub === 'hex' ? await downloadBetaflightBuildHex(body)
+          : undefined;
+        if (out !== undefined) {
+          this.sendJson(res, 200, out);
+          return;
+        }
+      }
+      if (method === 'GET' && p === '/api/firmware/px4/legacy-tags') {
+        this.sendJson(res, 200, { tags: await listUnverifiedPx4OlderTags() });
+        return;
+      }
       if(method==='POST'&&p==='/api/firmware/inspect'){
         this.sendJson(res,200,inspectPackage(await this.readJsonBody(req,this.options.maxBodyBytes??12*1024*1024)));return;
       }
@@ -330,11 +367,11 @@ export class LocalApiServer {
         return;
       }
 
-      if (this.browserUsb.active && method === 'POST' && /^\/api\/recovery\/(begin|probe|inspect|execute)$/.test(p))
+      if (this.browserUsb.active && method === 'POST' && /^\/api\/recovery\/(begin|probe|inspect|execute|fpv-begin)$/.test(p))
         throw new GcsError('CONFLICT', 'Disconnect browser USB and use a native USB connection for firmware.');
       if (/^\/api\/(maps|video|recovery)(\/|$)/.test(p)) {
         const body=method==='POST'?await this.readJsonBody(req,
-          p==='/api/recovery/inspect'||p==='/api/maps/import'?this.options.maxBodyBytes??12*1024*1024:this.maxBodyBytes):undefined;
+          p==='/api/recovery/inspect'||p==='/api/recovery/bootloader-inspect'||p==='/api/maps/import'?this.options.maxBodyBytes??12*1024*1024:this.maxBodyBytes):undefined;
         const result=p.startsWith('/api/recovery/')?
           await this.recoveryRequest(method,p,body):
           await media(this.gcs,method+' '+p.slice(5),body);
@@ -563,6 +600,14 @@ export class LocalApiServer {
             throw new GcsError('VALIDATION_ERROR', 'Select a backup for this vehicle');
           }
           this.sendJson(res, 200, { changes: this.gcs.parameters.compareParameters({ backupId }, { vehicleKey: vKey }) });
+          return;
+        }
+        if (method === 'POST' && subPath === 'parameters/migration') {
+          this.sendJson(
+            res,
+            200,
+            buildParameterMigrationReport(this.gcs, vKey, await this.readJsonBody(req, 4 * 1024 * 1024)),
+          );
           return;
         }
         if (method === 'POST' && subPath === 'parameters/refresh') {

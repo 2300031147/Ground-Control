@@ -2,6 +2,7 @@ import type { Fields, Vehicle } from '../contracts.ts';
 import React from 'react';
 import { auth, Section, vehicle, station, download } from './Tools.tsx';
 import { currentReview } from '../planning/firmwareReview.ts';
+import { restartNotice } from '../planning/firmwareUpdate.ts';
 
 interface ControllerBackupProps {
   controller: Vehicle | null | undefined;
@@ -259,7 +260,8 @@ export function EraseReview({ review, device, file, now, locked, run, invalidate
                 confirmBackup: true,
               });
               if (!result.crcVerified) throw Error('Flash verification was not confirmed.');
-              return 'Write checksum matched. Keep USB connected. Startup remains unconfirmed until the controller reports its running version.';
+              return 'Write checksum matched. ' + restartNotice(result) +
+                ' Startup remains unconfirmed until the controller reports its running version.';
             })
           }
         >

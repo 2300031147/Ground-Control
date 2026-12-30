@@ -35,7 +35,9 @@ test('firmware screen renders the selected target without granting erase access'
   assert.match(offline, /No active controller/);
   assert.match(offline, /Advanced/);
   assert.match(offline, /Connect your flight controller directly/);
-  assert.doesNotMatch(offline, /USB recovery|Choose hardware manually/);
+  assert.match(offline, /USB recovery/);
+  assert.match(offline, /Betaflight &amp; INAV/);
+  assert.doesNotMatch(offline, /Choose hardware manually|Erase and recover/);
   assert.doesNotMatch(offline, /Check USB bootloader|Firmware package/);
   assert.doesNotMatch(offline, /Download parameter backup|Erase and install/);
 });

@@ -1,6 +1,6 @@
 import type { Fields } from '../contracts.ts';
 // STM32 DfuSe, ST AN3156. Application-only, full erase sectors, internal flash.
-// Never issue a mass erase, option-byte write, unprotect or manifestation command.
+// No mass erase, option-byte write or unprotect. Leave DFU only after verified readback.
 const flash = 0x08000000,
   app = flash + 0x20000;
 function check(ok: unknown, reason: string): asserts ok {
@@ -54,12 +54,56 @@ export function applicationPlan(descriptor: string, report: any) {
   );
   return { address, size, sectors };
 }
-function pointer(op: any, address: any) {
+export function pointer(op: 0x21 | 0x41, address: number) {
   const command = new Uint8Array(5);
   command[0] = op;
   new DataView(command.buffer).setUint32(1, address, true);
   return command;
 }
+
+// ST AN3156 DFU status codes for actionable hardware diagnostics (e.g. RDP protection).
+const DFU_STATUS_MESSAGES: Record<number, string> = {
+  1: 'errTARGET: Target address or file is not valid for this STM32 device.',
+  2: 'errFILE: File format or content rejected by bootloader.',
+  3: 'errWRITE: Flash write failed — memory may be write-protected (RDP/WRP).',
+  4: 'errERASE: Flash erase failed — check sector protection or USB power.',
+  5: 'errCHECK_ERASED: Erase verification failed — sector was not cleared.',
+  6: 'errPROG: Flash programming failed — check USB power and connection.',
+  7: 'errVERIFY: Flash verify failed after programming.',
+  8: 'errADDRESS: Unsupported flash address requested.',
+  9: 'errNOTDONE: Operation did not complete before exit request.',
+  10: 'errFIRMWARE: Firmware image corrupt or incompatible.',
+  11: 'errVENDOR: Vendor-specific error (commonly STM32 Readout Protection / RDP active).',
+  12: 'errUSBR: Unexpected USB reset during DFU transfer.',
+  13: 'errPOR: Power-on reset detected during DFU transfer.',
+  14: 'errUNKNOWN: Unknown bootloader error.',
+  15: 'errSTALLEDPKT: Bootloader stalled an unexpected packet.',
+};
+
+export function dfuStatusMessage(code: number): string {
+  return DFU_STATUS_MESSAGES[code] ?? `DFU error ${code}`;
+}
+
+export interface Restart {
+  verifiedAt: number;
+  bootRequested: boolean;
+  bootAcknowledged: boolean;
+  bootError?: string;
+}
+
+function checkStart(address: number, data: Uint8Array) {
+  check(data.length >= 8 && address >= flash && address + data.length <= flash + 0x200000,
+    'Invalid startup region.');
+  const vectors = new DataView(data.buffer, data.byteOffset, data.length);
+  const stack = vectors.getUint32(0, true), reset = vectors.getUint32(4, true);
+  check((stack & 7) === 0 && ((stack > 0x20000000 && stack <= 0x20100000) ||
+    (stack > 0x10000000 && stack <= 0x10010000) || (stack > 0x24000000 && stack <= 0x24100000) ||
+    (stack > 0x30000000 && stack <= 0x30048000)) &&
+    (reset & 1) === 1 && reset > address + 8 && reset + 3 <= address + data.length &&
+    vectors.getUint32(reset - address - 1, true) !== 0xffffffff,
+  'Missing application vector or invalid reset address.');
+}
+
 export class DfuTransport {
   readonly device: Fields;
   readonly index: number;
@@ -87,7 +131,7 @@ export class DfuTransport {
     await this.send(1, block, data);
     for (let n = 0; n < 30; n++) {
       const s = await this.read(3, 0, 6);
-      check(s[0] === 0, 'DFU error ' + s[0]);
+      check(s[0] === 0, dfuStatusMessage(s[0]!));
       if (s[4] === 5) return;
       const ms = s[1]! + 256 * s[2]! + 65536 * s[3]!;
       check([3, 4].includes(s[4]!) && ms <= 10000, 'Unexpected DFU state or timeout.');
@@ -99,7 +143,7 @@ export class DfuTransport {
     await this.send(6, 0, new Uint8Array());
     await this.idle();
   }
-  async backup(plan: Fields) {
+  async backup(plan: { address: number; size: number }, progress?: (percent: number) => void) {
     await this.idle();
     const out = new Uint8Array(plan.size);
     for (let offset = 0; offset < plan.size; offset += 1024) {
@@ -107,8 +151,29 @@ export class DfuTransport {
       await this.abort();
       out.set(await this.read(2, 2, 1024), offset);
       await this.abort();
+      progress?.(Math.floor((offset + 1024) * 100 / plan.size));
     }
     return out;
+  }
+  // ST AN3156 §5.5. Backup reads move the address pointer. Restore the verified
+  // vector base before the zero-length DNLOAD, then GETSTATUS triggers the jump.
+  async startVerified(address: number, verified: Uint8Array): Promise<Restart> {
+    const result: Restart = { verifiedAt: Date.now(), bootRequested: false, bootAcknowledged: false };
+    try {
+      checkStart(address, verified);
+      await this.idle();
+      await this.command(pointer(0x21, address));
+      await this.send(1, 0, new Uint8Array());
+      result.bootRequested = true;
+      const status = await this.read(3, 0, 6);
+      check(status[0] === 0 && status[4] === 7, 'The bootloader did not accept the DFU exit.');
+      result.bootAcknowledged = true;
+    } catch (error) {
+      // Disappearance during the final status request can be normal. Never repeat
+      // the command against a re-enumerated device or turn this into an erase retry.
+      result.bootError = error instanceof Error ? error.message : 'No restart acknowledgement.';
+    }
+    return result;
   }
   async program(
     descriptor: string,
@@ -132,6 +197,7 @@ export class DfuTransport {
       'Image target differs from inspected range.',
     );
     const payload = file.slice(293, -16);
+    checkStart(plan.address, payload);
     check(
       backup.length === plan.size && (await digest(backup)) === (await digest(await this.backup(plan))),
       'Flash no longer matches your backup.',
@@ -152,5 +218,44 @@ export class DfuTransport {
       (await digest(payload)) === (await digest(await this.backup(plan))),
       'Readback mismatch. Leave the board in recovery mode.',
     );
+    return this.startVerified(plan.address, payload);
+  }
+  async flashBootloader(
+    address: number,
+    payload: Uint8Array,
+    sectors: { address: number; bytes: number }[],
+    progress: (percent: number) => void = () => {},
+  ): Promise<Restart> {
+    checkStart(address, payload);
+    const total = sectors.reduce((n, s) => n + s.bytes, 0);
+    check(total >= payload.length && sectors.length > 0 && sectors[0]!.address === address,
+      'Invalid bootloader sector plan.');
+    await this.idle();
+    let done = 0;
+    for (const sector of sectors) {
+      await this.command(pointer(0x41, sector.address));
+      for (let i = 0; i < sector.bytes; i += 1024) {
+        const offset = sector.address - address + i;
+        if (offset < payload.length) {
+          const chunk = payload.subarray(offset, Math.min(offset + 1024, payload.length));
+          const padded = chunk.length === 1024 ? chunk : (() => {
+            const p = new Uint8Array(1024).fill(0xff);
+            p.set(chunk);
+            return p;
+          })();
+          await this.command(pointer(0x21, sector.address + i));
+          await this.command(padded, 2);
+        }
+        done += 1024;
+        progress(Math.min(100, Math.round((done * 100) / total)));
+      }
+    }
+    await this.abort();
+    const readback = await this.backup({ address, size: payload.length });
+    check(
+      (await digest(payload)) === (await digest(readback)),
+      'Bootloader readback mismatch. Keep the controller in DFU mode and retry.',
+    );
+    return this.startVerified(address, payload);
   }
 }

@@ -63,3 +63,15 @@
 .fw-wizard .tool-row .primary {
   margin-left: auto;
 }
+.fw-wizard .fpv-progress {
+  margin: auto;
+  width: min(390px, 90vw);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  padding: 24px;
+  color: var(--text-primary);
+  background: var(--bg-card);
+}
+.fw-wizard .fpv-progress::backdrop {
+  background: rgb(0 0 0 / 60%);
+}

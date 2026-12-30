@@ -148,6 +148,19 @@ export async function verifiedReleaseAsset(
   )
     throw new GcsError('VALIDATION_ERROR', 'Invalid PX4 release');
   const url = 'https://github.com/PX4/PX4-Autopilot/releases/download/' + release + '/' + asset.file;
+  const bytes = await githubFirmwareAsset(url, asset);
+  const image = z
+    .object({ board_id: z.int().positive(), image: z.string().min(1) })
+    .parse(JSON.parse(bytes.toString()));
+  if (image.board_id !== boardId)
+    throw new GcsError('VALIDATION_ERROR', 'Image board ID ' + image.board_id + ' differs from requested board');
+  return { url, boardId: image.board_id, sha256: asset.sha256, base64: bytes.toString('base64') };
+}
+
+export async function githubFirmwareAsset(url: string, asset: { bytes: number; sha256: string }) {
+  if (!/^https:\/\/github\.com\/(?:PX4\/PX4-Autopilot|iNavFlight\/inav|betaflight\/betaflight)\/releases\/download\/v?[\w.-]+\/[\w.-]+\.(?:hex|px4)$/.test(url) ||
+      !Number.isSafeInteger(asset.bytes) || asset.bytes <= 0 || asset.bytes > 8 * 1024 * 1024)
+    throw new GcsError('VALIDATION_ERROR', 'Unexpected firmware asset');
   const redirect = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(15000) });
   const to = new URL(redirect.headers.get('location') ?? '/', url);
   if (
@@ -159,13 +172,8 @@ export async function verifiedReleaseAsset(
     throw new GcsError('UNSUPPORTED', 'Unexpected release asset host');
   const bytes = await download(to.href, asset.bytes);
   if (bytes.length !== asset.bytes || createHash('sha256').update(bytes).digest('hex') !== asset.sha256)
-    throw new GcsError('VALIDATION_ERROR', 'PX4 release checksum mismatch');
-  const image = z
-    .object({ board_id: z.int().positive(), image: z.string().min(1) })
-    .parse(JSON.parse(bytes.toString()));
-  if (image.board_id !== boardId)
-    throw new GcsError('VALIDATION_ERROR', 'Image board ID ' + image.board_id + ' differs from requested board');
-  return { url, boardId: image.board_id, sha256: asset.sha256, base64: bytes.toString('base64') };
+    throw new GcsError('VALIDATION_ERROR', 'Firmware release checksum mismatch');
+  return bytes;
 }
 
 // Bound public map queries to a small route area. Never forward arbitrary Overpass syntax.
