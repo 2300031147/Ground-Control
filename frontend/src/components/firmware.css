@@ -75,3 +75,25 @@
 .fw-wizard .fpv-progress::backdrop {
   background: rgb(0 0 0 / 60%);
 }
+.dfu-driver-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--bg-card);
+  font-size: 13px;
+}
+.dfu-driver-panel .dfu-driver-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-secondary);
+}
+.dfu-driver-panel .dfu-driver-meta strong {
+  color: var(--text-primary);
+}
+.dfu-driver-panel p[role='alert'] {
+  margin: 4px 0 0;
+}

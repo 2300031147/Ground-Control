@@ -1,6 +1,7 @@
 import type { CalibrationType } from '../../models/index.js';
 import {
   decodeSemver,
+  type BootloaderRebootSpec,
   type CalibrationStrategyInfo,
   type DecodedFlightMode,
   type EstimatorInterpretation,
@@ -144,6 +145,17 @@ export class PX4Adapter implements FirmwareAdapter {
       case 'radio':
         return { type, supported: true, requiresControlledHardwareValidation: false };
     }
+  }
+
+  getBootloaderRebootSpec(): BootloaderRebootSpec {
+    return {
+      supported: true,
+      command: 246, // MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN
+      params: [3, 0, 0, 0, 0, 0, 0], // REBOOT_SHUTDOWN_ACTION_REBOOT_TO_BOOTLOADER
+      methodLabel: 'PX4 MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN (param1=3)',
+      expectedTimeoutMs: 12000,
+      note: 'Reboots PX4 autopilot and keeps it in bootloader mode for flashing.',
+    };
   }
 
   supportsMessageIntervalCommand(): boolean {

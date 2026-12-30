@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { GcsError, type AuthorizationContext, type VehicleKey } from '../../models/index.js';
 import type { GcsBackendApi } from '../../api/index.js';
+import { selectFirmwareAdapter } from '../../firmware/index.js';
 
 export const STM32_FLASH_BASE = 0x08000000;
 const MAX_BOOTLOADER_BYTES = 131072; // 128 KiB (covers F4/F7 16-64 KiB & H7 128 KiB sector bootloaders)
@@ -604,7 +605,9 @@ export const rebootBootloaderSchema = z.strictObject({
 
 /**
  * Commands a connected, trusted, disarmed vehicle to reboot directly into its bootloader
- * using MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN (command=246, param1=3).
+ * using the firmware adapter's documented command specification
+ * (MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN, command=246, param1=3 for ArduPilot/PX4/RadioLink).
+ * Handles USB CDC reset-before-ACK gracefully without treating it as a hard failure.
  */
 export async function rebootVehicleToBootloader(
   gcs: GcsBackendApi,
@@ -621,18 +624,55 @@ export async function rebootVehicleToBootloader(
   if (vehicle.armed !== false) {
     throw new GcsError('PRECONDITION_FAILED', 'Vehicle must be confirmed disarmed before rebooting into bootloader mode.');
   }
-  const result = await gcs.commands.sendCommand(
-    vehicleKey,
-    {
-      command: 246, // MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN
-      params: [3, 0, 0, 0, 0, 0, 0], // param1=3: Reboot autopilot to bootloader
-    },
-    auth,
-  );
-  return {
-    vehicleKey,
-    requested: true,
-    commandResult: result,
-    note: 'Disconnect active telemetry links or wait for bootloader USB re-enumeration before starting flashing.',
-  };
+  const adapter = selectFirmwareAdapter(vehicle.identity.autopilotCode);
+  const spec = adapter.getBootloaderRebootSpec();
+  if (!spec.supported) {
+    throw new GcsError('UNSUPPORTED', spec.note);
+  }
+  try {
+    const result = await gcs.commands.sendCommand(
+      vehicleKey,
+      {
+        command: spec.command,
+        params: spec.params,
+        timeoutMs: 2500,
+      },
+      auth,
+    );
+    const rejected = !result.accepted && result.resultCode !== undefined;
+    return {
+      vehicleKey,
+      firmwareFamily: adapter.family,
+      methodLabel: spec.methodLabel,
+      expectedTimeoutMs: spec.expectedTimeoutMs,
+      requested: true,
+      sent: true,
+      acknowledged: result.accepted,
+      fallbackRequired: rejected,
+      ...(rejected ? { reason: `Controller declined reboot command (${result.resultName || result.resultCode}).` } : {}),
+      commandResult: result,
+      note: spec.note,
+    };
+  } catch (err) {
+    // Only transport disconnects/timeouts after transmission are normal USB CDC resets.
+    // Re-throw authorization/armed/precondition errors immediately.
+    if (err instanceof GcsError && (err.code === 'UNAUTHORIZED' || err.code === 'PRECONDITION_FAILED' || err.code === 'VALIDATION_ERROR')) {
+      throw err;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    const likelyReset = /timeout|timed out|closed|disconnect|not open|reset|aborted/i.test(msg);
+    if (!likelyReset) throw err;
+    return {
+      vehicleKey,
+      firmwareFamily: adapter.family,
+      methodLabel: spec.methodLabel,
+      expectedTimeoutMs: spec.expectedTimeoutMs,
+      requested: true,
+      sent: true,
+      acknowledged: false,
+      fallbackRequired: false,
+      reason: 'USB connection closed or timed out before acknowledgement (normal during bootloader reset).',
+      note: spec.note,
+    };
+  }
 }

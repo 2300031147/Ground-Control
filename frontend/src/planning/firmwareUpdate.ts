@@ -33,9 +33,26 @@ export interface Device {
   friendlyName?: string;
   manufacturer?: string;
 }
+export interface AutoRebootInfo {
+  supported: boolean;
+  attempted: boolean;
+  sent: boolean;
+  acknowledged: boolean;
+  fallbackRequired: boolean;
+  firmwareFamily: 'ardupilot' | 'px4' | 'radiolink' | 'generic' | 'unknown';
+  methodLabel?: string;
+  reason?: string;
+  expectedTimeoutMs: number;
+  initialPort: string;
+  initialVidPid: string;
+  baselineSerials: string[];
+}
 export interface Probe {
   radioLink?: RadioLinkProbe;
   port: string;
+  previousPort?: string;
+  portChanged?: boolean;
+  reidentifiedBy?: 'board-id-after-reboot';
   serial: string;
   boardId: number;
   blRev: number;

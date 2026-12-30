@@ -97,6 +97,7 @@ async function start() {
       e.returnValue = { token, version: app.getVersion(), baseUrl: 'http://127.0.0.1:' + port };
     else e.returnValue = null;
   });
+  let linuxDfuAccess = null;
   if (process.platform === 'linux' && !smoke) {
     const { requestAccess } = require('./serial-access.cjs');
     let requesting = false;
@@ -161,40 +162,101 @@ async function start() {
         throw Error('Request unavailable.');
       return setup(path);
     });
-    const { scanDfuDevices, requestDfuAccess } = require('./dfu-access.cjs');
+    const { RULE_PATH, scanDfuDevices, requestDfuAccess, monitorDfuDevices } = require('./dfu-access.cjs');
     const isMainOrigin = (event) =>
       event.sender === win.webContents &&
       event.senderFrame === win.webContents.mainFrame &&
       event.senderFrame.url.startsWith(origin + '/');
+    const publishDfuStatus = async () => {
+      const status = await scanDfuDevices();
+      if (!stopping && win && !win.isDestroyed()) {
+        win.webContents.send('dfu-status-changed', status);
+      }
+      return status;
+    };
+    let dfuRequesting = false;
+    async function runDfuAccess(targetArg, { throwOnError = true } = {}) {
+      if (dfuRequesting || stopping || !win || win.isDestroyed()) {
+        return 'DFU permission setup is already in progress.';
+      }
+      dfuRequesting = true;
+      try {
+        const result = await requestDfuAccess(targetArg, async (device, ruleInstalled, ruleState) => {
+          const ruleLabel = ruleState === 'outdated' ? 'Update udev rule' : 'Install udev rule';
+          const buttons = device ? ['Cancel', 'Until unplugged'] : ['Cancel'];
+          if (!ruleInstalled) buttons.push(ruleLabel);
+          const ruleDetail =
+            ruleState === 'outdated'
+              ? `\n\n${ruleLabel} replaces the legacy rule with narrowly scoped ${RULE_PATH} rules (exact supported USB IDs only, loaded before 73-seat-late.rules), reloads udev, and rescans automatically.`
+              : !ruleInstalled
+                ? `\n\n${ruleLabel} installs narrowly scoped ${RULE_PATH} rules for STM32 DFU (0483:DF11) and supported controllers only, reloads udev, and rescans automatically.`
+                : '';
+          const detail = device
+            ? 'Device: ' + device.product + ' (' + device.vidPid.toUpperCase() + ') at ' + device.path +
+              '.\n\nLinux detected this device, but lacks read/write permission. Administrator approval will be requested via your desktop prompt.' +
+              '\n\nUntil unplugged grants temporary read/write access to this USB device node only.' +
+              ruleDetail +
+              '\n\nExisting serial port permissions and telemetry radio detection are not changed.'
+            : (ruleState === 'outdated' ? 'Update ' : 'Install ') +
+              RULE_PATH +
+              ' to allow automatic desktop-user access to STM32 DFU (0483:DF11) and exact supported flight controller USB IDs. Administrator approval will be requested via your desktop prompt, rules will reload, and Aerovhyn will rescan automatically.\n\nUnrelated USB devices, serial port permissions, and telemetry radios are not modified.';
+          const answer = await dialog.showMessageBox(win, {
+            type: 'question',
+            buttons,
+            defaultId: 0,
+            cancelId: 0,
+            message: device
+              ? 'Allow USB DFU access?'
+              : ruleState === 'outdated'
+                ? 'Update Linux DFU udev rules?'
+                : 'Set up Linux DFU permissions?',
+            detail,
+          });
+          if (answer.response === 0) return null;
+          if (device && answer.response === 1) return 'temporary';
+          return 'permanent';
+        });
+        await publishDfuStatus();
+        if (result !== 'DFU access request cancelled.' && result !== 'DFU setup cancelled.') {
+          await dialog.showMessageBox(win, { type: 'info', message: result });
+        }
+        return result;
+      } catch (err) {
+        await publishDfuStatus().catch(() => {});
+        const message = err instanceof Error ? err.message : String(err);
+        if (!stopping && win && !win.isDestroyed()) {
+          await dialog.showMessageBox(win, { type: 'warning', message }).catch(() => {});
+        }
+        if (throwOnError) throw err;
+        return message;
+      } finally {
+        dfuRequesting = false;
+      }
+    }
+    linuxDfuAccess = {
+      scanDfuDevices,
+      publishDfuStatus,
+      runDfuAccess,
+      monitorDfuDevices,
+      isBusy: () => dfuRequesting,
+    };
     ipcMain.handle('dfu-status', (event) => {
       if (!isMainOrigin(event)) throw Error('Request unavailable.');
       return scanDfuDevices();
     });
-    ipcMain.handle('dfu-access', async (event, targetPath) => {
+    ipcMain.handle('dfu-rescan', (event) => {
       if (!isMainOrigin(event)) throw Error('Request unavailable.');
-      const pathArg = typeof targetPath === 'string' ? targetPath : undefined;
-      const result = await requestDfuAccess(pathArg, async (device, ruleInstalled) => {
-        const buttons = device ? ['Cancel', 'Until unplugged'] : ['Cancel'];
-        if (!ruleInstalled) buttons.push('Install udev rule');
-        const detail = device
-          ? 'Device: ' + device.product + ' (' + device.vidPid.toUpperCase() + ') at ' + device.path +
-            '.\n\nUntil unplugged grants temporary read/write access to this USB device node only.' +
-            (!ruleInstalled ? '\n\nInstall udev rule adds /etc/udev/rules.d/99-aerovhyn-dfu.rules so DFU and bootloader devices open automatically without prompts.' : '')
-          : 'Install /etc/udev/rules.d/99-aerovhyn-dfu.rules to allow automatic user access to STM32 DFU (0483:DF11) and supported flight controller bootloaders.';
-        const answer = await dialog.showMessageBox(win, {
-          type: 'question',
-          buttons,
-          defaultId: 0,
-          cancelId: 0,
-          message: device ? 'Allow USB DFU access?' : 'Set up Linux DFU permissions?',
-          detail,
-        });
-        if (answer.response === 0) return null;
-        if (device && answer.response === 1) return 'temporary';
-        return 'permanent';
-      });
-      await dialog.showMessageBox(win, { type: 'info', message: result });
-      return result;
+      return publishDfuStatus();
+    });
+    ipcMain.handle('dfu-access', (event, target) => {
+      if (!isMainOrigin(event)) throw Error('Request unavailable.');
+      const targetArg =
+        typeof target === 'string'
+          ? target
+          : target && typeof target === 'object'
+            ? { path: typeof target.path === 'string' ? target.path : typeof target.instanceId === 'string' ? target.instanceId : undefined }
+            : undefined;
+      return runDfuAccess(targetArg);
     });
     const timer = setInterval(() => {
       if (!win?.isFocused()) return;
@@ -234,7 +296,81 @@ async function start() {
       const allowed = () => !stopping && win && !win.isDestroyed() && frame &&
         frame === win.webContents.mainFrame && frame.url.startsWith(origin + '/');
       const devices = deviceList.filter(d => d.vendorId === 0x0483 && d.productId === 0xdf11);
-      if (!allowed() || devices.length !== 1 || !devices[0].serialNumber) return select();
+      if (!allowed()) return select();
+      if (devices.length === 0) {
+        if (process.platform === 'linux' && linuxDfuAccess) {
+          const status = await linuxDfuAccess.publishDfuStatus().catch(() => null);
+          const denied = status?.devices?.find((d) => d.isDfu && d.needsSetup);
+          if (denied) {
+            const answer = await dialog.showMessageBox(win, {
+              type: 'warning',
+              buttons: ['Cancel', 'Set up DFU permissions'],
+              defaultId: 1,
+              cancelId: 0,
+              message: `STM32 DFU device (${denied.vidPid.toUpperCase()}) is connected, but Linux permissions block access.`,
+              detail: `Detected at ${denied.path}, but your account lacks read/write access. Click Set up DFU permissions to install narrowly scoped udev rules or grant temporary access for this device, reload rules, and rescan automatically.`,
+            }).catch(() => null);
+            if (answer?.response === 1 && allowed()) {
+              await linuxDfuAccess.runDfuAccess({ path: denied.path }, { throwOnError: false });
+            }
+            return select();
+          }
+          await dialog.showMessageBox(win, {
+            type: 'warning',
+            message: 'No STM32 DFU device (0483:DF11) detected on USB.',
+            detail: status?.ruleState === 'installed'
+              ? 'Linux DFU udev rules are installed. Put the controller into DFU mode (hold BOOT while connecting USB), release BOOT, and retry.'
+              : 'No matching DFU hardware was found on USB. Put the controller into DFU mode (hold BOOT while connecting USB). You can also click Set up DFU permissions ahead of time.',
+          }).catch(() => null);
+          return select();
+        }
+        await dialog.showMessageBox(win, {
+          type: 'warning',
+          message: 'No STM32 DFU device (0483:DF11) is visible to WebUSB.',
+          detail: process.platform === 'win32'
+            ? 'Ensure the controller is in DFU mode and bound to WinUSB (not STTub30 or missing driver Code 28). Use Set up DFU driver to inspect and repair.'
+            : 'Ensure the controller is in DFU mode and udev/ACL permissions allow access to /dev/bus/usb.',
+        }).catch(() => null);
+        return select();
+      }
+      if (devices.length > 1) {
+        await dialog.showMessageBox(win, {
+          type: 'warning',
+          message: 'Multiple STM32 DFU devices detected.',
+          detail: 'Disconnect extra controllers so only one STM32 DFU (0483:DF11) device is connected before authorizing WebUSB access.',
+        }).catch(() => null);
+        return select();
+      }
+      if (process.platform === 'linux' && linuxDfuAccess) {
+        const status = await linuxDfuAccess.publishDfuStatus().catch(() => null);
+        const denied = status?.devices?.find(
+          (d) => d.isDfu && d.needsSetup && (!devices[0].serialNumber || !d.serialNumber || d.serialNumber === devices[0].serialNumber),
+        );
+        if (denied) {
+          const answer = await dialog.showMessageBox(win, {
+            type: 'warning',
+            buttons: ['Cancel', 'Set up DFU permissions'],
+            defaultId: 1,
+            cancelId: 0,
+            message: `STM32 DFU device (${denied.vidPid.toUpperCase()}) requires Linux USB permissions.`,
+            detail: `Detected at ${denied.path}, but read/write access is denied. Set up DFU permissions now to install narrowly scoped udev rules or grant temporary access for this session.`,
+          }).catch(() => null);
+          if (answer?.response === 1 && allowed()) {
+            await linuxDfuAccess.runDfuAccess({ path: denied.path }, { throwOnError: false });
+          }
+          return select();
+        }
+      }
+      if (!devices[0].serialNumber) {
+        await dialog.showMessageBox(win, {
+          type: 'warning',
+          message: 'STM32 DFU device did not report a USB serial number.',
+          detail: process.platform === 'win32'
+            ? 'Check the USB cable, enter DFU mode again, and verify the device driver is WinUSB.'
+            : 'Check the USB cable, enter DFU mode again, and verify Linux USB read/write permissions.',
+        }).catch(() => null);
+        return select();
+      }
       const device = devices[0];
       const answer = await dialog.showMessageBox(win, {
         type: 'question', buttons: ['Cancel', 'Allow USB access'], defaultId: 0, cancelId: 0,
@@ -252,49 +388,86 @@ async function start() {
       if (details.level === 'error') report(details.message);
     });
   await win.loadURL(origin + '/');
+  if (linuxDfuAccess) {
+    const dfuMonitor = linuxDfuAccess.monitorDfuDevices(win, {
+      scan: linuxDfuAccess.scanDfuDevices,
+      onStatus: (status) => {
+        if (!stopping && win && !win.isDestroyed()) {
+          win.webContents.send('dfu-status-changed', status);
+        }
+      },
+      onNeedSetup: (device) => linuxDfuAccess.runDfuAccess({ path: device.path }, { throwOnError: false }),
+      isBlocked: () => stopping || linuxDfuAccess.isBusy() || !!server?.updatingFirmware,
+    });
+    void dfuMonitor.poll().catch(() => {});
+    app.once('before-quit', () => dfuMonitor.stop());
+  }
   if (process.platform === 'win32') {
     const {
       monitorDrivers,
+      monitorDfuDrivers,
       scanCommand,
+      scanDfuCommand,
       checkDfuDriverStatus,
-      installDfuCommand,
-      dfuMessages,
+      setupDfuDriver,
+      powershellRaw,
     } = require('./windows-driver.cjs');
-    const { execFile } = require('node:child_process');
-    const { promisify } = require('node:util');
-    const runPs = async (command) => {
-      const exe = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-      const result = await promisify(execFile)(exe, ['-NoProfile', '-NonInteractive', '-Command', command], {
-        windowsHide: true,
-      });
-      return result.stdout.trim();
-    };
     const isMainOrigin = (event) =>
       event.sender === win.webContents &&
       event.senderFrame === win.webContents.mainFrame &&
       event.senderFrame.url.startsWith(origin + '/');
+    const emitDfuStatus = (status) => {
+      if (!stopping && win && !win.isDestroyed()) {
+        win.webContents.send('dfu-status-changed', status);
+      }
+    };
     ipcMain.handle('dfu-status', (event) => {
       if (!isMainOrigin(event)) throw Error('Request unavailable.');
-      return checkDfuDriverStatus(runPs);
+      return checkDfuDriverStatus(powershellRaw);
     });
-    ipcMain.handle('dfu-access', async (event) => {
+    ipcMain.handle('dfu-rescan', async (event) => {
       if (!isMainOrigin(event)) throw Error('Request unavailable.');
-      const status = await checkDfuDriverStatus(runPs);
-      if (!status.needsSetup) return 'STM32 DFU (0483:DF11) WinUSB driver is ready or no DFU device is connected.';
-      const answer = await dialog.showMessageBox(win, {
-        type: 'question',
-        buttons: ['Cancel', 'Install WinUSB driver'],
-        defaultId: 0,
-        cancelId: 0,
-        message: 'Set up Windows WinUSB driver for STM32 DFU (0483:DF11)?',
-        detail:
-          'WebUSB DFU requires the WinUSB driver on 0483:DF11. Windows will request administrator approval to check Windows Update and rescan PnP devices. If no unattended match is found, guided Zadig instructions will be shown.',
+      const status = await checkDfuDriverStatus(powershellRaw);
+      emitDfuStatus(status);
+      return status;
+    });
+    ipcMain.handle('dfu-access', async (event, target) => {
+      if (!isMainOrigin(event)) throw Error('Request unavailable.');
+      const targetArg =
+        target && typeof target === 'object'
+          ? {
+              vidPid: typeof target.vidPid === 'string' ? target.vidPid : undefined,
+              instanceId: typeof target.instanceId === 'string' ? target.instanceId : undefined,
+            }
+          : {};
+      const result = await setupDfuDriver(targetArg, {
+        execute: powershellRaw,
+        onStatus: emitDfuStatus,
+        confirm: async (dev) => {
+          const reason =
+            dev.driverState === 'incompatible'
+              ? `currently bound to incompatible driver "${dev.service || 'non-WinUSB'}"`
+              : dev.driverState === 'missing'
+                ? 'missing a Windows USB driver (Code 28)'
+                : `reporting a driver signature error (Code ${dev.errorCode})`;
+          const answer = await dialog.showMessageBox(win, {
+            type: 'question',
+            buttons: ['Cancel', 'Set up WinUSB driver'],
+            defaultId: 0,
+            cancelId: 0,
+            message: `Set up WinUSB driver for ${dev.name} (${dev.vidPid.toUpperCase()})?`,
+            detail:
+              `Device instance: ${dev.instanceId}\n\n` +
+              `WebUSB cannot access this device because it is ${reason}. ` +
+              'Aerovhyn will check Windows Update for a trusted signed WinUSB driver for this exact device only, and ask for administrator approval only if installation is necessary. Existing serial and telemetry drivers will be preserved.',
+          });
+          return answer.response === 1;
+        },
       });
-      if (answer.response !== 1) return 'DFU driver setup cancelled.';
-      const code = await runPs(installDfuCommand('0483:df11')).catch(() => '15');
-      const message = dfuMessages[code] || dfuMessages[15];
-      await dialog.showMessageBox(win, { type: code === '0' ? 'info' : 'warning', message });
-      return message;
+      if (result.code !== 16) {
+        await dialog.showMessageBox(win, { type: result.ok ? 'info' : 'warning', message: result.message });
+      }
+      return result.message;
     });
     const ids = [
       ...JSON.parse(fs.readFileSync(join(engineRoot, 'dist/api/flightUsbIds.json'), 'utf8')),
@@ -303,8 +476,12 @@ async function start() {
     ];
     if (smoke) {
       scanCommand(ids);
+      scanDfuCommand();
       report('PASS driver catalog loaded');
-    } else monitorDrivers(win, dialog, ids);
+    } else {
+      monitorDrivers(win, dialog, ids);
+      monitorDfuDrivers(win, dialog, powershellRaw, { onStatus: emitDfuStatus });
+    }
   }
   if (smoke) {
     for (let i = 0; i < 40; i++) {

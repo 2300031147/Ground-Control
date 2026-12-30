@@ -19,6 +19,7 @@ import { z } from 'zod';
 import type { GcsBackendApi } from './index.js';
 import { GcsError, type VehicleKey } from '../models/index.js';
 import { parseFirmwareImage, type FlashProgress } from '../services/firmware-flash/index.js';
+import { selectFirmwareAdapter } from '../firmware/index.js';
 
 const port = z.string().min(1).max(256);
 const fpvDfuRecovery = recoverySelection.extend({
@@ -44,7 +45,27 @@ const blDfuRecovery = z.strictObject({
   confirmBootloader: z.literal(true),
 });
 const dfuRecovery = z.union([fpvDfuRecovery, blDfuRecovery]);
-const target = z.strictObject({ port, serial: z.string().min(1), confirmBench: z.literal(true) });
+const target = z.strictObject({
+  port,
+  serial: z.string().min(1),
+  confirmBench: z.literal(true),
+  autoReboot: z.boolean().optional(),
+  auth: z.strictObject({ actor: z.string().trim().min(1), authorized: z.literal(true) }).optional(),
+});
+export interface AutoRebootInfo {
+  supported: boolean;
+  attempted: boolean;
+  sent: boolean;
+  acknowledged: boolean;
+  fallbackRequired: boolean;
+  firmwareFamily: 'ardupilot' | 'px4' | 'radiolink' | 'generic' | 'unknown';
+  methodLabel?: string;
+  reason?: string;
+  expectedTimeoutMs: number;
+  initialPort: string;
+  initialVidPid: string;
+  baselineSerials: string[];
+}
 const review = z.strictObject({
   session: z.uuid().optional(),
   skipMatching: z.boolean().optional(),
@@ -74,6 +95,11 @@ export class Recovery {
   private session?: {
     id: string;
     serial: string;
+    initialPort: string;
+    initialVidPid: string;
+    reportedBoardId?: number;
+    autoRebooted: boolean;
+    baselineSerials: Set<string>;
     timer: NodeJS.Timeout;
     initialModel?: ReturnType<typeof usbFirmwareModel>;
     probe?: {
@@ -109,7 +135,7 @@ export class Recovery {
     this.usb?.resume();
   }
   private async begin(g: GcsBackendApi, body: unknown) {
-    const { serial, port } = target.parse(body);
+    const { serial, port, autoReboot, auth } = target.parse(body);
     if (!this.usb || this.session) throw new GcsError('CONFLICT', 'Finish the current USB session first.');
     await this.usb.suspend();
     try {
@@ -141,11 +167,80 @@ export class Recovery {
           )
       )
         throw new GcsError('PRECONDITION_FAILED', 'Disarm and disconnect other vehicles before updating.');
+
+      const initialVidPid = [device.vendorId, device.productId]
+        .map((v) => v?.toLowerCase().replace(/^0x/, '') ?? '')
+        .join(':');
+      const baselineSerials = new Set(
+        devices
+          .filter((d) => d.serialNumber && d.serialNumber !== serial && classifyUsb(d).recoveryEligible)
+          .map((d) => d.serialNumber!),
+      );
+      const family: AutoRebootInfo['firmwareFamily'] = initialModel
+        ? 'radiolink'
+        : live
+          ? selectFirmwareAdapter(live.identity.autopilotCode).family
+          : 'unknown';
+
+      const autoRebootStatus: AutoRebootInfo = {
+        supported: false,
+        attempted: false,
+        sent: false,
+        acknowledged: false,
+        fallbackRequired: true,
+        firmwareFamily: family,
+        expectedTimeoutMs: 12000,
+        initialPort: port,
+        initialVidPid,
+        baselineSerials: [...baselineSerials],
+      };
+
+      if (autoReboot && live) {
+        if (live.armed !== false) {
+          throw new GcsError('PRECONDITION_FAILED', 'Vehicle must be confirmed disarmed before rebooting into bootloader mode.');
+        }
+        const spec = selectFirmwareAdapter(live.identity.autopilotCode).getBootloaderRebootSpec();
+        autoRebootStatus.supported = spec.supported;
+        autoRebootStatus.methodLabel = spec.methodLabel;
+        autoRebootStatus.expectedTimeoutMs = spec.expectedTimeoutMs;
+
+        if (!spec.supported) {
+          autoRebootStatus.reason = spec.note;
+        } else if (!live.identity.trusted) {
+          autoRebootStatus.reason = 'Controller identity is not trusted yet. Trust it for automatic reboot, or unplug and reconnect manually.';
+        } else if (!auth) {
+          autoRebootStatus.reason = 'Operator authorization missing for automatic reboot. Unplug and reconnect manually.';
+        } else {
+          autoRebootStatus.attempted = true;
+          this.state = 'rebooting';
+          try {
+            const reboot = await rebootVehicleToBootloader(g, live.identity.vehicleKey, auth);
+            autoRebootStatus.sent = reboot.sent;
+            autoRebootStatus.acknowledged = reboot.acknowledged;
+            autoRebootStatus.fallbackRequired = reboot.fallbackRequired;
+            autoRebootStatus.reason = reboot.reason ?? (initialModel
+              ? 'Reboot command sent. Older RadioLink bootloaders without marker d5a4c778 may require manual unplug/replug.'
+              : spec.note);
+          } catch (e) {
+            // Do not abort the session on unexpected reboot rejections; let user fall back manually.
+            // Re-throw only if the vehicle became armed or violated safety preconditions.
+            if (e instanceof GcsError && e.code === 'PRECONDITION_FAILED' && /disarmed/i.test(e.message)) {
+              throw e;
+            }
+            autoRebootStatus.fallbackRequired = true;
+            autoRebootStatus.reason = (e instanceof Error ? e.message : String(e)) + ' Unplug and reconnect manually.';
+          }
+        }
+      } else if (autoReboot && !live) {
+        autoRebootStatus.reason = 'No running MAVLink telemetry session on this port. Controller may already be in bootloader mode or needs manual reconnect.';
+      }
+
+      // Always release the active telemetry link before polling for bootloader enumeration.
       await this.usb.releaseForFirmware(port);
       if (g.connections.serialInUse(port)) throw new GcsError('CONFLICT', 'Close the manual USB link first.');
       this.pending = undefined;
       this.progress = undefined;
-      this.state = 'waiting';
+      this.state = autoRebootStatus.sent && !autoRebootStatus.fallbackRequired ? 'rebooting' : 'waiting';
       const id = randomUUID();
       const timer = setTimeout(() => {
         if (this.busy) {
@@ -156,38 +251,83 @@ export class Recovery {
         this.endSession();
       }, 300000);
       timer.unref();
-      this.session = { id, serial, timer, initialModel };
-      return { session: id };
+      this.session = {
+        id,
+        serial,
+        initialPort: port,
+        initialVidPid,
+        reportedBoardId: hardware?.apjBoardId,
+        autoRebooted: autoRebootStatus.sent && !autoRebootStatus.fallbackRequired,
+        baselineSerials,
+        timer,
+        initialModel,
+      };
+      return { session: id, autoReboot: autoRebootStatus };
     } catch (e) {
       this.usb.resume();
       throw e;
     }
   }
   private async probe(g: GcsBackendApi, body: unknown) {
-    const params = target.extend({ session: z.uuid() }).parse(body);
+    const params = target.extend({
+      session: z.uuid(),
+      allowReidentify: z.boolean().optional(),
+    }).parse(body);
     const session = this.session;
-    if (!session || session.id !== params.session || session.serial !== params.serial)
+    if (!session || session.id !== params.session)
+      throw new GcsError('UNAUTHORIZED', 'Start a new session for this USB device.');
+    const sameSerial = params.serial === session.serial;
+    if (!sameSerial && !(params.allowReidentify && session.autoRebooted && session.reportedBoardId))
       throw new GcsError('UNAUTHORIZED', 'Start a new session for this USB device.');
     session.probe = undefined;
     this.pending = undefined;
     if (g.vehicles.listVehicles().some((v) => v.connectionStatus === 'connected'))
       throw new GcsError('PRECONDITION_FAILED', 'Waiting for vehicle links to close.');
     const devices = await g.connections.listSerialDevices();
-    const device = devices.find(
-      (d) => d.path === params.port && d.serialNumber === session.serial,
-    );
+    const eligible = devices.filter((d) => classifyUsb(d).recoveryEligible);
+    let device = eligible.find((d) => d.path === params.port && d.serialNumber === session.serial);
+    let reidentifiedBy: 'board-id-after-reboot' | undefined;
+
+    if (!device && params.allowReidentify && session.autoRebooted && session.reportedBoardId) {
+      // Only consider re-identification if the original serial disappeared AND exactly one new bootloader appeared.
+      const originalStillPresent = eligible.some((d) => d.serialNumber === session.serial);
+      const newlyAppeared = eligible.filter((d) => d.serialNumber && !session.baselineSerials.has(d.serialNumber));
+      if (!originalStillPresent && newlyAppeared.length === 1 && newlyAppeared[0]!.path === params.port &&
+          newlyAppeared[0]!.serialNumber === params.serial) {
+        device = newlyAppeared[0]!;
+        reidentifiedBy = 'board-id-after-reboot';
+      }
+    }
+
     if (!device?.vendorId || !classifyUsb(device).recoveryEligible || g.connections.serialInUse(device.path))
       throw new GcsError('PRECONDITION_FAILED', 'Reconnect the selected USB controller in bootloader mode.');
-    if (devices.filter(d => d.serialNumber === session.serial && classifyUsb(d).recoveryEligible).length !== 1)
+    if (!reidentifiedBy && eligible.filter(d => d.serialNumber === session.serial).length !== 1)
       throw new GcsError('CONFLICT', 'Multiple boards share the selected serial number.');
     const vendor = radioLinkIdentity(device, session.initialModel);
     session.timer.refresh();
     const info = vendor ? await g.firmwareFlash.identify(device.path, vendor) : await g.firmwareFlash.identify(device.path);
     if (vendor && (!('radioLink' in info) || !info.radioLink))
       throw new GcsError('UNSUPPORTED', 'Could not verify the bootloader. Use RadioLink recovery.');
+    if (reidentifiedBy) {
+      if (info.boardId !== session.reportedBoardId) {
+        throw new GcsError(
+          'CONFLICT',
+          `Newly detected bootloader board ID ${info.boardId} does not match previous controller board ID ${session.reportedBoardId}.`,
+        );
+      }
+      // Lock the session onto the verified re-enumerated USB serial so review/flash still require exact match.
+      session.serial = device.serialNumber!;
+    }
     session.probe = { ...info, port: device.path, vendorId: device.vendorId, productId: device.productId };
     this.state = 'identified';
-    return { ...info, serial: session.serial, port: device.path };
+    return {
+      ...info,
+      serial: session.serial,
+      port: device.path,
+      previousPort: session.initialPort,
+      portChanged: device.path !== session.initialPort,
+      ...(reidentifiedBy ? { reidentifiedBy } : {}),
+    };
   }
 
   private pending?: {

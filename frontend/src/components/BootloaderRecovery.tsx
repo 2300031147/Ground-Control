@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { saveBytes } from '../api/browserFiles.ts';
 import { installBootloaderDfu, readController, type Board } from '../planning/fpvDfu.ts';
 import { restartNotice } from '../planning/firmwareUpdate.ts';
+import { inspectAuthorizedDfuDevices, probeWebUsbDevice, type WebUsbProbeResult } from '../planning/dfuAccess.ts';
 import { Section, base64, useTask } from './Tools.tsx';
 import { post } from './ReleasePicker.tsx';
 
@@ -49,57 +50,225 @@ interface InspectedBootloader {
   base64Payload: string;
 }
 
+function driverStateLabel(d: DfuDeviceStatus, platform?: 'win32' | 'linux'): string {
+  if (platform === 'linux') {
+    if (d.permissionState === 'denied' || d.needsSetup) return 'Permission denied (read/write required)';
+    return 'Ready (read/write permitted)';
+  }
+  switch (d.driverState) {
+    case 'ready':
+      return 'Ready (WebUSB compatible)';
+    case 'missing':
+      return 'Missing driver (Code 28)';
+    case 'incompatible':
+      return `Incompatible driver (${d.service || 'non-WinUSB'})`;
+    case 'reboot-required':
+      return 'Restart required (Code 14)';
+    case 'problem':
+      return `Device error (Code ${d.errorCode ?? '?'})`;
+    default:
+      return d.needsSetup ? 'Setup needed' : 'Ready';
+  }
+}
+
 export function DfuDriverBar() {
+  const [status, setStatus] = useState<DfuDriverStatus | null>(null);
+  const [selectedKey, setSelectedKey] = useState('');
   const [statusText, setStatusText] = useState('');
-  const [needsSetup, setNeedsSetup] = useState(false);
+  const [webUsbAvailable, setWebUsbAvailable] = useState<boolean>(
+    typeof navigator !== 'undefined' && !!navigator.usb,
+  );
+  const [authorizedCount, setAuthorizedCount] = useState(0);
+  const [probe, setProbe] = useState<WebUsbProbeResult | null>(null);
   const { run, busy, feedback } = useTask();
   const hasDesktopHelper = typeof window !== 'undefined' && !!window.requestDfuAccess;
 
-  useEffect(() => {
-    if (!window.dfuDriverStatus) return;
-    let stale = false;
-    window.dfuDriverStatus()
-      .then((res) => {
-        if (stale) return;
-        const missing = res.devices.filter((d) => d.needsSetup);
-        if (missing.length) {
-          setNeedsSetup(true);
-          setStatusText(
-            `DFU access setup needed for ${missing.map((d) => d.vidPid.toUpperCase()).join(', ')}.`,
-          );
-        } else if (res.ruleInstalled) {
-          setStatusText('Linux DFU udev rules installed.');
-        } else if (res.devices.length) {
-          setStatusText('DFU device detected and ready.');
-        }
-      })
-      .catch(() => {});
-    return () => {
-      stale = true;
-    };
+  const refreshWebUsb = useCallback(async () => {
+    const info = await inspectAuthorizedDfuDevices(
+      typeof navigator !== 'undefined' ? (navigator.usb as never) : undefined,
+    );
+    setWebUsbAvailable(info.available);
+    setAuthorizedCount(info.devices.length);
+    return info;
   }, []);
 
-  if (!hasDesktopHelper) return null;
+  const applyStatus = useCallback((res: DfuDriverStatus) => {
+    setStatus(res);
+    setProbe(null);
+    if (res.summary) setStatusText(res.summary);
+    setSelectedKey((prev) => {
+      const idOf = (d: DfuDeviceStatus) => d.instanceId || d.path || d.vidPid;
+      if (prev && res.devices.some((d) => idOf(d) === prev)) return prev;
+      const needing = res.devices.find((d) => d.needsSetup);
+      return needing ? idOf(needing) : res.devices[0] ? idOf(res.devices[0]) : '';
+    });
+  }, []);
+
+  const rescan = useCallback(async () => {
+    await refreshWebUsb();
+    const fn = window.rescanDfuDevices ?? window.dfuDriverStatus;
+    if (!fn) return null;
+    const res = await fn();
+    applyStatus(res);
+    return res;
+  }, [applyStatus, refreshWebUsb]);
+
+  useEffect(() => {
+    let stale = false;
+    void refreshWebUsb();
+    if (window.dfuDriverStatus) {
+      window.dfuDriverStatus()
+        .then((res) => {
+          if (!stale) applyStatus(res);
+        })
+        .catch((err) => {
+          if (!stale) setStatusText(`Unable to check DFU driver status: ${err instanceof Error ? err.message : String(err)}`);
+        });
+    }
+    const unsubscribe = window.onDfuStatusChange?.((next) => {
+      if (!stale) {
+        applyStatus(next);
+        void refreshWebUsb();
+      }
+    });
+    const usb = typeof navigator !== 'undefined' ? (navigator.usb as { addEventListener?: Function; removeEventListener?: Function } | undefined) : undefined;
+    const onUsbChange = () => {
+      if (!stale) void rescan().catch(() => {});
+    };
+    usb?.addEventListener?.('connect', onUsbChange);
+    usb?.addEventListener?.('disconnect', onUsbChange);
+    return () => {
+      stale = true;
+      unsubscribe?.();
+      usb?.removeEventListener?.('connect', onUsbChange);
+      usb?.removeEventListener?.('disconnect', onUsbChange);
+    };
+  }, [applyStatus, refreshWebUsb, rescan]);
+
+  if (!hasDesktopHelper && webUsbAvailable) return null;
+
+  const devices = status?.devices ?? [];
+  const idOf = (d: DfuDeviceStatus) => d.instanceId || d.path || d.vidPid;
+  const selected = devices.find((d) => idOf(d) === selectedKey) ?? (devices.length === 1 ? devices[0] : undefined);
+  const canSetupLinuxRule = status?.platform === 'linux' && !status?.ruleInstalled;
+  const needsSetup = !!(selected?.needsSetup || status?.needsSetup || canSetupLinuxRule);
+  const hasError = !!status?.error;
+  const setupButtonLabel =
+    status?.platform === 'linux'
+      ? status.ruleState === 'outdated' && !selected?.needsSetup
+        ? 'Update DFU rules'
+        : 'Set up DFU permissions'
+      : 'Set up DFU driver';
+
   return (
-    <div className="tool-row" role="status">
-      <span>{statusText || 'Desktop DFU driver & permission helper available.'}</span>
-      <button
-        disabled={busy}
-        className={needsSetup ? 'primary' : undefined}
-        onClick={() =>
-          run(async () => {
-            const msg = await window.requestDfuAccess!();
-            setStatusText(msg);
-            if (window.dfuDriverStatus) {
-              const res = await window.dfuDriverStatus();
-              setNeedsSetup(res.devices.some((d) => d.needsSetup));
-            }
-            return msg;
-          })
-        }
-      >
-        Set up DFU driver / permissions
-      </button>
+    <div className="dfu-driver-panel" role="region" aria-label="DFU driver and WebUSB status">
+      <div className="tool-row" role="status">
+        <span>
+          {statusText ||
+            (webUsbAvailable
+              ? 'Desktop DFU driver & permission helper ready.'
+              : 'WebUSB is unavailable in this browser. Use the Aerovhyn desktop app, Chrome, or Edge.')}
+        </span>
+        <div className="tool-row">
+          {hasDesktopHelper && (
+            <button
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  const res = await rescan();
+                  return res?.summary || 'DFU scan complete.';
+                })
+              }
+            >
+              Rescan
+            </button>
+          )}
+          {hasDesktopHelper && authorizedCount > 0 && (
+            <button
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  const info = await refreshWebUsb();
+                  if (!info.devices.length) throw Error('No authorized STM32 DFU device found for WebUSB.');
+                  const result = await probeWebUsbDevice(info.devices[0]!, status?.platform);
+                  setProbe(result);
+                  if (!result.accessible) throw Error(result.reason);
+                  return result.reason;
+                })
+              }
+            >
+              Test WebUSB
+            </button>
+          )}
+          {hasDesktopHelper && (
+            <button
+              disabled={busy || (!needsSetup && devices.length > 0 && selected?.driverState === 'ready')}
+              className={needsSetup ? 'primary' : undefined}
+              onClick={() =>
+                run(async () => {
+                  const target = selected
+                    ? { vidPid: selected.vidPid, instanceId: selected.instanceId, path: selected.path }
+                    : undefined;
+                  const msg = await window.requestDfuAccess!(target);
+                  setStatusText(msg);
+                  await rescan();
+                  return msg;
+                })
+              }
+            >
+              {setupButtonLabel}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {hasError && <p role="alert">{status?.error}</p>}
+
+      {devices.length > 1 && (
+        <label>
+          Target DFU device
+          <select value={selectedKey} disabled={busy} onChange={(e) => { setSelectedKey(e.target.value); setProbe(null); }}>
+            {devices.map((d) => (
+              <option key={idOf(d)} value={idOf(d)}>
+                {(d.name || d.product || 'DFU Device')} · {d.vidPid.toUpperCase()} · {driverStateLabel(d, status?.platform)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+
+      {selected && (
+        <div className="dfu-driver-meta">
+          <strong>{selected.name || selected.product || 'STM32 DFU Bootloader'} ({selected.vidPid.toUpperCase()})</strong>
+          <span>{status?.platform === 'linux' ? 'Permissions' : 'Driver'}: {driverStateLabel(selected, status?.platform)}</span>
+          {selected.path && <span>Device node: <code>{selected.path}</code></span>}
+          {selected.service && <span>Service: <code>{selected.service}</code></span>}
+          {selected.driverProvider && (
+            <span>Provider: {selected.driverProvider}{selected.driverVersion ? ` · v${selected.driverVersion}` : ''}</span>
+          )}
+          {selected.serialNumber && <span>Serial: <code>{selected.serialNumber}</code></span>}
+          <span>
+            WebUSB:{' '}
+            {!webUsbAvailable
+              ? 'Unavailable in this environment'
+              : selected.webUsbAccessible === false
+                ? `Blocked — ${selected.webUsbReason || (status?.platform === 'linux' ? 'USB permission setup required' : 'driver setup required')}`
+                : authorizedCount > 0
+                  ? (status?.platform === 'linux' ? 'Permissions ready & authorized' : 'Driver ready & authorized')
+                  : (status?.platform === 'linux' ? 'Permissions ready (authorization prompt on Identify)' : 'Driver ready (authorization prompt on Identify)')}
+          </span>
+          {selected.needsSetup && selected.actionableHint && (
+            <p role="alert">{selected.actionableHint}</p>
+          )}
+          {selected.driverState === 'problem' && !selected.needsSetup && selected.actionableHint && (
+            <p role="alert">{selected.actionableHint}</p>
+          )}
+        </div>
+      )}
+
+      {probe && (
+        <p role={probe.accessible ? 'status' : 'alert'}>{probe.reason}</p>
+      )}
       {feedback}
     </div>
   );

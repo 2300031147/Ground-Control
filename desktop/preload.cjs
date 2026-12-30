@@ -8,8 +8,16 @@ if (location.origin === 'gcs://app' || (location.protocol === 'gcs:' && location
   if (process.platform === 'linux' || process.platform === 'win32') {
     contextBridge.exposeInMainWorld('dfuDriverStatus',
       () => ipcRenderer.invoke('dfu-status'));
+    contextBridge.exposeInMainWorld('rescanDfuDevices',
+      () => ipcRenderer.invoke('dfu-rescan'));
     contextBridge.exposeInMainWorld('requestDfuAccess',
-      path => ipcRenderer.invoke('dfu-access', path));
+      target => ipcRenderer.invoke('dfu-access', target));
+    contextBridge.exposeInMainWorld('onDfuStatusChange', (handler) => {
+      if (typeof handler !== 'function') return () => {};
+      const listener = (_event, status) => handler(status);
+      ipcRenderer.on('dfu-status-changed', listener);
+      return () => ipcRenderer.removeListener('dfu-status-changed', listener);
+    });
   }
   const { baseUrl, token, version } = ipcRenderer.sendSync('engine-config');
   contextBridge.exposeInMainWorld('desktopVersion', version);

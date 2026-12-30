@@ -1,4 +1,5 @@
 import { apiFetch } from '../api/gcsClient.ts';
+import { describeWebUsbError } from './dfuAccess.ts';
 import { DfuTransport, digest, pointer, type Restart } from './dfuse.ts';
 import { flashBase, inspectFpv, internalLayout, parseInternalFlashDescriptor, prepareFpv, type FpvRelease, type Layout, type LayoutDiagnostic } from './fpvImage.ts';
 import { recoverySelection, type RecoveryProfile } from './fpvRecovery.ts';
@@ -38,8 +39,9 @@ async function withDfu<T>(device: DfuDevice, writing: boolean,
   const { session } = await call<{ session: string }>('begin', { writing, confirmBench: true, recovery });
   let verifiedSerial: string | undefined;
   try {
-    await device.open().catch(() => {
-      throw Error('Cannot open USB DFU. Close other configurators and check USB access or the Windows DFU driver.');
+    await device.open().catch((err: unknown) => {
+      const platform = typeof navigator !== 'undefined' && /win/i.test(navigator.userAgent) ? 'win32' : 'linux';
+      throw Error(describeWebUsbError(err, platform).reason);
     });
     if (!device.configuration) await device.selectConfiguration(1);
     const matches = device.configuration?.interfaces.flatMap(i => i.alternates

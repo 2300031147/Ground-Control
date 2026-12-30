@@ -34,7 +34,7 @@ const projectFiles = {
   frontend:
     '.dockerignore Dockerfile QGC-GAPS.md index.html nginx.conf tsconfig.json tsconfig.tests.json vite.config.ts',
   desktop:
-    '.gitignore README.md afterPack.cjs build.mjs compose.windows.yml docker-dev.mjs electron-builder.yml icon.png icon.svg main.cjs preload.cjs serial-access.cjs serial-access.test.cjs windows-driver.cjs windows-driver.ps1 windows-driver.test.cjs windows-driver.test.ps1',
+    '.gitignore README.md afterPack.cjs build.mjs compose.windows.yml dfu-access.cjs dfu-access.test.cjs docker-dev.mjs electron-builder.yml icon.png icon.svg main.cjs preload.cjs serial-access.cjs serial-access.test.cjs windows-driver.cjs windows-driver.ps1 windows-driver.test.cjs windows-driver.test.ps1',
 };
 const trees = [
   '.github/workflows',

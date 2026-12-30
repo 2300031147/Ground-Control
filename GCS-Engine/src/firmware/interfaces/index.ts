@@ -44,6 +44,15 @@ export interface EstimatorInterpretation {
   warnings: string[];
 }
 
+export interface BootloaderRebootSpec {
+  supported: boolean;
+  command: number;
+  params: [number, number, number, number, number, number, number];
+  methodLabel: string;
+  expectedTimeoutMs: number;
+  note: string;
+}
+
 export interface FirmwareAdapter {
   readonly family: FirmwareFamily;
   readonly displayName: string;
@@ -60,6 +69,7 @@ export interface FirmwareAdapter {
   getParameterMetadata(paramName: string): ParameterMetadata | undefined;
 
   getCalibrationStrategy(type: CalibrationType): CalibrationStrategyInfo;
+  getBootloaderRebootSpec(): BootloaderRebootSpec;
   supportsMessageIntervalCommand(): boolean;
   supportsRequestDataStream(): boolean;
   interpretEstimatorStatus(flags: number, ratios: Record<string, number | null>): EstimatorInterpretation;

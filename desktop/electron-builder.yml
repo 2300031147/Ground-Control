@@ -6,6 +6,7 @@ directories:
 files:
   - main.cjs
   - serial-access.cjs
+  - dfu-access.cjs
   - windows-driver.cjs
   - windows-driver.ps1
   - preload.cjs

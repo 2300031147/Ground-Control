@@ -7,6 +7,7 @@ import {
   radioLinkMatches,
   restartNotice,
   rebootStatus,
+  type AutoRebootInfo,
   type Device,
   type Package,
   type Review,
@@ -32,6 +33,8 @@ interface Session {
   family: string;
   currentVersion?: string;
   radioLink: boolean;
+  autoReboot?: AutoRebootInfo;
+  startedAt: number;
 }
 type Stage = { image: Package; review: Review; action: 'offer' | 'reinstall' | 'update' };
 const steps = ['Connect', 'Choose', 'Review', 'Install'];
@@ -64,6 +67,9 @@ function GuidedUpdate({ controller, manual, fpv, bootloader }: {
   const [recovery, recover] = useState(false);
   const [selected, select] = useState('');
   const [confirmed, confirm] = useState('');
+  const [autoRebootEnabled, setAutoRebootEnabled] = useState(true);
+  const [fallbackMode, setFallbackMode] = useState(false);
+  const [sawDetach, setSawDetach] = useState(false);
   const [session, setSession] = useState<Session>();
   const [probe, identify] = useState<Probe>();
   const [stage, setStage] = useState<Stage>();
@@ -126,6 +132,8 @@ function GuidedUpdate({ controller, manual, fpv, bootloader }: {
     setStage(undefined);
     approve(false);
     finish(undefined);
+    setFallbackMode(false);
+    setSawDetach(false);
     confirm('');
     warn('');
     working('');
@@ -145,18 +153,24 @@ function GuidedUpdate({ controller, manual, fpv, bootloader }: {
   async function begin() {
     if (!device || restriction || confirmed !== keyOf(device)) return;
     warn('');
-    working('Releasing USB for identification…');
+    setFallbackMode(false);
+    setSawDetach(false);
+    const canAutoReboot = !!(autoRebootEnabled && live && live.identity.trusted && live.armed === false);
+    working(canAutoReboot ? 'Sending reboot-to-bootloader and releasing USB…' : 'Releasing USB for identification…');
     try {
-      const result = await post<{ session: string }>('recovery/begin', {
+      const result = await post<{ session: string; autoReboot?: AutoRebootInfo }>('recovery/begin', {
         port: device.path,
         serial: device.serialNumber,
         confirmBench: true,
+        ...(canAutoReboot ? { autoReboot: true, auth } : {}),
       });
       if (!alive.current) {
         await cancel(result.session);
         return;
       }
       active.current = result.session;
+      const ar = result.autoReboot;
+      if (ar?.fallbackRequired) setFallbackMode(true);
       setSession({
         id: result.session,
         device,
@@ -165,6 +179,8 @@ function GuidedUpdate({ controller, manual, fpv, bootloader }: {
         reported: live?.identity.hardware?.apjBoardId,
         currentVersion: live?.identity.firmwareVersion?.formatted,
         radioLink: vendor,
+        autoReboot: ar,
+        startedAt: Date.now(),
       });
     } catch (e) {
       warn(message(e));
@@ -172,32 +188,68 @@ function GuidedUpdate({ controller, manual, fpv, bootloader }: {
       working('');
     }
   }
-  // Follow a changed COM path only when its USB serial still identifies the selected board.
+  // Automatically detect USB re-enumeration (including COM/tty port changes) and probe the bootloader.
+  // Preserves manual unplug/replug seamlessly if automatic reboot is unsupported, disabled, or times out.
   useEffect(() => {
     if (!session || probe || installed) return;
     let done = false,
       timer: ReturnType<typeof setTimeout>;
-    const end = Date.now() + 30000;
+    const ar = session.autoReboot;
+    const isAuto = !!(ar?.sent && !ar.fallbackRequired);
+    const fallbackAt = session.startedAt + (ar?.expectedTimeoutMs ?? 12000);
+    const end = Date.now() + (isAuto ? 60000 : 30000);
+    let detached = false;
     async function poll(s: Session) {
       try {
+        if (isAuto && Date.now() >= fallbackAt) {
+          setFallbackMode(true);
+        }
         const result = (await station('recovery/devices')) as { devices: Device[] };
         if (done) return;
-        const candidates = result.devices.filter((d) => directUsb(d) && d.serialNumber === s.device.serialNumber);
-        if (candidates.length !== 1)
-          throw Error(
-            'Waiting for the selected serial number. If it changed in bootloader mode, cancel and select that port directly.',
-          );
+        const eligible = result.devices.filter(directUsb);
+        let candidates = eligible.filter((d) => d.serialNumber === s.device.serialNumber);
+        let allowReidentify = false;
+        if (!candidates.length) {
+          detached = true;
+          setSawDetach(true);
+          if (isAuto && s.reported) {
+            const baseline = new Set(s.autoReboot?.baselineSerials ?? []);
+            const newlyArrived = eligible.filter((d) => d.serialNumber && !baseline.has(d.serialNumber));
+            if (newlyArrived.length === 1) {
+              candidates = newlyArrived;
+              allowReidentify = true;
+            }
+          }
+        } else if (isAuto && !detached && candidates[0]?.path === s.autoReboot?.initialPort && Date.now() - s.startedAt < 900) {
+          // Give USB CDC a brief window to detach after the reboot command before probing the port.
+          timer = setTimeout(() => void poll(s), 450);
+          return;
+        }
+        if (candidates.length !== 1) {
+          if (Date.now() >= end) {
+            setFallbackMode(true);
+            throw Error(
+              'Waiting for the selected serial number. If it changed in bootloader mode, unplug/replug manually or cancel and select that port directly.',
+            );
+          }
+          timer = setTimeout(() => void poll(s), 500);
+          return;
+        }
         const d = candidates[0]!;
         const info = await post<Probe>('recovery/probe', {
           session: s.id,
           port: d.path,
           serial: d.serialNumber,
           confirmBench: true,
+          ...(allowReidentify ? { allowReidentify: true } : {}),
         });
         if (done) return;
         if (s.reported && info.boardId !== s.reported) {
           warn('Bootloader and connected controller report different board IDs. Cancel and verify the device.');
           return;
+        }
+        if (allowReidentify && info.serial !== s.device.serialNumber) {
+          setSession((prev) => (prev && prev.id === s.id ? { ...prev, device: d } : prev));
         }
         confirm(keyOf(d));
         identify(info);
@@ -210,6 +262,7 @@ function GuidedUpdate({ controller, manual, fpv, bootloader }: {
           return;
         }
         if (Date.now() >= end) {
+          setFallbackMode(true);
           warn(message(e) + ' Check USB bootloader mode and retry.');
           return;
         }
@@ -221,7 +274,7 @@ function GuidedUpdate({ controller, manual, fpv, bootloader }: {
       done = true;
       clearTimeout(timer);
     };
-  }, [session, probe, retry, installed]);
+  }, [session?.id, probe, retry, installed]);
   async function prepare(load: () => Promise<Package>) {
     if (!probe || !session || !connected || blocked) return;
     warn('');
@@ -412,36 +465,30 @@ function GuidedUpdate({ controller, manual, fpv, bootloader }: {
                   />
                   Direct USB, battery disconnected and propellers removed
                 </label>
+                {live && live.identity.trusted && live.armed === false && (
+                  <label className="fw-check">
+                    <input
+                      type="checkbox"
+                      disabled={busy}
+                      checked={autoRebootEnabled}
+                      onChange={(e) => setAutoRebootEnabled(e.target.checked)}
+                    />
+                    Reboot automatically into bootloader mode (uncheck for manual unplug/replug)
+                  </label>
+                )}
+                {live && live.armed !== false && (
+                  <p role="alert">Disarm the controller before entering bootloader mode.</p>
+                )}
                 <div className="tool-row">
                   <button
                     className="primary"
                     disabled={busy || confirmed !== keyOf(device) || !!(controller && controller.armed !== false)}
                     onClick={begin}
                   >
-                    Identify controller
+                    {autoRebootEnabled && live && live.identity.trusted && live.armed === false
+                      ? 'Reboot & identify controller'
+                      : 'Identify controller'}
                   </button>
-                  {live && live.identity.trusted && live.armed === false && (
-                    <button
-                      disabled={busy}
-                      onClick={async () => {
-                        warn('');
-                        working('Sending reboot-to-bootloader command…');
-                        try {
-                          await post('recovery/reboot-bootloader', {
-                            vehicleKey: live.identity.vehicleKey,
-                            confirmBench: true,
-                            auth,
-                          });
-                        } catch (e) {
-                          warn(message(e));
-                        } finally {
-                          working('');
-                        }
-                      }}
-                    >
-                      Reboot to bootloader
-                    </button>
-                  )}
                 </div>
               </>
             ) : (
@@ -464,8 +511,30 @@ function GuidedUpdate({ controller, manual, fpv, bootloader }: {
         </Section>
       )}
       {session && !timedOut && !probe && (
-        <Section title="Waiting for bootloader">
-          <p>Unplug and reconnect the selected controller by USB now. Leave it connected once detected.</p>
+        <Section title={
+          session.autoReboot?.sent && !fallbackMode
+            ? 'Rebooting into bootloader mode'
+            : 'Waiting for bootloader (manual fallback)'
+        }>
+          {session.autoReboot?.sent && !fallbackMode ? (
+            <>
+              <p role="status">
+                {session.autoReboot.methodLabel ?? 'Bootloader reboot command'} sent
+                {session.autoReboot.acknowledged ? ' and accepted.' : ' (awaiting USB reset).'}
+                {' '}Telemetry link released.
+              </p>
+              <p role="status">
+                {sawDetach
+                  ? 'Controller detached from USB. Waiting for bootloader port to re-enumerate…'
+                  : 'Waiting for controller to reset and re-enumerate on USB…'}
+              </p>
+            </>
+          ) : (
+            <>
+              {session.autoReboot?.reason && <p role="status">{session.autoReboot.reason}</p>}
+              <p>Unplug and reconnect the selected controller by USB now. Leave it connected once detected.</p>
+            </>
+          )}
           <p>
             {session.device.path} · {session.device.serialNumber}
           </p>
@@ -495,9 +564,10 @@ function GuidedUpdate({ controller, manual, fpv, bootloader }: {
             </p>
           )}
           <div className="fw-board">
-            Board {probe.boardId} · {probe.port} · USB {probe.serial}
+            Board {probe.boardId} · {probe.port}{probe.portChanged && probe.previousPort ? ` (was ${probe.previousPort})` : ''} · USB {probe.serial}
             <small>
               Bootloader {probe.blRev} · {probe.flashSize.toLocaleString()} bytes
+              {probe.reidentifiedBy === 'board-id-after-reboot' ? ' · Re-identified via matching board ID after USB reset' : ''}
             </small>
           </div>
           {blocked ? (

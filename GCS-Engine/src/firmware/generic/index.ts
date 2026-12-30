@@ -1,6 +1,7 @@
 import type { CalibrationType } from '../../models/index.js';
 import {
   decodeSemver,
+  type BootloaderRebootSpec,
   type CalibrationStrategyInfo,
   type DecodedFlightMode,
   type EstimatorInterpretation,
@@ -52,6 +53,17 @@ export class GenericMavlinkAdapter implements FirmwareAdapter {
       supported: false,
       requiresControlledHardwareValidation: false,
       reason: `Calibration '${type}' is not supported for Generic MAVLink firmware`,
+    };
+  }
+
+  getBootloaderRebootSpec(): BootloaderRebootSpec {
+    return {
+      supported: false,
+      command: 246,
+      params: [0, 0, 0, 0, 0, 0, 0],
+      methodLabel: 'Manual bootloader entry',
+      expectedTimeoutMs: 12000,
+      note: 'This firmware family does not advertise verified automatic bootloader entry. Unplug and reconnect manually.',
     };
   }
 
