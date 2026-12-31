@@ -1691,7 +1691,7 @@ button {
     border-bottom: 1px solid var(--border-subtle);
     overflow: visible;
   }
-  .cal-dashboard .cal-sidebar > h3 {
+  .cal-dashboard .cal-sidebar > h1 {
     margin: 0;
     padding: 2px 6px;
   }

@@ -104,7 +104,7 @@ export function ToolPage({
   return (
     <div className="cal-dashboard">
       <aside className="cal-sidebar">
-        <h3>{title}</h3>
+        <h1>{title}</h1>
         <div className="cal-nav-list">
           {Object.entries(tabs).map(([id, label]) => (
             <button key={id} className={'cal-nav-item ' + (tab === id ? 'active' : '')} onClick={() => set(id)}>

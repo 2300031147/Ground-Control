@@ -4,6 +4,7 @@ import exif from 'piexifjs';
 import {
   matchPhotos,
   interpolatePosition,
+  resultFix,
   summarizeGeotag,
   type LogPosition,
 } from '../src/planning/cameraGeotag.ts';
@@ -102,4 +103,29 @@ test('corrupt positions/triggers are ignored and taggedCopy returns independent 
   assert.match(xmp, /exif:GPSLongitude="8\.2000000,E"/);
   assert.match(xmp, /exif:GPSAltitude="500\.00"/);
   assert.match(xmp, /dc:title="p&amp;&lt;1&gt;\.jpg"/);
+});
+
+test('resultFix converts matched results and rejects unmatched ones', () => {
+  const results = matchPhotos(
+    [
+      { fileName: 'IMG_0001.JPG', capturedAtMs: 1500 },
+      { fileName: 'far.jpg', capturedAtMs: 9000 },
+    ],
+    triggers,
+    positions,
+    { offsetMs: 500, maxDeltaMs: 1000, strategy: 'nearest-trigger' },
+  );
+  const fix = resultFix(results[0]!);
+  assert.deepEqual(fix, {
+    utcMs: 2000,
+    latitude: results[0]!.position!.lat,
+    longitude: results[0]!.position!.lon,
+    altitudeMslM: results[0]!.position!.altM,
+  });
+  const tagged = taggedCopy(
+    exif.insert(exif.dump({ Exif: { 36867: '2026:03:12 12:34:56' } }), '\xff\xd8\xff\xe0\x00\x07JFIF\x00\xff\xda\x00\x02\xff\xd9'),
+    fix!,
+  );
+  assert.equal(tagged[0], 0xff);
+  assert.equal(resultFix(results[1]!), null);
 });

@@ -16,12 +16,15 @@ import { saveBytes } from '../api/browserFiles.ts';
 import { resolveLogExtension } from '../planning/logFormat.ts';
 import { planLocalRetention } from '../planning/logRetention.ts';
 import { buildExtractionExport, type RecordedMessage } from '../planning/logExtraction.ts';
+import { strToU8, zipSync } from 'fflate';
 import {
   interpolatePosition,
   matchPhotos,
+  resultFix,
   summarizeGeotag,
   type PhotoGeotagResult,
 } from '../planning/cameraGeotag.ts';
+import { taggedCopy, xmpSidecar } from '../planning/photoTrack.ts';
 import { advanceUpload, buildUploadPlan, isFlightReviewUrl, type UploadOutcome } from '../planning/flightReview.ts';
 import {
   alignSeries,
@@ -342,7 +345,7 @@ function Logs({ id, firstSeenAtMs, retainLocal }: { id: string; firstSeenAtMs?: 
   );
 }
 function Geo() {
-  const { run, feedback } = useTask(),
+  const { run, busy, feedback } = useTask(),
     [photos, show] = useState<Fields[]>([]);
   return (
     <Section title="Create XMP sidecars">
@@ -350,19 +353,23 @@ function Geo() {
         Choose JSON containing photos (name, utcMs) and fixes (utcMs, latitude, longitude, altitudeMslM). Optional
         offsetMs and maxDeltaMs adjust matching.
       </p>
-      <input
-        type="file"
-        accept=".json"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f)
-            run(async () => {
-              const r = await station('analysis/geotag', JSON.parse(await f.text()));
-              show(r.photos);
-              return r.photos.filter((p: any) => p.matched).length + ' matches';
-            });
-        }}
-      />
+      <label>
+        Photos and fixes JSON{' '}
+        <input
+          type="file"
+          accept=".json"
+          disabled={busy}
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f)
+              run(async () => {
+                const r = await station('analysis/geotag', JSON.parse(await f.text()));
+                show(r.photos);
+                return r.photos.filter((p: any) => p.matched).length + ' matches';
+              });
+          }}
+        />
+      </label>
       {feedback}
       {photos.map((p) => (
         <button key={p.name} disabled={!p.matched} onClick={() => download(p.name + '.xmp', p.xmp)}>
@@ -570,6 +577,7 @@ function UnifiedLogs({ id }: { id: string }) {
     [result, setResult] = useState<Fields | null>(null),
     [field, setField] = useState(''),
     [geoResults, setGeoResults] = useState<PhotoGeotagResult[]>([]),
+    [geoFiles, setGeoFiles] = useState<File[]>([]),
     [geoOffsetSec, setGeoOffsetSec] = useState('0'),
     [fieldB, setFieldB] = useState(''),
     [graphWindow, setGraphWindow] = useState<TimeWindow | null>(null),
@@ -579,7 +587,7 @@ function UnifiedLogs({ id }: { id: string }) {
     [msgPage, setMsgPage] = useState(0),
     [msgPageSize, setMsgPageSize] = useState(25),
     [filterMessagesToWindow, setFilterMessagesToWindow] = useState(false),
-    { run, feedback } = useTask();
+    { run, busy, feedback } = useTask();
   const samples: Fields[] = useMemo(
     () => (result?.summary?.samples as Fields[]) ?? (result?.summary?.records as Fields[]) ?? [],
     [result],
@@ -710,6 +718,9 @@ function UnifiedLogs({ id }: { id: string }) {
     .filter((m) => m.name.includes('CAMERA_TRIGGER'))
     .map((m) => ({ tMs: m.tMs, source: triggerSource, name: m.name }));
   const geoSummary = geoResults.length ? summarizeGeotag(geoResults) : null;
+  const geoTaggedCount = geoFiles.filter((f) =>
+    geoResults.some((r) => r.fileName === f.name && r.status === 'matched'),
+  ).length;
   // 100: interactive multi-signal graph over the same samples.
   const graphSeriesFor = (fieldName: string): SignalSeries => ({
     id: fieldName,
@@ -1254,6 +1265,57 @@ function UnifiedLogs({ id }: { id: string }) {
                 {r.reason ? ` (${r.reason})` : ''}
               </div>
             ))}
+            <label>
+              JPEG copies to tag (optional, same file names as the photos JSON):
+              <input
+                type="file"
+                accept=".jpg,.jpeg"
+                multiple
+                disabled={busy}
+                onChange={(e) => setGeoFiles(Array.from(e.target.files ?? []))}
+              />
+            </label>
+            <button
+              disabled={busy || geoTaggedCount === 0}
+              onClick={() =>
+                run(async () => {
+                  if (geoFiles.reduce((n, f) => n + f.size, 0) > 120 * 1024 * 1024)
+                    throw Error('Select up to 120 MB of photos.');
+                  if (new Set(geoFiles.map((f) => f.name)).size !== geoFiles.length)
+                    throw Error('Duplicate photo names');
+                  const output: Record<string, Uint8Array> = Object.create(null);
+                  let written = 0;
+                  let skipped = 0;
+                  for (const file of geoFiles) {
+                    const result = geoResults.find((r) => r.fileName === file.name && r.status === 'matched');
+                    const fix = result ? resultFix(result) : null;
+                    if (!result || !fix) {
+                      skipped++;
+                      continue;
+                    }
+                    output[result.outputFileName] = taggedCopy(atob(await base64(file)), fix);
+                    output['xmp/' + result.outputFileName.replace(/\.[^.]+$/, '') + '.xmp'] = strToU8(
+                      xmpSidecar(file.name, fix),
+                    );
+                    written++;
+                  }
+                  if (!written)
+                    throw Error(
+                      'None of the selected JPEGs matched a photo entry; use the same file names as the photos JSON.',
+                    );
+                  saveBytes('geotagged-photos.zip', zipSync(output, { level: 0 }));
+                  return (
+                    `${written} geotagged copies written` +
+                    (skipped ? `, ${skipped} skipped (unmatched or not in JSON)` : '')
+                  );
+                })
+              }
+            >
+              Download geotagged copies (ZIP)
+            </button>
+            {geoFiles.length > 0 && geoTaggedCount === 0 && geoResults.length > 0 && (
+              <p>No selected JPEG name matches a matched photo entry.</p>
+            )}
           </div>
           <FlightReviewUpload />
           <UlogStreamPanel id={id} />

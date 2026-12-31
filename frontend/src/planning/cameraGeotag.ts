@@ -174,6 +174,23 @@ export function matchPhotos(
   });
 }
 
+export interface GeotagFix {
+  utcMs: number;
+  latitude: number;
+  longitude: number;
+  altitudeMslM: number;
+}
+
+/** Matched result converted to the Fix shape used by the JPEG/XMP tagging helpers. */
+export function resultFix(result: PhotoGeotagResult): GeotagFix | null {
+  if (result.status !== 'matched' || !result.position) return null;
+  const utcMs = result.adjustedCaptureMs ?? result.triggerTms;
+  if (utcMs == null || !Number.isFinite(utcMs)) return null;
+  const { lat, lon, altM } = result.position;
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(altM)) return null;
+  return { utcMs, latitude: lat, longitude: lon, altitudeMslM: altM };
+}
+
 export interface GeotagSummary {
   total: number;
   matched: number;
