@@ -142,15 +142,84 @@ export function readShp(bytes: ArrayBuffer): Coord[] {
   }
   return result;
 }
+export function readDbfAttributes(bytes: ArrayBuffer): { name?: string; attributes: Record<string, string> } {
+  const v = new DataView(bytes);
+  if (v.byteLength < 33) throw Error('Invalid DBF header.');
+  const recordCount = v.getUint32(4, true);
+  const headerLen = v.getUint16(8, true);
+  const recordLen = v.getUint16(10, true);
+  if (headerLen < 33 || headerLen > v.byteLength || recordLen < 1) throw Error('Invalid DBF header.');
+  const fields: { name: string; len: number }[] = [];
+  let pos = 32;
+  while (pos + 32 <= headerLen && v.getUint8(pos) !== 0x0d) {
+    const rawName = new Uint8Array(bytes, pos, 11);
+    let nameEnd = rawName.indexOf(0);
+    if (nameEnd < 0) nameEnd = 11;
+    const name = new TextDecoder().decode(rawName.subarray(0, nameEnd)).trim();
+    const len = v.getUint8(pos + 16);
+    if (!name || len < 1) throw Error('Invalid DBF field definition.');
+    fields.push({ name, len });
+    pos += 32;
+  }
+  if (!fields.length) throw Error('DBF has no attribute fields.');
+  if (fields.reduce((sum, f) => sum + f.len, 0) + 1 > recordLen || headerLen + recordCount * recordLen > v.byteLength)
+    throw Error('Invalid DBF record layout.');
+  for (let record = 0; record < recordCount; record++) {
+    const start = headerLen + record * recordLen;
+    if (v.getUint8(start) !== 0x20) continue;
+    let off = start + 1;
+    let name: string | undefined;
+    const attributes: Record<string, string> = {};
+    for (const field of fields) {
+      const value = new TextDecoder().decode(new Uint8Array(bytes, off, field.len)).replace(/\0/g, '').trim();
+      off += field.len;
+      if (field.name.toUpperCase() === 'NAME') {
+        if (value) name = value;
+      } else if (field.name.toUpperCase() !== 'ID' && value !== '') attributes[field.name] = value;
+    }
+    return name !== undefined ? { name, attributes } : { attributes };
+  }
+  return { attributes: {} };
+}
+
+export function readShpRoute(
+  shp: ArrayBuffer,
+  dbf?: ArrayBuffer | null,
+): { coords: Coord[]; meta: RouteFileMeta } {
+  const coords = readShp(shp);
+  const meta: RouteFileMeta = { attributes: {}, losses: [] };
+  if (!dbf) {
+    meta.losses.push('No .dbf file was supplied; SHP attributes were not imported.');
+    return { coords, meta };
+  }
+  const parsed = readDbfAttributes(dbf);
+  if (parsed.name) meta.name = parsed.name;
+  meta.attributes = parsed.attributes;
+  const recordCount = new DataView(dbf).getUint32(4, true);
+  if (recordCount > 1)
+    meta.losses.push('Multiple DBF records were present; only the first record is imported as one route.');
+  return { coords, meta };
+}
+
 export function routeExportLosses(meta: RouteFileMeta | undefined, format: 'kml' | 'shp'): string[] {
   if (!meta) return [];
   const losses: string[] = [];
   if (format === 'shp') {
-    const dropped = Object.keys(meta.attributes);
-    if (dropped.length)
-      losses.push('SHP/DBF export preserves only the route name; these attributes are not written: ' + dropped.join(', ') + '.');
     if (meta.name && meta.name.length > 32)
       losses.push('Route name exceeds the 32-character DBF field and will be truncated.');
+    for (const [rawKey, rawVal] of Object.entries(meta.attributes)) {
+      if (rawKey.toUpperCase() === 'ID' || rawKey.toUpperCase() === 'NAME') {
+        losses.push(`SHP/DBF reserves the field name ${rawKey}; use KML to preserve it.`);
+        continue;
+      }
+      const safe = rawKey.toUpperCase().replace(/[^A-Z0-9_]/g, '_').slice(0, 10) || 'ATTR';
+      if (safe !== rawKey)
+        losses.push(`SHP/DBF stores "${rawKey}" as "${safe}"; the original attribute name is not preserved.`);
+      if (String(rawVal).length > 254)
+        losses.push(`Attribute "${rawKey}" exceeds 254 characters and will be truncated.`);
+    }
+    if (Object.keys(meta.attributes).length > 250)
+      losses.push('SHP/DBF supports limited attribute columns; extra attributes will be dropped.');
   }
   return losses;
 }

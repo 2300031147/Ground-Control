@@ -113,7 +113,7 @@ const execute = z.strictObject({
   auth: z.strictObject({ actor: z.string().trim().min(1), authorized: z.literal(true) }),
 });
 export class Recovery {
-  private readonly usbTransitions = new UsbIdentityTransitionService();
+  private readonly usbTransitions: UsbIdentityTransitionService;
   private fpv?: { id: string; timer: NodeJS.Timeout; writing: boolean; recovery?: z.infer<typeof dfuRecovery>; approved: boolean };
   private session?: {
     id: string;
@@ -144,7 +144,10 @@ export class Recovery {
   constructor(
     private readonly usb?: Pick<UsbDiscovery, 'suspend' | 'resume' | 'releaseForFirmware' | 'status'> &
       Partial<Pick<UsbDiscovery, 'expectRestart'>>,
-  ) {}
+    usbTransitions?: UsbIdentityTransitionService,
+  ) {
+    this.usbTransitions = usbTransitions ?? new UsbIdentityTransitionService();
+  }
   get exclusive() {
     return this.busy || !!this.session || !!this.fpv;
   }

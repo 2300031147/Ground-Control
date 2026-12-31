@@ -115,8 +115,14 @@ export const gainNames = ['ROLL', 'PITCH', 'YAW'].flatMap((axis) => [
   'MC_' + axis + '_P',
   ...['P', 'I', 'D', 'K'].map((k) => 'MC_' + axis + 'RATE_' + k),
 ]);
-export function compareGains(before: Gains, after: Gains) {
-  return gainNames.flatMap((name) => {
+export const arduGainNames = ['RLL', 'PIT', 'YAW'].flatMap((axis) => [
+  `ATC_RAT_${axis}_P`,
+  `ATC_RAT_${axis}_I`,
+  `ATC_RAT_${axis}_D`,
+  `ATC_ANG_${axis}_P`,
+]);
+function compareNamedGains(names: readonly string[], before: Gains, after: Gains) {
+  return names.flatMap((name) => {
     const a = before[name],
       b = after[name];
     check(
@@ -126,25 +132,149 @@ export function compareGains(before: Gains, after: Gains) {
     return a === b ? [] : [{ name, before: a, after: b }];
   });
 }
+export function compareGains(before: Gains, after: Gains) {
+  return compareNamedGains(gainNames, before, after);
+}
+export function compareArduPilotGains(before: Gains, after: Gains) {
+  return compareNamedGains(arduGainNames, before, after);
+}
 export async function tuneReview(g: GcsBackendApi, key: VehicleKey, action: string, input: unknown) {
   const b =
     action === 'start' ? start.parse(input) : action === 'accept' ? accept.parse(input) : follow.parse(input);
   const v = g.vehicles.getVehicle(key);
-  if (action === 'start' && v.identity.firmwareFamily === 'ardupilot') {
-    const result = await g.flightControl.startAutoTune(key, b.firstSeenAtMs, b.auth);
-    const arduRun: Run = {
-      runId: randomUUID(),
-      session: b.firstSeenAtMs,
-      actor: b.auth.actor,
-      family: 'ardupilot',
-      baseline: {},
-      policy: -1,
-      progress: null,
-      last: Date.now(),
-      phase: result.accepted ? 'requested' : 'rejected',
+  const prior = loadRun(g, key);
+  if (v.identity.firmwareFamily === 'ardupilot' || prior?.family === 'ardupilot') {
+    const arduCurrent = () => {
+      const s = g.vehicles.getVehicle(key);
+      check(
+        s.identity.firmwareFamily === 'ardupilot' &&
+          s.identity.trusted &&
+          s.firstSeenAtMs === b.firstSeenAtMs &&
+          s.connectionStatus === 'connected' &&
+          s.heartbeatAgeMs < 2000 &&
+          g.vehicles.getActiveVehicle()?.identity.vehicleKey === key,
+        'Select the same live trusted ArduPilot session',
+      );
+      return s;
     };
-    persistRun(g, key, arduRun);
-    return { ...result, ...arduRun, completionConfirmed: false };
+    const flight = () => g.telemetry.getSnapshot(key).flight;
+    const mode = () => String(flight().modeName ?? '').toUpperCase();
+    if (action === 'start') {
+      arduCurrent();
+      check(
+        !prior ||
+          prior.session !== b.firstSeenAtMs ||
+          ['accepted', 'rejected'].includes(prior.phase) ||
+          Date.now() - prior.last > 300000,
+        'Existing AutoTune review is still active',
+      );
+      const baseline: Gains = {};
+      for (const name of arduGainNames) {
+        const value = g.parameters.getParameter(key, name)?.value;
+        check(
+          value !== undefined && Number.isFinite(value) && value >= 0,
+          `Sync ArduPilot attitude gains (${name}) before starting AutoTune`,
+        );
+        baseline[name] = value;
+      }
+      const result = await g.flightControl.startAutoTune(key, b.firstSeenAtMs, b.auth);
+      const ardRun: Run = {
+        runId: randomUUID(),
+        session: b.firstSeenAtMs,
+        actor: b.auth.actor,
+        family: 'ardupilot',
+        baseline,
+        policy: -1,
+        progress: null,
+        last: Date.now(),
+        phase: result.accepted ? 'requested' : 'rejected',
+      };
+      persistRun(g, key, ardRun);
+      return { ...result, ...ardRun, completionConfirmed: false };
+    }
+    const run = prior;
+    check(
+      run &&
+        'runId' in b &&
+        b.runId === run.runId &&
+        run.session === b.firstSeenAtMs &&
+        run.actor === b.auth.actor,
+      'Wrong pilot or run',
+    );
+    const landed = () => {
+      const s = arduCurrent();
+      const f = flight();
+      check(
+        s.armed === false && Date.now() - (f.landedReceivedAtMs ?? 0) < 3000,
+        'Land and disarm before verifying ArduPilot gains',
+      );
+      return s;
+    };
+    if (action === 'poll') {
+      check(
+        ['requested', 'running', 'awaiting-disarm', 'complete', 'interrupted'].includes(run.phase),
+        'No AutoTune run awaiting status check',
+      );
+      const s = arduCurrent();
+      const inAutoTune = mode() === 'AUTOTUNE';
+      if (s.armed === true) run.phase = inAutoTune ? 'running' : 'interrupted';
+      else run.phase = inAutoTune ? 'awaiting-disarm' : 'complete';
+      run.last = Date.now();
+      persistRun(g, key, run);
+      return {
+        ...run,
+        completionConfirmed: false,
+        message:
+          run.phase === 'complete'
+            ? 'Pilot exited AUTOTUNE and disarmed. Verify gains to confirm the result.'
+            : run.phase === 'awaiting-disarm'
+              ? 'Switch out of AUTOTUNE mode and disarm before verifying gains.'
+              : 'AutoTune is active on the vehicle.',
+      };
+    }
+    check(
+      ['verify', 'accept'].includes(action) &&
+        ['requested', 'running', 'awaiting-disarm', 'complete', 'interrupted', 'review'].includes(run.phase),
+      'No ArduPilot run awaiting verification',
+    );
+    landed();
+    check(mode() !== 'AUTOTUNE', 'Exit AUTOTUNE mode before verifying gains');
+    if (action === 'accept')
+      check(
+        'review' in b && b.review === run.review && run.phase === 'review' && Date.now() - run.last < 60000,
+        'Review changed or expired',
+      );
+    const values: Gains = {};
+    for (const name of arduGainNames) {
+      landed();
+      values[name] = (await g.parameters.refreshParameter(key, name)).value;
+    }
+    landed();
+    const changes = compareArduPilotGains(run.baseline, values);
+    if (action === 'accept') {
+      check(
+        run.readback && !compareArduPilotGains(run.readback, values).length,
+        'Gains changed after review. Verify again.',
+      );
+      new StorageRepositories(g.storage).appendAudit({
+        action: 'tuning:accept',
+        vehicleKey: key,
+        actor: run.actor,
+        authorized: true,
+        outcome: 'accepted',
+        details: { runId: run.runId, session: run.session, family: 'ardupilot', changes, progress: null },
+        createdAtMs: Date.now(),
+      });
+      run.phase = 'accepted';
+    } else {
+      check(changes.length, 'No changed gains detected after AutoTune');
+      run.phase = 'review';
+      run.review = randomUUID();
+      run.readback = values;
+    }
+    run.last = Date.now();
+    persistRun(g, key, run);
+    return { ...run, changes, localOnly: true, completionConfirmed: action === 'accept' };
   }
   const current = () => {
     const s = g.vehicles.getVehicle(key);

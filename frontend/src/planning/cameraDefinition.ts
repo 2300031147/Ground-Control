@@ -272,15 +272,19 @@ function xmlTagText(body: string, tag: string): string | null {
   return m ? decodeXmlEntities(m[1]!.trim()) : null;
 }
 
-function finiteAttr(attrText: string, name: string): number | null {
-  const raw = xmlAttr(attrText, name);
-  if (raw === null || raw.trim() === '') return null;
-  const n = Number(raw);
-  return Number.isFinite(n) ? n : null;
-}
+const NUMERIC_CAMERA_PARAM_TYPES = new Set([
+  'uint8', 'int8', 'uint16', 'int16', 'uint32', 'int32', 'uint64', 'int64', 'float', 'double',
+]);
+const CAMERA_PARAM_TYPES = new Set([
+  ...NUMERIC_CAMERA_PARAM_TYPES,
+  'char', 'string', 'bool', 'custom',
+  'uint8_array', 'int8_array', 'uint16_array', 'int16_array',
+  'uint32_array', 'int32_array', 'uint64_array', 'int64_array',
+  'float_array', 'double_array',
+]);
 
 /**
- * Parse a MAVLink camera definition XML document (<mavlinkcamera>).
+ * Parse and validate a MAVLink camera definition XML document (<mavlinkcamera>).
  * Pure TypeScript so it runs identically in browser and Node tests.
  */
 export function parseCameraDefinitionXml(xml: string): CameraXmlParseResult {
@@ -288,16 +292,26 @@ export function parseCameraDefinitionXml(xml: string): CameraXmlParseResult {
   if (typeof xml !== 'string' || !xml.trim()) {
     return { definition: null, errors: ['Camera definition XML is empty.'] };
   }
-  if (!/<mavlinkcamera\b/i.test(xml)) {
-    return { definition: null, errors: ['Missing <mavlinkcamera> root element.'] };
+  if (/<!\s*(DOCTYPE|ENTITY)\b/i.test(xml)) {
+    return { definition: null, errors: ['Camera definition XML must not contain DOCTYPE or ENTITY declarations.'] };
+  }
+  if (!/<mavlinkcamera\b/i.test(xml) || !/<\/mavlinkcamera\s*>/i.test(xml)) {
+    return { definition: null, errors: ['Missing <mavlinkcamera> root element or closing tag.'] };
   }
   const defMatch = /<definition\b([^>]*)>/i.exec(xml);
-  const defAttrs = defMatch?.[1] ?? '';
-  const vendor = xmlAttr(defAttrs, 'vendor') ?? '';
-  const model = xmlAttr(defAttrs, 'model') ?? '';
-  const version = xmlAttr(defAttrs, 'version') ?? '';
+  if (!defMatch) {
+    return { definition: null, errors: ['Missing <definition> metadata element.'] };
+  }
+  const defAttrs = defMatch[1] ?? '';
+  const vendor = xmlAttr(defAttrs, 'vendor')?.trim() ?? '';
+  const model = xmlAttr(defAttrs, 'model')?.trim() ?? '';
+  const version = xmlAttr(defAttrs, 'version')?.trim() ?? '';
+  if (!vendor) errors.push('Missing required vendor attribute on <definition>.');
+  if (!model) errors.push('Missing required model attribute on <definition>.');
+  if (!/^\d+(\.\d+)?$/.test(version)) errors.push('Missing or invalid numeric version attribute on <definition>.');
 
   const parameters: CameraXmlParameter[] = [];
+  const seenNames = new Set<string>();
   const paramRe = /<parameter\b([^>]*)(?:\/>|>([\s\S]*?)<\/parameter>)/gi;
   let match: RegExpExecArray | null;
   while ((match = paramRe.exec(xml)) !== null) {
@@ -308,25 +322,82 @@ export function parseCameraDefinitionXml(xml: string): CameraXmlParseResult {
       errors.push('Skipped <parameter> missing a name attribute.');
       continue;
     }
-    const type = xmlAttr(attrs, 'type')?.trim() || 'custom';
+    if (seenNames.has(name)) {
+      errors.push(`Duplicate parameter name ${name}.`);
+      continue;
+    }
+    seenNames.add(name);
+    const type = xmlAttr(attrs, 'type')?.trim().toLowerCase() ?? '';
+    if (!CAMERA_PARAM_TYPES.has(type)) {
+      errors.push(`Parameter ${name} has unsupported or missing type "${type}".`);
+      continue;
+    }
+    const numeric = NUMERIC_CAMERA_PARAM_TYPES.has(type);
+    const readNum = (field: string): number | null => {
+      const raw = xmlAttr(attrs, field);
+      if (raw === null || raw.trim() === '') return null;
+      const n = Number(raw);
+      if (!Number.isFinite(n)) {
+        errors.push(`Parameter ${name} has non-numeric ${field}="${raw}".`);
+        return null;
+      }
+      return n;
+    };
+    const min = readNum('min');
+    const max = readNum('max');
+    const step = readNum('step');
+    if (min !== null && max !== null && min > max) {
+      errors.push(`Parameter ${name} has min ${min} greater than max ${max}.`);
+    }
+    if (step !== null && step <= 0) {
+      errors.push(`Parameter ${name} has non-positive step ${step}.`);
+    }
     const defaultValue = xmlAttr(attrs, 'default');
-    const min = finiteAttr(attrs, 'min');
-    const max = finiteAttr(attrs, 'max');
-    const step = finiteAttr(attrs, 'step');
+    if (numeric && defaultValue !== null && defaultValue.trim() !== '') {
+      const d = Number(defaultValue);
+      if (!Number.isFinite(d)) {
+        errors.push(`Parameter ${name} has non-numeric default "${defaultValue}".`);
+      } else if ((min !== null && d < min) || (max !== null && d > max)) {
+        errors.push(`Parameter ${name} default ${d} is outside [${min}, ${max}].`);
+      }
+    }
     const description = xmlTagText(body, 'description') ?? name;
     const options: CameraXmlOption[] = [];
+    const optionValues = new Set<string>();
+    const optionNames = new Set<string>();
     const optRe = /<option\b([^>]*)(?:\/>|>[\s\S]*?<\/option>)/gi;
     let optMatch: RegExpExecArray | null;
     while ((optMatch = optRe.exec(body)) !== null) {
       const oAttrs = optMatch[1] ?? '';
       const oValue = xmlAttr(oAttrs, 'value');
       const oName = xmlAttr(oAttrs, 'name') ?? oValue;
-      if (oValue !== null && oName !== null) options.push({ name: oName, value: oValue });
+      if (oValue === null || oName === null || oName.trim() === '') {
+        errors.push(`Parameter ${name} has an <option> without a value.`);
+        continue;
+      }
+      if (numeric) {
+        const v = Number(oValue);
+        if (!Number.isFinite(v)) {
+          errors.push(`Parameter ${name} option "${oValue}" is not numeric.`);
+          continue;
+        }
+        if ((min !== null && v < min) || (max !== null && v > max)) {
+          errors.push(`Parameter ${name} option ${v} is outside [${min}, ${max}].`);
+          continue;
+        }
+      }
+      if (optionValues.has(oValue) || optionNames.has(oName)) {
+        errors.push(`Parameter ${name} has duplicate option ${oName}.`);
+        continue;
+      }
+      optionValues.add(oValue);
+      optionNames.add(oName);
+      options.push({ name: oName, value: oValue });
     }
     parameters.push({ name, type, description, defaultValue, min, max, step, options });
   }
-  if (!vendor && !model && parameters.length === 0) {
-    return { definition: null, errors: ['Camera definition XML has no <definition> metadata or <parameter> entries.'] };
+  if (errors.length > 0) {
+    return { definition: null, errors };
   }
   return {
     definition: { vendor, model, version, parameters },

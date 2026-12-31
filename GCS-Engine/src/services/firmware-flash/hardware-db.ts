@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import rawDb from './hardware-compatibility-db.json' with { type: 'json' };
+import px4BootloaderManifest from './px4-bootloaders.json' with { type: 'json' };
+import radioLinkBootloaderManifest from './radiolink-bootloaders.json' with { type: 'json' };
 
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/);
 
@@ -66,6 +68,17 @@ const px4TargetSchema = z.strictObject({
   bootloaderTarget: z.string().min(1).optional(),
 });
 
+const radiolinkTargetSchema = z.strictObject({
+  target: z.string().min(1),
+  boardId: z.int().positive(),
+  hardwareRevision: z.string().min(1),
+  recoveryMethod: z.enum(['stm32-dfu', 'vendor-utility']),
+  bootloaderAsset: z.string().min(1),
+  mcu: z.string().min(1),
+  appOffset: z.int().positive(),
+  appMaxBytes: z.int().positive(),
+});
+
 export const boardEntrySchema = z.strictObject({
   id: z.string().regex(/^[a-z0-9-]+:[a-z0-9-]+$/),
   manufacturer: z.string().min(1),
@@ -96,6 +109,7 @@ export const boardEntrySchema = z.strictObject({
     inav: inavTargetSchema.optional(),
     ardupilot: apTargetSchema.optional(),
     px4: px4TargetSchema.optional(),
+    radiolink: radiolinkTargetSchema.optional(),
   }),
   warnings: z.array(z.string().min(1)).optional(),
 });
@@ -117,6 +131,22 @@ export type HardwareDb = z.infer<typeof hardwareDbSchema>;
 export type HardwareBoard = z.infer<typeof boardEntrySchema>;
 export type ProcessorSpec = z.infer<typeof processorSchema>;
 
+interface RadioLinkBootloaderAsset {
+  model: string;
+  target: string;
+  boardId: number;
+  mcu: string;
+  flashBytes: number;
+  firstSector: number;
+  appOffset: number;
+  appMaxBytes: number;
+  recoveryMethod: string;
+  hardwareRevision: string;
+}
+
+const radioLinkBootloaderAssets = radioLinkBootloaderManifest.assets as Record<string, RadioLinkBootloaderAsset>;
+const px4BootloaderAssets = px4BootloaderManifest.assets as Record<string, { boardId: number }>;
+
 function loadAndValidateDb(): HardwareDb {
   const db = hardwareDbSchema.parse(rawDb);
   const ids = new Set<string>();
@@ -134,8 +164,10 @@ function loadAndValidateDb(): HardwareDb {
     if (b.recoveryStatus === 'blocked') {
       if (!b.blockReason) throw Error(`Blocked board ${b.id} missing blockReason`);
     } else {
-      if (!proc.dfuCapable) throw Error(`Supported DFU board ${b.id} references non-DFU processor ${b.processor}`);
-      const hasRecoveryPkg = !!(b.targets.betaflight || b.targets.inav || b.targets.ardupilot || b.targets.px4);
+      if (!proc.dfuCapable && b.bootloader.mechanism !== 'vendor-utility') {
+        throw Error(`Supported DFU board ${b.id} references non-DFU processor ${b.processor}`);
+      }
+      const hasRecoveryPkg = !!(b.targets.betaflight || b.targets.inav || b.targets.ardupilot || b.targets.px4 || b.targets.radiolink);
       if (!hasRecoveryPkg) throw Error(`Supported board ${b.id} has no verified recovery packages`);
       if (b.targets.ardupilot) {
         const ap = b.targets.ardupilot;
@@ -148,6 +180,36 @@ function loadAndValidateDb(): HardwareDb {
           }
         }
       }
+      if (b.targets.radiolink) {
+        const rl = b.targets.radiolink;
+        if (rl.appOffset < b.firstSector || rl.appOffset % b.firstSector !== 0) {
+          throw Error(`Invalid RadioLink app offset ${rl.appOffset} for ${b.id} (firstSector ${b.firstSector})`);
+        }
+        if (rl.appOffset + rl.appMaxBytes > b.flashBytes) {
+          throw Error(`Invalid RadioLink app slot end for ${b.id}`);
+        }
+        if (rl.mcu.replace(/xx$/, '') !== b.processor) {
+          throw Error(`RadioLink target processor ${rl.mcu} does not match ${b.id} (${b.processor})`);
+        }
+        const asset = radioLinkBootloaderAssets[rl.bootloaderAsset];
+        if (!asset) throw Error(`Unknown RadioLink bootloader asset ${rl.bootloaderAsset} referenced by ${b.id}`);
+        if (asset.model !== b.model || asset.target !== rl.target || asset.boardId !== rl.boardId ||
+            asset.mcu !== b.processor || asset.flashBytes !== b.flashBytes || asset.firstSector !== b.firstSector ||
+            asset.appOffset !== rl.appOffset || asset.appMaxBytes !== rl.appMaxBytes ||
+            asset.hardwareRevision !== rl.hardwareRevision || asset.recoveryMethod !== rl.recoveryMethod) {
+          throw Error(`RadioLink bootloader manifest disagrees with hardware DB entry ${b.id}`);
+        }
+      }
+    }
+    if (b.targets.px4?.bootloaderTarget) {
+      const asset = px4BootloaderAssets[b.targets.px4.bootloaderTarget];
+      if (!asset) throw Error(`Unknown PX4 bootloader target ${b.targets.px4.bootloaderTarget} referenced by ${b.id}`);
+      if (asset.boardId !== b.targets.px4.boardId) throw Error(`PX4 bootloader board ID mismatch for ${b.id}`);
+    }
+  }
+  for (const [assetKey, asset] of Object.entries(radioLinkBootloaderAssets)) {
+    if (asset.target !== assetKey || !db.boards.some((b) => b.targets.radiolink?.bootloaderAsset === assetKey)) {
+      throw Error(`RadioLink bootloader asset ${assetKey} has no consistent hardware DB board entry`);
     }
   }
   return db;
@@ -155,7 +217,7 @@ function loadAndValidateDb(): HardwareDb {
 
 export const hardwareCompatibilityDb: HardwareDb = loadAndValidateDb();
 
-export type FirmwareFamilyKey = 'ardupilot' | 'px4' | 'betaflight' | 'inav';
+export type FirmwareFamilyKey = 'ardupilot' | 'px4' | 'betaflight' | 'inav' | 'radiolink';
 
 export interface BoardAvailableVersion {
   stack: FirmwareFamilyKey;
@@ -172,6 +234,7 @@ export function listBoardFirmwareFamilies(board: HardwareBoard): FirmwareFamilyK
   if (board.targets.inav) families.push('inav');
   if (board.targets.ardupilot) families.push('ardupilot');
   if (board.targets.px4) families.push('px4');
+  if (board.targets.radiolink) families.push('radiolink');
   return families;
 }
 
@@ -181,6 +244,7 @@ export function listSupportedTargetLabels(board: HardwareBoard): string[] {
   if (board.targets.inav) labels.push(`INAV: ${board.targets.inav.target}`);
   if (board.targets.ardupilot) labels.push(`ArduPilot: ${board.targets.ardupilot.target}`);
   if (board.targets.px4) labels.push(`PX4: ${board.targets.px4.target}`);
+  if (board.targets.radiolink) labels.push(`RadioLink: ${board.targets.radiolink.target}`);
   return labels;
 }
 
@@ -271,6 +335,15 @@ export function getHardwareBoardByTarget(stack: FirmwareFamilyKey, target: strin
   });
 }
 
+/** Family-specific board lookup by numeric APJ or PX4 board ID (Task 016/025). */
+export function getHardwareBoardByStackBoardId(
+  stack: 'ardupilot' | 'px4',
+  boardId: number,
+): HardwareBoard | undefined {
+  if (!Number.isSafeInteger(boardId) || boardId <= 0) return undefined;
+  return hardwareCompatibilityDb.boards.find((b) => b.targets[stack]?.boardId === boardId);
+}
+
 /** Canonical lookup of every board associated with a numeric APJ/PX4/bootloader board ID (Task 025). */
 export function getHardwareBoardsByBoardId(boardId: number): HardwareBoard[] {
   if (!Number.isSafeInteger(boardId) || boardId <= 0) return [];
@@ -278,7 +351,8 @@ export function getHardwareBoardsByBoardId(boardId: number): HardwareBoard[] {
     (b) =>
       b.bootloader.boardId === boardId ||
       b.targets.ardupilot?.boardId === boardId ||
-      b.targets.px4?.boardId === boardId,
+      b.targets.px4?.boardId === boardId ||
+      b.targets.radiolink?.boardId === boardId,
   );
 }
 
@@ -319,6 +393,20 @@ export function getTargetMetadataForBoard(board: HardwareBoard, stack: FirmwareF
       target: board.targets.px4.target,
       boardId: board.targets.px4.boardId,
       bootloaderTarget: board.targets.px4.bootloaderTarget,
+    };
+  }
+  if (stack === 'radiolink' && board.targets.radiolink) {
+    const rl = board.targets.radiolink;
+    return {
+      stack,
+      target: rl.target,
+      boardId: rl.boardId,
+      hardwareRevision: rl.hardwareRevision,
+      recoveryMethod: rl.recoveryMethod,
+      bootloaderAsset: rl.bootloaderAsset,
+      mcu: rl.mcu,
+      appOffset: rl.appOffset,
+      appMaxBytes: rl.appMaxBytes,
     };
   }
   return undefined;

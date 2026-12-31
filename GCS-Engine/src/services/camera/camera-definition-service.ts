@@ -1,6 +1,6 @@
 import { lookup as dnsLookupDefault } from 'node:dns/promises';
 import { isIP } from 'node:net';
-import { XMLParser } from 'fast-xml-parser';
+import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { GcsError } from '../../models/index.js';
 import type { MavlinkRouter } from '../../protocol/index.js';
 
@@ -292,6 +292,17 @@ async function readResponseWithLimit(response: Response, maxBytes: number): Prom
   return buffer;
 }
 
+const NUMERIC_CAMERA_PARAM_TYPES = new Set([
+  'uint8', 'int8', 'uint16', 'int16', 'uint32', 'int32', 'uint64', 'int64', 'float', 'double',
+]);
+const CAMERA_PARAM_TYPES = new Set([
+  ...NUMERIC_CAMERA_PARAM_TYPES,
+  'char', 'string', 'bool', 'custom',
+  'uint8_array', 'int8_array', 'uint16_array', 'int16_array',
+  'uint32_array', 'int32_array', 'uint64_array', 'int64_array',
+  'float_array', 'double_array',
+]);
+
 function parseAndValidateCameraXml(xmlRaw: string): {
   vendor: string | null;
   model: string | null;
@@ -303,6 +314,14 @@ function parseAndValidateCameraXml(xmlRaw: string): {
   }
   if (/<!\s*(DOCTYPE|ENTITY)\b/i.test(xml)) {
     throw new GcsError('VALIDATION_ERROR', 'Camera definition XML must not contain DOCTYPE or ENTITY declarations');
+  }
+  const wellFormed = XMLValidator.validate(xml);
+  if (wellFormed !== true) {
+    const detail =
+      typeof wellFormed === 'object' && wellFormed && 'err' in wellFormed
+        ? `: ${String((wellFormed as { err?: { msg?: string } }).err?.msg ?? 'malformed XML')}`
+        : '';
+    throw new GcsError('VALIDATION_ERROR', `Camera definition XML is malformed${detail}`);
   }
 
   const parser = new XMLParser({
@@ -333,12 +352,101 @@ function parseAndValidateCameraXml(xmlRaw: string): {
     }
     return null;
   };
+  const asArray = (v: unknown): unknown[] => (v === undefined || v === null ? [] : Array.isArray(v) ? v : [v]);
 
-  return {
-    vendor: readStr(def, '@_vendor', 'vendor') ?? readStr(root, '@_vendor', 'vendor'),
-    model: readStr(def, '@_model', 'model') ?? readStr(root, '@_model', 'model'),
-    version: readStr(def, '@_version', 'version') ?? readStr(root, '@_version', 'version'),
-  };
+  if (!def || typeof def !== 'object' || Object.keys(def).length === 0) {
+    throw new GcsError('VALIDATION_ERROR', 'Camera definition XML missing <definition> metadata');
+  }
+  const vendor = readStr(def, '@_vendor', 'vendor') ?? readStr(root, '@_vendor', 'vendor');
+  const model = readStr(def, '@_model', 'model') ?? readStr(root, '@_model', 'model');
+  const version = readStr(def, '@_version', 'version') ?? readStr(root, '@_version', 'version');
+  if (!vendor) throw new GcsError('VALIDATION_ERROR', 'Camera definition XML missing required vendor attribute');
+  if (!model) throw new GcsError('VALIDATION_ERROR', 'Camera definition XML missing required model attribute');
+  if (!version || !/^\d+(\.\d+)?$/.test(version)) {
+    throw new GcsError('VALIDATION_ERROR', 'Camera definition XML missing required numeric version attribute');
+  }
+
+  const parametersNode = def.parameters as Record<string, unknown> | undefined;
+  const rawParams =
+    parametersNode && typeof parametersNode === 'object' ? asArray(parametersNode.parameter) : [];
+  const seenNames = new Set<string>();
+  for (const raw of rawParams) {
+    if (!raw || typeof raw !== 'object') {
+      throw new GcsError('VALIDATION_ERROR', 'Camera definition contains an invalid <parameter> entry');
+    }
+    const p = raw as Record<string, unknown>;
+    const name = readStr(p, '@_name', 'name');
+    if (!name) throw new GcsError('VALIDATION_ERROR', 'Camera definition <parameter> is missing a name attribute');
+    if (seenNames.has(name)) {
+      throw new GcsError('VALIDATION_ERROR', `Camera definition has duplicate parameter name ${name}`);
+    }
+    seenNames.add(name);
+    const type = (readStr(p, '@_type', 'type') ?? '').toLowerCase();
+    if (!CAMERA_PARAM_TYPES.has(type)) {
+      throw new GcsError(
+        'VALIDATION_ERROR',
+        `Camera definition parameter ${name} has unsupported type "${type || '(missing)'}"`,
+      );
+    }
+    const numeric = NUMERIC_CAMERA_PARAM_TYPES.has(type);
+    const readNum = (attr: string): number | null => {
+      const rawValue = readStr(p, `@_${attr}`, attr);
+      if (rawValue === null) return null;
+      const n = Number(rawValue);
+      if (!Number.isFinite(n)) {
+        throw new GcsError('VALIDATION_ERROR', `Camera definition parameter ${name} has non-numeric ${attr}="${rawValue}"`);
+      }
+      return n;
+    };
+    const min = readNum('min');
+    const max = readNum('max');
+    const step = readNum('step');
+    if (min !== null && max !== null && min > max) {
+      throw new GcsError('VALIDATION_ERROR', `Camera definition parameter ${name} has min ${min} greater than max ${max}`);
+    }
+    if (step !== null && step <= 0) {
+      throw new GcsError('VALIDATION_ERROR', `Camera definition parameter ${name} has non-positive step ${step}`);
+    }
+    const defaultRaw = readStr(p, '@_default', 'default');
+    if (numeric && defaultRaw !== null) {
+      const d = Number(defaultRaw);
+      if (!Number.isFinite(d)) {
+        throw new GcsError('VALIDATION_ERROR', `Camera definition parameter ${name} has non-numeric default "${defaultRaw}"`);
+      }
+      if ((min !== null && d < min) || (max !== null && d > max)) {
+        throw new GcsError('VALIDATION_ERROR', `Camera definition parameter ${name} default ${d} is outside [${min}, ${max}]`);
+      }
+    }
+    const optionValues = new Set<string>();
+    const optionNames = new Set<string>();
+    for (const rawOption of asArray(p.option)) {
+      if (!rawOption || typeof rawOption !== 'object') {
+        throw new GcsError('VALIDATION_ERROR', `Camera definition parameter ${name} has an invalid <option>`);
+      }
+      const o = rawOption as Record<string, unknown>;
+      const value = readStr(o, '@_value', 'value');
+      const optionName = readStr(o, '@_name', 'name') ?? value;
+      if (value === null || !optionName) {
+        throw new GcsError('VALIDATION_ERROR', `Camera definition parameter ${name} has an <option> without a value`);
+      }
+      if (numeric) {
+        const v = Number(value);
+        if (!Number.isFinite(v)) {
+          throw new GcsError('VALIDATION_ERROR', `Camera definition parameter ${name} option "${value}" is not numeric`);
+        }
+        if ((min !== null && v < min) || (max !== null && v > max)) {
+          throw new GcsError('VALIDATION_ERROR', `Camera definition parameter ${name} option ${v} is outside [${min}, ${max}]`);
+        }
+      }
+      if (optionValues.has(value) || optionNames.has(optionName)) {
+        throw new GcsError('VALIDATION_ERROR', `Camera definition parameter ${name} has duplicate option ${optionName}`);
+      }
+      optionValues.add(value);
+      optionNames.add(optionName);
+    }
+  }
+
+  return { vendor, model, version };
 }
 
 /**

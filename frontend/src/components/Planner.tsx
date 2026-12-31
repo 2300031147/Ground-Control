@@ -1,5 +1,5 @@
 import {saveBytes} from '../api/browserFiles.ts';
-import {readKmlRoute,readShp,routeDraft,routeExport,routeExportLosses,type RouteFileMeta} from '../planning/routeFiles.ts';
+import {readKmlRoute,readShpRoute,routeDraft,routeExport,routeExportLosses,type RouteFileMeta} from '../planning/routeFiles.ts';
 import {parseQgcPlan} from '../planning/qgcPlan.ts';
 import { altitudeLabel } from '../planning/altitudeFrame.ts';
 import type { Fields } from '../contracts.ts';
@@ -720,6 +720,21 @@ export default function Planner({
         )
       )
         throw Error('Unsupported command or frame. Review in a compatible planner.');
+      let uploadContext = commandContext;
+      if (id && commandContext.firmwareFamily !== 'unknown') {
+        try {
+          const snapshot = (await vehicle(id, 'parameters')) as Fields & { parameters?: Record<string, Fields> };
+          const values: Record<string, number> = {};
+          for (const [name, row] of Object.entries(snapshot?.parameters ?? {})) {
+            const raw = row && typeof row === 'object' ? (row.value ?? row.current) : row;
+            const value = Number(raw);
+            if (raw !== undefined && Number.isFinite(value)) values[name] = value;
+          }
+          uploadContext = { ...commandContext, params: values };
+        } catch {
+          // Parameter snapshot unavailable; servo conflict checks stay disabled.
+        }
+      }
       const commandIssues = items.flatMap((item: Fields, idx: number) => {
         const mapped = {
           command: Number(item.command),
@@ -733,7 +748,7 @@ export default function Planner({
           lonDeg: Number(item.lonDeg ?? 0),
           altM: Number(item.altM ?? 0),
         } as never;
-        const cmdErrors = validateMissionCommand(mapped, commandContext).errors.map(
+        const cmdErrors = validateMissionCommand(mapped, uploadContext).errors.map(
           (e) => 'Item ' + (idx + 1) + ': ' + e.message,
         );
         const condErrors = isConditionalCommand(Number(item.command))
@@ -789,18 +804,32 @@ export default function Planner({
     });
 
   const fileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const files = Array.from(e.target.files ?? []);
+    const file = files.find((f) => !/\.dbf$/i.test(f.name)) ?? files[0];
     e.target.value = '';
     if (file)
       run(async () => {
-        if (/\.(kml|shp)$/i.test(file.name)) {
+        if (/\.(kml|shp|dbf)$/i.test(file.name)) {
           if (file.size > 8*1024*1024) throw Error('Split the geometry into smaller files.');
           if (/\.shp$/i.test(file.name)) {
-            const points = readShp(await file.arrayBuffer());
+            const stem = file.name.replace(/\.shp$/i, '');
+            const dbf = files.find((f) => /\.dbf$/i.test(f.name) && f.name.replace(/\.dbf$/i, '') === stem);
+            const { coords: points, meta } = readShpRoute(await file.arrayBuffer(), dbf ? await dbf.arrayBuffer() : null);
             const route = routeDraft(points, options.altitudeM);
-            if (confirm('Import ' + points.length + ' WGS84 waypoints from SHP? Confirm longitude/latitude in degrees and absolute heights in metres. 2D points use ' + options.altitudeM + ' m above home. Note: bare .shp import contains geometry only (no DBF attributes).')) {
-              receive({ ...route, routeMeta: null });
-              return 'Imported ' + points.length + ' waypoints from SHP (geometry only; DBF attributes are not imported from a standalone .shp file).';
+            const attrKeys = Object.keys(meta.attributes);
+            const metaNotes = [
+              meta.name ? `Name: ${meta.name}` : null,
+              attrKeys.length ? `Preserved attributes (${attrKeys.length}): ${attrKeys.join(', ')}` : null,
+              ...meta.losses,
+            ].filter(Boolean);
+            if (confirm(
+              'Import ' + points.length + ' WGS84 waypoints from SHP? Confirm longitude/latitude in degrees and absolute heights in metres. 2D points use ' + options.altitudeM + ' m above home.' +
+              (metaNotes.length ? '\n\n' + metaNotes.join('\n') : ''),
+            )) {
+              receive({ ...route, routeMeta: meta });
+              return metaNotes.length
+                ? 'Imported ' + points.length + ' waypoints from SHP. ' + metaNotes.join(' · ')
+                : 'Imported ' + points.length + ' waypoints from SHP.';
             }
             return;
           }
@@ -1164,7 +1193,7 @@ export default function Planner({
 
           {!editing && (
             <Section title="Import / Export">
-              <input type="file" accept=".aero,.plan,.json,.txt,.waypoints,.wpl,.kml,.shp" onChange={fileChange} />
+              <input type="file" multiple accept=".aero,.plan,.json,.txt,.waypoints,.wpl,.kml,.shp,.dbf" onChange={fileChange} />
               <div className="tool-row" style={{ flexWrap: 'wrap', gap: 6 }}>
                 {type==='mission' && (['kml','shp'] as const).map(format=>
                   <button key={format} type="button" className="qgc-mini-btn" title={format === 'kml' ? 'Export waypoint geometry with name and ExtendedData attributes' : 'Export waypoint geometry (DBF stores ID and NAME only)'} onClick={()=>run(async()=>{

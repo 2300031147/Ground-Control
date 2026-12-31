@@ -120,7 +120,7 @@ test('071 KML attributes round-trip and SHP losses are reported', () => {
   assert.equal(parsed.meta.attributes.crop, 'wheat');
   assert.equal(parsed.meta.attributes.note, 'A < B');
   const losses = routeExportLosses({ name: 'x'.repeat(40), attributes: { crop: 'wheat' }, losses: [] }, 'shp');
-  assert.ok(losses.some((l) => l.includes('not written')));
+  assert.ok(losses.some((l) => l.includes('crop') && l.includes('not preserved')));
   assert.ok(losses.some((l) => l.includes('truncated')));
   assert.deepEqual(routeExportLosses({ attributes: {}, losses: [] }, 'kml'), []);
 });

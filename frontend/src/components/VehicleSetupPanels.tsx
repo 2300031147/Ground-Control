@@ -299,6 +299,9 @@ export function VehicleSetupPanels({ params, onSave, vehicleKey, filesDisabled, 
   const servoOutputs = useMemo(() => parseServoOutputs(params), [params]);
   const servoIssues = useMemo(() => validateServoOutputs(servoOutputs), [servoOutputs]);
   const batteries = useMemo(() => listBatteryMonitors(params), [params]);
+  const [batteryChoice, setBatteryChoice] = useState(0);
+  const activeBatteryIndex = Math.min(batteryChoice, Math.max(0, batteries.length - 1));
+  const selectedBattery = batteries[activeBatteryIndex] ?? null;
   const esc = useMemo(() => detectEscProtocol(params), [params]);
   const escGuidance = useMemo(() => escCalibrationGuidance(esc.protocol), [esc.protocol]);
   const heli = useMemo(() => evaluateHelicopterSetup(params), [params]);
@@ -330,10 +333,6 @@ export function VehicleSetupPanels({ params, onSave, vehicleKey, filesDisabled, 
       'ESC_CALIBRATION',
     ]),
     matchingNames(params, /^(MOT_PWM_|Q_M_PWM_|SERVO_BLH_|DSHOT_|ESC_)/),
-  );
-  const batteryNames = useMemo(
-    () => matchingNames(params, /^(BATT\d*_|BAT\d+_)/),
-    [params],
   );
   const heliNames = useMemo(
     () =>
@@ -493,11 +492,47 @@ export function VehicleSetupPanels({ params, onSave, vehicleKey, filesDisabled, 
           ? 'no battery monitor or failsafe parameters reported; battery setup unavailable for this vehicle.'
           : batteries.map((b) => `#${b.index} (${b.family})${b.capacityMah ? `, ${b.capacityMah} mAh` : ''}${b.lowFailsafeAction !== null ? `, FS_LOW_ACT=${b.lowFailsafeAction}` : ''}${b.criticalFailsafeAction !== null ? `, FS_CRT_ACT=${b.criticalFailsafeAction}` : ''}${b.missingCalibrationFields.length ? `, missing: ${b.missingCalibrationFields.join(', ')}` : ''}`).join('; ')}
       </div>
-      {batteryNames.length > 0 && (
-        <details className="mt-1 text-[11px]">
-          <summary className="cursor-pointer text-slate-400">Edit battery monitor &amp; failsafe parameters ({batteryNames.length} reported)</summary>
-          <ParamEditor key={editorKey(batteryNames)} title={`Battery monitors & failsafes (${batteryNames.length} reported parameters)`} names={batteryNames} params={params} onSave={onSave} />
-        </details>
+      {batteries.length > 0 && selectedBattery && (
+        <>
+          <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-300">
+            <label className="flex items-center gap-1">
+              <span>Battery monitor:</span>
+              <select
+                aria-label="Select battery monitor"
+                className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[11px] text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-400"
+                value={activeBatteryIndex}
+                onChange={(e) => setBatteryChoice(Number(e.target.value))}
+              >
+                {batteries.map((b, i) => (
+                  <option key={`${b.family}-${b.index}`} value={i}>
+                    #{b.index} ({b.family})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <span>
+              Monitor type {selectedBattery.monitorType ?? 'not reported'}, capacity {selectedBattery.capacityMah ?? 'not reported'} mAh,
+              low voltage {selectedBattery.lowVoltage ?? 'not reported'}, critical voltage {selectedBattery.criticalVoltage ?? 'not reported'}
+              {selectedBattery.missingCalibrationFields.length
+                ? `, missing: ${selectedBattery.missingCalibrationFields.join(', ')}`
+                : ', all calibration fields reported'}
+            </span>
+          </div>
+          {selectedBattery.presentParams.length > 0 && (
+            <details className="mt-1 text-[11px]">
+              <summary className="cursor-pointer text-slate-400">
+                Edit battery monitor #{selectedBattery.index} ({selectedBattery.family}) parameters ({selectedBattery.presentParams.length} reported)
+              </summary>
+              <ParamEditor
+                key={editorKey(selectedBattery.presentParams)}
+                title={`Battery monitor #${selectedBattery.index} (${selectedBattery.family}) parameters`}
+                names={selectedBattery.presentParams}
+                params={params}
+                onSave={onSave}
+              />
+            </details>
+          )}
+        </>
       )}
 
       <div className="mt-2 text-[11px] text-slate-300">

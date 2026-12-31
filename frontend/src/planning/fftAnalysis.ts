@@ -59,10 +59,28 @@ export function fft(realInput: readonly number[], imagInput?: readonly number[])
   return { real: re, imag: im, magnitude: re.map((v, i) => Math.hypot(v, im[i]!)) };
 }
 
+export type FftWindowKind = 'hann' | 'hamming' | 'blackman' | 'rectangular';
+
+export const FFT_WINDOWS: readonly FftWindowKind[] = ['hann', 'hamming', 'blackman', 'rectangular'];
+
 export function hannWindow(n: number): number[] {
   if (!Number.isInteger(n) || n <= 0) throw new Error('Window length must be a positive integer');
   if (n === 1) return [1];
   return Array.from({ length: n }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (n - 1)));
+}
+
+export function windowValues(kind: FftWindowKind, n: number): number[] {
+  if (!Number.isInteger(n) || n <= 0) throw new Error('Window length must be a positive integer');
+  if (n === 1) return [1];
+  if (kind === 'hann') return hannWindow(n);
+  if (kind === 'rectangular') return new Array<number>(n).fill(1);
+  return Array.from({ length: n }, (_, i) => {
+    const phase = (2 * Math.PI * i) / (n - 1);
+    const value = kind === 'hamming'
+      ? 0.54 - 0.46 * Math.cos(phase)
+      : 0.42 - 0.5 * Math.cos(phase) + 0.08 * Math.cos(2 * phase);
+    return Math.min(1, Math.max(0, value));
+  });
 }
 
 export interface DtStats {
@@ -114,6 +132,8 @@ export interface VibrationOptions {
   topN?: number;
   minSamples?: number;
   maxUnevenCv?: number;
+  /** Tapering window applied before the FFT (default hann). */
+  window?: FftWindowKind;
 }
 
 export const DEFAULT_MIN_SAMPLES = 16;
@@ -195,7 +215,7 @@ export function analyzeVibration(samples: readonly number[], opts: VibrationOpti
   if (reasons.length) return { suitable: false, reasons, ...base };
 
   const mean = samples.reduce((s, v) => s + v, 0) / samples.length;
-  const window = hannWindow(samples.length);
+  const window = windowValues(opts.window ?? 'hann', samples.length);
   const windowSum = window.reduce((s, v) => s + v, 0);
   const fftSize = nextPowerOfTwo(samples.length);
   const re = new Array<number>(fftSize).fill(0);

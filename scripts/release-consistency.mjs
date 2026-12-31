@@ -14,6 +14,7 @@
  * Usage:
  *   node scripts/release-consistency.mjs manifest [--out release-manifest.json]
  *   node scripts/release-consistency.mjs check [--zip Aerovhyn-GCS.zip]
+ *   node scripts/release-consistency.mjs sync [--zip Aerovhyn-GCS.zip]
  * Exit code: 0 = consistent, 1 = problems found (check mode).
  */
 import { execFileSync } from 'node:child_process';
@@ -102,12 +103,12 @@ print(json.dumps(out))
   return JSON.parse(raw);
 }
 
-function check() {
+function check({ fromSync = false } = {}) {
   const problems = [];
   const zipPath = opt('zip', 'Aerovhyn-GCS.zip');
   const revision = git(['rev-parse', 'HEAD']);
   const dirtyFiles = git(['status', '--porcelain']).split('\n').filter(Boolean);
-  if (dirtyFiles.length)
+  if (dirtyFiles.length && !fromSync)
     problems.push(
       `Working tree is dirty (${dirtyFiles.length} entries); an archive built now would differ from HEAD ${revision.slice(0, 8)}. Commit or stash before packaging.`,
     );
@@ -153,7 +154,29 @@ function check() {
     for (const p of problems) console.log(' - ' + p);
     process.exit(1);
   }
+  if (dirtyFiles.length && fromSync)
+    console.log(
+      `Note: archive was synced from a dirty working tree (${dirtyFiles.length} entries) at HEAD ${revision.slice(0, 8)}; rebuild from a clean commit for a release.`,
+    );
   console.log('Release consistency check passed.');
+}
+
+function syncArchive() {
+  const zipPath = opt('zip', 'Aerovhyn-GCS.zip');
+  const tracked = trackedFiles();
+  const script = `
+import json, os, sys, zipfile
+root, rels, out = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3]
+with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
+  for rel in rels:
+    info = zipfile.ZipInfo('Aerovhyn-GCS/' + rel)
+    info.external_attr = (0o100755 if rel.endswith('.sh') else 0o100644) << 16
+    with open(os.path.join(root, rel), 'rb') as f:
+      zf.writestr(info, f.read())
+`;
+  execFileSync('python3', ['-c', script, root, JSON.stringify(tracked), join(root, zipPath)], { cwd: root });
+  console.log(`Synced ${zipPath}: ${tracked.length} tracked source files at HEAD ${git(['rev-parse', 'HEAD']).slice(0, 12)}.`);
+  check({ fromSync: true });
 }
 
 if (mode === 'manifest') {
@@ -163,7 +186,9 @@ if (mode === 'manifest') {
   console.log(`Wrote ${out}: version ${manifest.version}, revision ${manifest.sourceRevision.slice(0, 12)}, ${manifest.fileCount} files, dirty=${manifest.workingTreeDirty}`);
 } else if (mode === 'check') {
   check();
+} else if (mode === 'sync') {
+  syncArchive();
 } else {
-  console.error(`Unknown mode: ${mode} (expected manifest|check)`);
+  console.error(`Unknown mode: ${mode} (expected manifest|check|sync)`);
   process.exit(2);
 }

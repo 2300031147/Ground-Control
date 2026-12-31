@@ -100,15 +100,16 @@ describe('Vehicle configuration', () => {
       // Task 027: a single sample is insufficient to confirm completion.
       await expect(gcs.calibration.confirmOperatorAction(session.sessionId, 'confirm_compassmot_complete'))
         .rejects.toThrow(/1\/5 minimum/);
-      for (let i = 0; i < 4; i++) {
+      for (let i = 1; i <= 4; i++) {
         sim.sendMessage('COMPASSMOT_STATUS', {
-          current: 3.5, CompensationX: 10, CompensationY: -4, CompensationZ: 2, throttle: 400, interference: 12,
+          current: 3.5, CompensationX: 10 + i, CompensationY: -4, CompensationZ: 2,
+          throttle: 400 + i * 100, interference: 12 + i * 3,
         });
       }
       await pause(120);
       const view = gcs.calibration.getCalibrationSession(session.sessionId);
       expect(view.compassMotSamples).toBe(5);
-      expect(view.compassMotLatest).toMatchObject({ current: 3.5, throttle: 400, interference: 12 });
+      expect(view.compassMotLatest).toMatchObject({ current: 3.5, throttle: 800, interference: 24 });
       const done = await gcs.calibration.confirmOperatorAction(session.sessionId, 'confirm_compassmot_complete');
       expect(done.state).toBe('Completed');
     }, true);

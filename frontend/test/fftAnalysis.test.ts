@@ -3,12 +3,25 @@ import assert from 'node:assert/strict';
 import {
   fft,
   hannWindow,
+  windowValues,
   analyzeVibration,
   dtStatsFromTimestamps,
   logTimestampToMs,
   sampleRateHzFromTimestamps,
   safeDtStatsFromTimestamps,
 } from '../src/planning/fftAnalysis.ts';
+
+test('selectable FFT windows are symmetric and normalized at the ends', () => {
+  assert.deepEqual(windowValues('rectangular', 4), [1, 1, 1, 1]);
+  for (const kind of ['hann', 'hamming', 'blackman'] as const) {
+    const w = windowValues(kind, 8);
+    assert.equal(w.length, 8);
+    assert.ok(Math.abs(w[0]! - w[7]!) < 1e-12);
+    assert.ok(Math.abs(w[1]! - w[6]!) < 1e-12);
+    assert.ok(w.every((v) => v >= 0 && v <= 1));
+  }
+  assert.throws(() => windowValues('hann', 0), /Window length/);
+});
 
 test('radix-2 FFT matches known transforms', () => {
   const impulse = fft([1, 0, 0, 0]);

@@ -11,6 +11,43 @@ export type VehicleKind = 'copter' | 'plane' | 'vtol' | 'rover' | 'boat' | 'sub'
 export interface MissionCommandContext {
   firmwareFamily: FirmwareFamily;
   vehicleKind: VehicleKind;
+  /** Synced parameter values, used for servo-output conflict checks when available. */
+  params?: Readonly<Record<string, number>>;
+}
+
+function inRange(start: number, end: number): number[] {
+  return Array.from({ length: end - start + 1 }, (_, i) => start + i);
+}
+
+const ARDUPILOT_FLIGHT_CRITICAL = new Set([
+  1, 4, 19, 21, 70, 73, 74, 75, 76, 77, 78, 79, 80,
+  ...inRange(33, 40),
+  ...inRange(82, 87),
+]);
+const PX4_FLIGHT_CRITICAL = new Set([...inRange(101, 112), ...inRange(201, 208)]);
+
+export function servoOutputFunction(
+  ctx: Pick<MissionCommandContext, 'firmwareFamily' | 'params'>,
+  instance: number,
+): number | undefined {
+  if (!ctx.params) return undefined;
+  const name =
+    ctx.firmwareFamily === 'ardupilot'
+      ? `SERVO${instance}_FUNCTION`
+      : ctx.firmwareFamily === 'px4'
+        ? instance <= 8
+          ? `PWM_MAIN_FUNC${instance}`
+          : `PWM_AUX_FUNC${instance - 8}`
+        : null;
+  if (!name) return undefined;
+  const raw = ctx.params[name];
+  return raw !== undefined && Number.isFinite(raw) ? raw : undefined;
+}
+
+export function isFlightCriticalServoFunction(family: FirmwareFamily, fn: number): boolean {
+  if (family === 'ardupilot') return ARDUPILOT_FLIGHT_CRITICAL.has(fn);
+  if (family === 'px4') return PX4_FLIGHT_CRITICAL.has(fn);
+  return false;
 }
 
 export interface CommandParamSpec {
@@ -420,6 +457,30 @@ export function validateMissionCommand(
     const repeats = Number(paramValue(item, 2));
     if (repeats === -1)
       warnings.push({ code: 'infinite-jump', message: 'DO_JUMP repeats forever (-1); the mission will loop until changed by the operator.' });
+  }
+  if ((item.command === 183 || item.command === 184) && ctx.params) {
+    const instance = Number(paramValue(item, 1));
+    if (Number.isInteger(instance) && instance >= 1 && instance <= 16) {
+      const fn = servoOutputFunction(ctx, instance);
+      if (fn === undefined)
+        warnings.push({
+          code: 'servo-assignment-unknown',
+          message: `${meta.name} targets servo ${instance}, whose output function is not in the synced parameters; confirm it is not a flight-control output.`,
+          paramIndex: 1,
+        });
+      else if (isFlightCriticalServoFunction(ctx.firmwareFamily, fn))
+        errors.push({
+          code: 'servo-flight-critical',
+          message: `${meta.name} targets servo ${instance}, assigned to flight-critical function ${fn}; use a non-critical output.`,
+          paramIndex: 1,
+        });
+      else
+        warnings.push({
+          code: 'servo-override',
+          message: `${meta.name} overrides servo ${instance} (function ${fn}) during the mission.`,
+          paramIndex: 1,
+        });
+    }
   }
   return { errors, warnings };
 }

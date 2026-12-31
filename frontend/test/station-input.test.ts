@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unzipSync } from 'fflate';
 import { gamepadSample } from '../src/planning/gamepad.ts';
-import { routeDraft, readShp, routeExport } from '../src/planning/routeFiles.ts';
+import { routeDraft, readShp, readShpRoute, routeExport } from '../src/planning/routeFiles.ts';
 import { trackFromTlog } from '../src/planning/photoTrack.ts';
 import exif from 'piexifjs';
 import { photoTime, taggedCopy } from '../src/planning/photoTrack.ts';
@@ -40,6 +40,21 @@ test('round trips a Z polyline with mixed home and absolute heights', () => {
   assert.throws(() => readShp(new ArrayBuffer(100)));
   assert.match(String(routeExport(points, 100, 'kml')), /72,21,140/);
   assert.throws(() => routeExport(points, NaN, 'kml'));
+
+  const withMeta = routeExport(points, 100, 'shp', {
+    name: 'Field route',
+    attributes: { CROP: 'wheat', NOTE: 'north gate' },
+    losses: [],
+  });
+  assert.ok(typeof withMeta !== 'string');
+  const zipped = unzipSync(withMeta);
+  const parsed = readShpRoute(
+    Uint8Array.from(zipped['route.shp']!).buffer,
+    Uint8Array.from(zipped['route.dbf']!).buffer,
+  );
+  assert.equal(parsed.meta.name, 'Field route');
+  assert.deepEqual(parsed.meta.attributes, { CROP: 'wheat', NOTE: 'north gate' });
+  assert.equal(parsed.coords.length, 2);
 });
 test('rejects truncated or corrupt photo telemetry', () => {
   assert.throws(() => trackFromTlog(new ArrayBuffer(7)));

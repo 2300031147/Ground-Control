@@ -168,6 +168,7 @@ export interface RestorationReport {
 export class ParameterService implements ManagedService {
   public readonly name = 'svc-parameters';
   private readonly componentMetadataByVehicle = new WeakMap<object, ComponentParameterMetadataStore>();
+  private readonly loadedCatalogs = new Map<string, ParameterCatalogDescriptor>();
   private readonly metadataRetriever: ParameterMetadataRetriever;
 
   constructor(
@@ -198,8 +199,26 @@ export class ParameterService implements ManagedService {
     private readonly metadataLoader?: (detected: DetectedFirmware) => Promise<ParameterCatalogDescriptor | null>,
   ) {
     this.metadataRetriever = new ParameterMetadataRetriever(async (detected) => {
-      if (!this.metadataLoader) return null;
-      return this.metadataLoader(detected);
+      const key = `${detected.family}:${detected.vehicle}:${detected.version.trim().replace(/^v/i, '').toLowerCase()}`;
+      const loaded = this.loadedCatalogs.get(key) ?? null;
+      if (!this.metadataLoader) return loaded;
+      return (await this.metadataLoader(detected)) ?? loaded;
+    });
+  }
+
+  private registerLoadedCatalog(input: {
+    family: MetadataFirmwareFamily;
+    vehicle: string;
+    version: string;
+    source: ParameterCatalogDescriptor['source'];
+    sha256: string;
+    parameterCount: number;
+  }): void {
+    const key = `${input.family}:${input.vehicle}:${input.version.trim().replace(/^v/i, '').toLowerCase()}`;
+    this.loadedCatalogs.set(key, {
+      id: `loaded-${input.sha256.slice(0, 16)}`,
+      ...input,
+      loadedAtMs: Date.now(),
     });
   }
 
@@ -273,12 +292,40 @@ export class ParameterService implements ManagedService {
     const store = new ComponentParameterMetadataStore();
     const count = store.loadFromBytes(rawJsonOrGzip);
     this.componentMetadataByVehicle.set(session, store);
+    const identity = session.identity;
+    const version = identity.firmwareVersion?.formatted?.trim();
+    if (identity.firmwareFamily === 'px4' && version && count > 0) {
+      this.registerLoadedCatalog({
+        family: 'px4',
+        vehicle: `px4-${identity.mavType}`,
+        version,
+        source: 'onboard',
+        sha256: crypto.createHash('sha256').update(rawJsonOrGzip).digest('hex'),
+        parameterCount: count,
+      });
+    }
     return count;
   }
 
   loadParameterXmlCatalog(vehicleKey: VehicleKey, xmlText: string): number {
     const session=this.vehicles.getSession(vehicleKey);
     const entries = parseParameterXmlCatalog(xmlText);
+    const identity = session.identity;
+    const version = identity.firmwareVersion?.formatted?.trim();
+    if (identity.firmwareFamily === 'ardupilot' && version && entries.length > 0) {
+      try {
+        this.registerLoadedCatalog({
+          family: 'ardupilot',
+          vehicle: catalogFamily(identity.mavType),
+          version,
+          source: /git tag (?:Copter|Plane|Rover|ArduSub|AntennaTracker|Blimp)-/.test(xmlText) ? 'official-download' : 'bundled',
+          sha256: crypto.createHash('sha256').update(xmlText, 'utf8').digest('hex'),
+          parameterCount: entries.length,
+        });
+      } catch {
+        // Unknown vehicle class: metadata stays usable by name but is not registered for automatic retrieval.
+      }
+    }
     const store = new ComponentParameterMetadataStore();
     const compJson = Buffer.from(
       JSON.stringify({
@@ -841,14 +888,21 @@ export class ParameterService implements ManagedService {
    * warnings. Every recorded field is checked independently so a missing
    * earlier field cannot mask a mismatch in a later field.
    */
+  /**
+   * Fill a validated board model/revision from the reviewed compatibility
+   * database when telemetry reports only the numeric board ID (Task 016).
+   * Revision is only derived when the board has one unambiguous revision and
+   * does not require operator confirmation.
+   */
   private backupBoardIdentityStatus(
     backup: ParameterBackupRecord,
-    hardware: LiveHardwareIdentity | undefined,
+    rawHardware: LiveHardwareIdentity | undefined,
   ): {
     status: 'matched' | 'mismatch' | 'unverified' | 'not-recorded';
     mismatch?: string;
     missingEvidence: string[];
   } {
+    const hardware = rawHardware;
     const normText = (v: string | number | null | undefined) =>
       v === null || v === undefined ? '' : String(v).trim().toLowerCase().replace(/[^a-z0-9.]+/g, '');
     const liveRevRaw = hardware?.hardwareRevision;

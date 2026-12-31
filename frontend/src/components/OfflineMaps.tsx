@@ -383,7 +383,7 @@ function PackExportImport({ pack }: { pack: string }) {
               // a later batch failure can roll back cleanly (Task 091).
               const hadExisting = existing !== null;
               let priorSnapshot: Array<{ pack: string; z: number; x: number; y: number; base64: string }> | null = null;
-              if (hadExisting && policy === 'replace' && entries.length > 256) {
+              if (hadExisting && entries.length > 256) {
                 const existingCoords = await listPackTiles(target);
                 const existingTiles = await readPackTiles(target, existingCoords);
                 priorSnapshot = existingTiles.map((t) => ({ pack: target, z: t.z, x: t.x, y: t.y, base64: t.base64! }));
@@ -403,7 +403,7 @@ function PackExportImport({ pack }: { pack: string }) {
                       await station('maps/import', { tiles: priorSnapshot.slice(i, i + 256) });
                     }
                   } else {
-                    throw new Error('Existing pack was not snapshotted prior to multi-batch merge.');
+                    throw new Error('Existing pack was not snapshotted prior to multi-batch import.');
                   }
                 },
               });

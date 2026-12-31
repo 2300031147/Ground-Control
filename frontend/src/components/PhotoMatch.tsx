@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { zipSync } from 'fflate';
+import { strToU8, zipSync } from 'fflate';
 import { Section, station, useTask, base64 } from './Tools.tsx';
 import { saveBytes } from '../api/browserFiles.ts';
-import { photoTime, taggedCopy, trackFromTlog, type Fix } from '../planning/photoTrack.ts';
+import { photoTime, taggedCopy, trackFromTlog, xmpSidecar, type Fix } from '../planning/photoTrack.ts';
 
 interface Match {
   name: string;
@@ -114,11 +114,11 @@ export function PhotoMatch() {
               const output: Record<string, Uint8Array> = Object.create(null);
               for (const [i, file] of files.entries()) {
                 const fix = results.find((p) => p.name === file.name)?.fix;
-                if (fix)
-                  output[i + 1 + '-' + file.name.replace(/[^a-z0-9._-]/gi, '_')] = taggedCopy(
-                    atob(await base64(file)),
-                    fix,
-                  );
+                if (fix) {
+                  const safeName = file.name.replace(/[^a-z0-9._-]/gi, '_');
+                  output[i + 1 + '-' + safeName] = taggedCopy(atob(await base64(file)), fix);
+                  output['xmp/' + safeName.replace(/\.[^.]+$/, '') + '.xmp'] = strToU8(xmpSidecar(file.name, fix));
+                }
               }
               saveBytes('tagged-photos.zip', zipSync(output, { level: 0 }));
             })

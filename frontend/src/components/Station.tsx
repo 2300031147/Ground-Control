@@ -646,18 +646,26 @@ function Identity({ id, sessionKey, remoteIdPrefs }: { id: string; sessionKey?: 
               ({ latitude, longitude, altitudeGeoM } = fixedPos);
               fixMs = Date.now();
             } else {
-              const fix = await new Promise<GeolocationPosition>((resolve, reject) =>
-                navigator.geolocation.getCurrentPosition(resolve, reject, {
-                  maximumAge: 0,
-                  timeout: 10000,
-                  enableHighAccuracy: true,
-                }),
-              );
-              ({ latitude, longitude } = fix.coords);
-              if (!Number.isFinite(fix.coords.altitude))
-                throw Error('No geodetic altitude supplied');
-              altitudeGeoM = fix.coords.altitude!;
-              fixMs = Math.floor(fix.timestamp);
+              const external = await selectedStationPosition();
+              if (external) {
+                latitude = Number(external.latitude);
+                longitude = Number(external.longitude);
+                altitudeGeoM = Number(external.altitudeGeoM);
+                fixMs = Number(external.fixMs);
+              } else {
+                const fix = await new Promise<GeolocationPosition>((resolve, reject) =>
+                  navigator.geolocation.getCurrentPosition(resolve, reject, {
+                    maximumAge: 0,
+                    timeout: 10000,
+                    enableHighAccuracy: true,
+                  }),
+                );
+                ({ latitude, longitude } = fix.coords);
+                if (!Number.isFinite(fix.coords.altitude))
+                  throw Error('No geodetic altitude supplied');
+                altitudeGeoM = fix.coords.altitude!;
+                fixMs = Math.floor(fix.timestamp);
+              }
             }
             const uasId = form.uasId.trim();
             return vehicle(id, 'remote-id/send', {
@@ -840,10 +848,13 @@ function RemoteIdLifecycle({ id, remoteIdPrefs }: { id: string | null; remoteIdP
         onClick={() =>
           run(async () => {
             if (validation.errors.length) throw Error(validation.errors[0]!);
+            const externalPosition = locationSource === 'fixed' ? null : await selectedStationPosition();
             const position =
               locationSource === 'fixed'
                 ? { latitude: form.latitude, longitude: form.longitude, altitudeGeoM: form.altitudeGeoM, fixMs: Date.now(), source: 'fixed' }
-                : await new Promise<Fields>((resolve, reject) =>
+                : externalPosition
+                  ? { ...externalPosition, source: 'gnss' }
+                  : await new Promise<Fields>((resolve, reject) =>
                     navigator.geolocation.getCurrentPosition(
                       (fix) => {
                         if (!Number.isFinite(fix.coords.altitude)) {
@@ -873,6 +884,20 @@ function RemoteIdLifecycle({ id, remoteIdPrefs }: { id: string | null; remoteIdP
       {feedback}
     </Section>
   );
+}
+
+async function selectedStationPosition(): Promise<Fields | null> {
+  const data = (await station('station/position')) as Fields & { source?: string; fix?: Fields | null; problem?: string };
+  if (!data || data.source === 'none') return null;
+  const fix = data.fix;
+  if (!fix) throw Error(`Selected ${String(data.source)} position source: ${String(data.problem ?? 'no fix')}`);
+  const latitude = Number(fix.latitude);
+  const longitude = Number(fix.longitude);
+  const altitudeGeoM = Number(fix.altitudeMslM);
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude))
+    throw Error('Selected position source returned invalid coordinates');
+  if (!Number.isFinite(altitudeGeoM)) throw Error('No geodetic altitude supplied by the selected position source');
+  return { latitude, longitude, altitudeGeoM, fixMs: Number(fix.receivedAtMs) || Date.now(), source: String(data.source) };
 }
 
 function UdpServices({ id }: { id: string }) {
@@ -944,7 +969,11 @@ function UdpServices({ id }: { id: string }) {
           <select
             aria-label="Position source"
             value={positionSource}
-            onChange={(e) => setPositionSource(e.target.value as 'serial' | 'udp' | 'none')}
+            onChange={(e) => {
+              const source = e.target.value as 'serial' | 'udp' | 'none';
+              setPositionSource(source);
+              void run(() => station('station/position-source', { source }));
+            }}
           >
             <option value="udp">UDP NMEA</option>
             <option value="serial">Serial GNSS</option>

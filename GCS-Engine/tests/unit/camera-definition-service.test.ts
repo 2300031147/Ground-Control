@@ -139,6 +139,25 @@ describe('fetchCameraDefinitionXml', () => {
       }),
     ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
   });
+
+  it('fully validates definition metadata and parameter structure', async () => {
+    const bad = async (xml: string) =>
+      expect(
+        fetchCameraDefinitionXml('https://cameras.example.com/bad.xml', { fetchImpl: makeMockFetch(xml) }),
+      ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    await bad('<mavlinkcamera><definition vendor="Acme" model="M" version="1"><parameters></mavlinkcamera>');
+    await bad('<mavlinkcamera><definition model="M" version="1"></definition></mavlinkcamera>');
+    await bad('<mavlinkcamera><definition vendor="Acme" model="M" version="x"></definition></mavlinkcamera>');
+    await bad('<mavlinkcamera><definition vendor="Acme" model="M" version="1"><parameters><parameter name="P" type="uint8" default="1"/><parameter name="P" type="uint8" default="2"/></parameters></definition></mavlinkcamera>');
+    await bad('<mavlinkcamera><definition vendor="Acme" model="M" version="1"><parameters><parameter name="P" type="uint8" min="5" max="2"/></parameters></definition></mavlinkcamera>');
+    await bad('<mavlinkcamera><definition vendor="Acme" model="M" version="1"><parameters><parameter name="P" type="uint8" min="0" max="2" default="3"/></parameters></definition></mavlinkcamera>');
+    await bad('<mavlinkcamera><definition vendor="Acme" model="M" version="1"><parameters><parameter name="P" type="uint8"><option name="A" value="x"/></parameter></parameters></definition></mavlinkcamera>');
+    await bad('<mavlinkcamera><definition vendor="Acme" model="M" version="1"><parameters><parameter name="P" type="uint8" min="0" max="2"><option name="A" value="1"/><option name="B" value="1"/></parameter></parameters></definition></mavlinkcamera>');
+    const ok = await fetchCameraDefinitionXml('https://cameras.example.com/ok.xml', {
+      fetchImpl: makeMockFetch('<mavlinkcamera><definition vendor="Acme" model="M" version="2"><parameters><parameter name="MODE" type="uint8" min="0" max="2" default="1"><description>Mode</description><option name="Auto" value="0"/><option name="Manual" value="1"/></parameter></parameters></definition></mavlinkcamera>'),
+    });
+    expect(ok).toMatchObject({ vendor: 'Acme', model: 'M', version: '2' });
+  });
 });
 
 describe('CameraParamService', () => {

@@ -61,8 +61,28 @@ export function appendMavlink2Signature(
   return out;
 }
 
+export const MAVLINK2_SIGNATURE_MAX_CLOCK_SKEW_MS = 60_000;
+
+export interface SigningVerifierOptions {
+  /** Local clock used to bound replay of old/future signed frames (default Date.now). */
+  nowMs?: () => number;
+  /** Accepted distance from local signing time, in milliseconds (default 60 s per MAVLink 2 spec). */
+  maxClockSkewMs?: number;
+}
+
 export class MavlinkSigningVerifier {
   private readonly lastTimestamps = new Map<string, bigint>();
+  private readonly nowMs: () => number;
+  private readonly maxClockSkewTicks: bigint;
+
+  constructor(options: SigningVerifierOptions = {}) {
+    this.nowMs = options.nowMs ?? (() => Date.now());
+    const maxSkewMs = options.maxClockSkewMs ?? MAVLINK2_SIGNATURE_MAX_CLOCK_SKEW_MS;
+    if (!Number.isFinite(maxSkewMs) || maxSkewMs <= 0) {
+      throw new Error('maxClockSkewMs must be a positive number');
+    }
+    this.maxClockSkewTicks = BigInt(Math.floor(maxSkewMs)) * 100n;
+  }
 
   verify(
     fullFrame: Uint8Array,
@@ -84,6 +104,19 @@ export class MavlinkSigningVerifier {
 
     if (!crypto.timingSafeEqual(receivedSig, expectedSig)) {
       return { valid: false, linkId, timestampTicks, reason: 'Signature mismatch' };
+    }
+
+    const nowTicks = currentSigningTimestampTicks(this.nowMs());
+    const skewTicks = timestampTicks > nowTicks ? timestampTicks - nowTicks : nowTicks - timestampTicks;
+    if (skewTicks > this.maxClockSkewTicks) {
+      return {
+        valid: false,
+        linkId,
+        timestampTicks,
+        reason: timestampTicks < nowTicks
+          ? 'Signature timestamp expired'
+          : 'Signature timestamp is in the future',
+      };
     }
 
     const monoKey = `${sourceKey}:${linkId}`;

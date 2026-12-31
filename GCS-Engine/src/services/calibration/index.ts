@@ -63,6 +63,8 @@ interface InternalCalSession extends CalibrationSessionView {
   timer: NodeJS.Timeout | null;
   accelPosRequested: number | null;
   family: string;
+  compassMotThrottles: number[];
+  compassMotInterferences: number[];
 }
 
 const ACCEL_POS_NAMES: Readonly<Record<number, string>> = {
@@ -230,6 +232,8 @@ export class CalibrationService implements ManagedService {
       compassReports: {},
       compassMotSamples: 0,
       compassMotLatest: null,
+      compassMotThrottles: [],
+      compassMotInterferences: [],
       radioEndpoints: {},
     };
     this.sessions.set(sessionId, session);
@@ -429,9 +433,33 @@ export class CalibrationService implements ManagedService {
             'PRECONDITION_FAILED',
             `Insufficient COMPASSMOT_STATUS samples (${session.compassMotSamples}/5 minimum) recorded; completion cannot be confirmed`,
           );
+        if (Date.now() - session.compassMotLatest.receivedAtMs > 3000)
+          throw new GcsError(
+            'PRECONDITION_FAILED',
+            'Latest COMPASSMOT_STATUS is stale; wait for live status from the controller before confirming completion',
+          );
+        const throttleRange: [number, number] = [
+          Math.min(...session.compassMotThrottles),
+          Math.max(...session.compassMotThrottles),
+        ];
+        const distinctThrottles = new Set(session.compassMotThrottles.map((v) => v.toFixed(3))).size;
+        if (distinctThrottles < 2)
+          throw new GcsError(
+            'PRECONDITION_FAILED',
+            'COMPASSMOT_STATUS showed no throttle sweep; keep CompassMot running through its sweep before confirming',
+          );
+        const distinctInterference = new Set(session.compassMotInterferences.map((v) => v.toFixed(3))).size;
+        if (distinctInterference < 2)
+          throw new GcsError(
+            'PRECONDITION_FAILED',
+            'COMPASSMOT_STATUS interference never changed during the sweep; completion has no controller evidence',
+          );
         this.completeSession(session, {
           samples: session.compassMotSamples,
           latest: { ...session.compassMotLatest },
+          throttleRange,
+          distinctThrottles,
+          distinctInterference,
         });
         return this.toView(session);
       }
@@ -603,7 +631,7 @@ export class CalibrationService implements ManagedService {
 
     if (active.type === 'compassmot' && active.family === 'ardupilot' && pkt.msgName === 'COMPASSMOT_STATUS') {
       const f = pkt.fields;
-      active.compassMotLatest = {
+      const latest = {
         current: Number(f.current),
         compensationX: Number(f.CompensationX),
         compensationY: Number(f.CompensationY),
@@ -612,6 +640,13 @@ export class CalibrationService implements ManagedService {
         interference: Number(f.interference),
         receivedAtMs: Date.now(),
       };
+      if (![latest.current, latest.compensationX, latest.compensationY, latest.compensationZ, latest.throttle, latest.interference]
+        .every(Number.isFinite)) return;
+      active.compassMotLatest = latest;
+      active.compassMotThrottles.push(latest.throttle);
+      active.compassMotInterferences.push(latest.interference);
+      if (active.compassMotThrottles.length > 64) active.compassMotThrottles.shift();
+      if (active.compassMotInterferences.length > 64) active.compassMotInterferences.shift();
       active.compassMotSamples += 1;
       this.armSessionTimeout(active);
       this.emitProgress(

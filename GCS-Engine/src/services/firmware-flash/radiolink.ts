@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { GcsError } from '../../models/index.js';
 import type { ParsedFirmwareImage } from './index.js';
 import releases from './radiolink-releases.json' with { type: 'json' };
+import { getHardwareBoardByTarget } from './hardware-db.js';
 
 // Reviewed APJs from https://www.radiolink.com/crossflight_firmware and
 // https://www.radiolink.com/crossflightce_firmware. The SHA-256 pins are ours.
@@ -35,9 +36,9 @@ export function radioLinkRelease(model: RadioLinkModel, id: string) {
 }
 
 function hardware(model: RadioLinkModel) {
-  return model === 'CrossRace-Pro'
-    ? { capacity: 1703936, processor: 'STM32H743xx' }
-    : { capacity: 1908736, processor: 'HC32F4A0xx' };
+  const target = getHardwareBoardByTarget('radiolink', model)?.targets.radiolink;
+  if (!target) throw new GcsError('UNSUPPORTED', 'RadioLink model is not in the reviewed hardware compatibility database.');
+  return { capacity: target.appMaxBytes, processor: target.mcu };
 }
 
 export function assertRadioLinkBoard(boardId: number, boardRev: number, flashSize: number, blRev: number, model: RadioLinkModel) {

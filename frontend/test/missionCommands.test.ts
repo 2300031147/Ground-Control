@@ -39,6 +39,23 @@ test('valid waypoint passes; bad location and params fail', () => {
   assert.ok(validateMissionCommand({ command: NaN } as MissionItem, ctx).errors.some((e) => e.code === 'missing-command'));
 });
 
+test('DO_SET_SERVO and DO_REPEAT_SERVO detect flight-critical output conflicts', () => {
+  const servo: MissionItem = { command: 183, param1: 4, param2: 1500, latDeg: 0, lonDeg: 0, altM: 10 };
+  const critical = { ...ctx, params: { SERVO4_FUNCTION: 33 } };
+  assert.ok(validateMissionCommand(servo, critical).errors.some((e) => e.code === 'servo-flight-critical'));
+  const px4Critical = { firmwareFamily: 'px4' as const, vehicleKind: 'copter' as const, params: { PWM_MAIN_FUNC1: 101 } };
+  assert.ok(
+    validateMissionCommand({ ...servo, param1: 1 }, px4Critical).errors.some((e) => e.code === 'servo-flight-critical'),
+  );
+  const safe = { ...ctx, params: { SERVO4_FUNCTION: 10 } };
+  assert.ok(validateMissionCommand(servo, safe).warnings.some((e) => e.code === 'servo-override'));
+  assert.ok(
+    validateMissionCommand({ ...servo, command: 184 }, { ...ctx, params: {} }).warnings.some(
+      (e) => e.code === 'servo-assignment-unknown',
+    ),
+  );
+});
+
 test('required params and loiter radius are enforced', () => {
   const turns = validateMissionCommand({ command: 18, latDeg: 0, lonDeg: 0, altM: 10, param3: 20 }, ctx);
   assert.ok(turns.errors.some((e) => e.code === 'param-required'));

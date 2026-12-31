@@ -5,6 +5,7 @@ import {
   MavlinkEncoder,
   MavlinkStreamParser,
 } from '../../src/protocol/index.js';
+import { MavlinkSigningVerifier } from '../../src/protocol/signing/index.js';
 
 describe('MAVLink Protocol Engine', () => {
   const dialects = new DialectRegistry();
@@ -119,5 +120,20 @@ describe('MAVLink Protocol Engine', () => {
     const unsigRes = parser.feed('signed-link', unsigned);
     expect(unsigRes.packets).toHaveLength(0);
     expect(unsigRes.errors[0]?.reason).toBe('unsigned_rejected');
+  });
+
+  it('rejects signed frames whose timestamp is outside the replay window', () => {
+    const key = crypto.randomBytes(32);
+    const frame = encoder.encode(
+      'HEARTBEAT',
+      { type: 2, autopilot: 3, base_mode: 81, custom_mode: 0, system_status: 4, mavlink_version: 3 },
+      { sysId: 1, compId: 1, signingKey: key, signingLinkId: 1 },
+    );
+    const expired = new MavlinkSigningVerifier({ nowMs: () => Date.now() + 120_000 }).verify(frame, key, 'link');
+    expect(expired.valid).toBe(false);
+    expect(expired.reason).toBe('Signature timestamp expired');
+    const future = new MavlinkSigningVerifier({ nowMs: () => Date.now() - 120_000 }).verify(frame, key, 'link');
+    expect(future.valid).toBe(false);
+    expect(future.reason).toBe('Signature timestamp is in the future');
   });
 });

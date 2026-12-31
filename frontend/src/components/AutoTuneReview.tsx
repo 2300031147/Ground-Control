@@ -69,7 +69,7 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
       if (
         accepting &&
         !confirm(
-          'Record acceptance of the displayed PX4 gains after a second readback? This does not write gains.',
+          'Record acceptance of the displayed gains after a second readback? This does not write gains.',
         )
       )
         return;
@@ -82,8 +82,8 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
       });
       saveSession(baseline, result);
       if (accepting && result.phase === 'accepted')
-        download('px4-gain-review.json', JSON.stringify({ id, ...result }, null, 2));
-      return result.phase === 'awaiting-disarm' ? 'PX4 is waiting for the pilot to land and disarm.' : undefined;
+        download(`${px ? 'px4' : 'ardupilot'}-gain-review.json`, JSON.stringify({ id, ...result }, null, 2));
+      return result.phase === 'awaiting-disarm' ? 'The vehicle is waiting for the pilot to land and disarm.' : undefined;
     });
   const launch = () =>
     start.run(async () => {
@@ -260,9 +260,15 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
       {session && (
         <section className="tools">
           <strong role="status">
-            PX4 · {session.phase.replaceAll('-', ' ')} · {session.progress ?? '—'}%
+            {px ? 'PX4' : 'ArduPilot'} · {session.phase.replaceAll('-', ' ')}
+            {px ? ` · ${session.progress ?? '—'}%` : ''}
           </strong>
-          {session.phase === 'running' && (
+          {!px && ['requested', 'running', 'awaiting-disarm'].includes(session.phase) && (
+            <button disabled={start.busy || !!error} onClick={() => follow('poll')}>
+              Check AutoTune mode and armed state
+            </button>
+          )}
+          {px && session.phase === 'running' && (
             <>
               <p>
                 Only while tuning is active, press about once per second. Each press resends the AutoTune command.
@@ -282,14 +288,15 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
               </button>
             </>
           )}
-          {['complete', 'awaiting-disarm', 'running', 'review', 'interrupted', 'unknown'].includes(
-            session.phase,
-          ) && (
+          {(px
+            ? ['complete', 'awaiting-disarm', 'running', 'review', 'interrupted', 'unknown']
+            : ['requested', 'awaiting-disarm', 'running', 'review', 'interrupted']
+          ).includes(session.phase) && (
             <button
               disabled={start.busy || disabled || !!error || flight?.armed !== false || flight.landedState !== 1}
               onClick={() => follow('verify')}
             >
-              Verify PX4 gains after disarm
+              Verify {px ? 'PX4' : 'ArduPilot'} gains after disarm
             </button>
           )}
           {session.phase === 'test-only' && <p>Test only · no gain changes detected.</p>}
@@ -315,12 +322,15 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
           )}
           {session.phase === 'review' && (
             <>
-              <p>Review expires after 60 seconds. Verify again if expired. PX4 controls gain application.</p>
+              <p>
+                Review expires after 60 seconds. Verify again if expired.{' '}
+                {px ? 'PX4 controls gain application.' : 'ArduPilot saves gains during the tune; acceptance only records review.'}
+              </p>
               <button
                 disabled={start.busy || disabled || !!error || flight?.armed !== false || flight.landedState !== 1}
                 onClick={() => follow('accept')}
               >
-                Recheck, accept and export PX4 gains
+                {px ? 'Recheck, accept and export PX4 gains' : 'Recheck and accept ArduPilot gains'}
               </button>
             </>
           )}

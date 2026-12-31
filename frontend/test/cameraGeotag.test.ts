@@ -7,7 +7,7 @@ import {
   summarizeGeotag,
   type LogPosition,
 } from '../src/planning/cameraGeotag.ts';
-import { photoTime, taggedCopy } from '../src/planning/photoTrack.ts';
+import { photoTime, taggedCopy, xmpSidecar } from '../src/planning/photoTrack.ts';
 
 const positions: LogPosition[] = [
   { tMs: 1000, lat: 47.0, lon: 8.0, altM: 500 },
@@ -96,4 +96,10 @@ test('corrupt positions/triggers are ignored and taggedCopy returns independent 
   assert.throws(() => taggedCopy(blankOffset, { utcMs, latitude: 91, longitude: 8, altitudeMslM: 500 }), /latitude/);
   assert.throws(() => taggedCopy(blankOffset, { utcMs, latitude: 47, longitude: -181, altitudeMslM: 500 }), /longitude/);
   assert.throws(() => taggedCopy(blankOffset, { utcMs, latitude: 47, longitude: 8, altitudeMslM: NaN }), /altitude/);
+
+  const xmp = xmpSidecar('p&<1>.jpg', { utcMs, latitude: -25.5, longitude: 8.2, altitudeMslM: 500 });
+  assert.match(xmp, /exif:GPSLatitude="25\.5000000,S"/);
+  assert.match(xmp, /exif:GPSLongitude="8\.2000000,E"/);
+  assert.match(xmp, /exif:GPSAltitude="500\.00"/);
+  assert.match(xmp, /dc:title="p&amp;&lt;1&gt;\.jpg"/);
 });

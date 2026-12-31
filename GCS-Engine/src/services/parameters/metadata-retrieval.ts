@@ -87,8 +87,12 @@ export class ParameterMetadataRetriever {
         outcome: 'mismatch',
         problem: `Catalog version ${catalog.version} does not match detected firmware version ${detected.version}; refusing to substitute incompatible metadata`,
       };
-    if (catalog.parameterCount <= 0)
+    if (!Number.isInteger(catalog.parameterCount) || catalog.parameterCount <= 0)
       return { outcome: 'mismatch', problem: 'Catalog reports no parameters; refusing empty metadata' };
+    if (catalog.sha256 !== undefined && !/^[a-f0-9]{64}$/.test(catalog.sha256))
+      return { outcome: 'mismatch', problem: 'Catalog SHA-256 digest is malformed; refusing unverified metadata' };
+    if (!Number.isFinite(catalog.loadedAtMs) || catalog.loadedAtMs <= 0)
+      return { outcome: 'mismatch', problem: 'Catalog load timestamp is invalid; refusing metadata of unknown age' };
     this.cache.set(this.cacheKey(detected), catalog);
     return { outcome: 'matched', catalog, cacheHit: false };
   }

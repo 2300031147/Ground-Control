@@ -65,6 +65,38 @@ export function photoTime(jpeg: string) {
   if (!Number.isFinite(ms)) throw Error('Invalid camera clock.');
   return ms;
 }
+/** XMP sidecar packet carrying the matched position and capture time. */
+export function xmpSidecar(fileName: string, fix: Fix): string {
+  const iso = new Date(fix.utcMs).toISOString();
+  const latRef = fix.latitude >= 0 ? 'N' : 'S';
+  const lonRef = fix.longitude >= 0 ? 'E' : 'W';
+  const lat = Math.abs(fix.latitude).toFixed(7);
+  const lon = Math.abs(fix.longitude).toFixed(7);
+  const alt = fix.altitudeMslM.toFixed(2);
+  const escaped = fileName.replace(/[<>&"']/g, (c) =>
+    ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]!,
+  );
+  const xmp = `<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:exif="http://ns.adobe.com/exif/1.0/"
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    exif:GPSLatitude="${lat},${latRef}"
+    exif:GPSLongitude="${lon},${lonRef}"
+    exif:GPSAltitude="${alt}"
+    exif:GPSAltitudeRef="0"
+    exif:DateTimeOriginal="${iso}"
+    xmp:CreateDate="${iso}"
+    dc:title="${escaped}"/>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>
+`;
+  return xmp;
+}
+
 export function taggedCopy(jpeg: string, fix: Fix): Uint8Array {
   if (!Number.isFinite(fix.latitude) || Math.abs(fix.latitude) > 90)
     throw Error('Invalid GPS latitude.');

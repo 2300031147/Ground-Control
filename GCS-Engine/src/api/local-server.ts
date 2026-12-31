@@ -17,7 +17,12 @@ import {
 import { probeMspStartup } from '../services/firmware-flash/msp-probe.js';
 import { compatibilityDashboardSummary } from '../services/firmware-flash/compatibility-dashboard.js';
 import { UdpRtcmForwarder } from '../services/rtk/udp-rtcm.js';
-import { UdpNmeaReceiver } from '../services/rtk/nmea-udp.js';
+import {
+  UdpNmeaReceiver,
+  selectPositionFix,
+  type NmeaFix,
+  type PositionSource,
+} from '../services/rtk/nmea-udp.js';
 import { RemoteIdService } from '../services/flight-control/remote-id-service.js';
 import { MavlinkForwarder } from '../services/flight-control/mavlink-forwarding.js';
 import { RedundantLinkManager, type FailoverDecision } from '../services/flight-control/redundant-links.js';
@@ -116,6 +121,7 @@ export class LocalApiServer {
   private readonly recovery:Recovery;
   private readonly udpRtcm: UdpRtcmForwarder;
   private readonly udpNmea: UdpNmeaReceiver;
+  private positionSource: PositionSource = 'none';
   private readonly remoteIdLifecycle: RemoteIdService;
   private readonly mavlinkForwarder: MavlinkForwarder;
   private readonly redundantLinks: RedundantLinkManager;
@@ -141,7 +147,7 @@ export class LocalApiServer {
     this.usb=new UsbDiscovery(gcs);
     this.browserUsb = new BrowserUsb(gcs, () => this.recovery.active || this.peripherals.busy);
     this.peripherals=new PeripheralUpdates(gcs,this.usb);
-    this.recovery=new Recovery(this.usb);
+    this.recovery=new Recovery(this.usb, gcs.installSessions.usbIdentity);
     this.udpRtcm = new UdpRtcmForwarder({
       injectRtcm: (frame, options) => this.gcs.rtkTerrain.injectRtcm(frame, options),
     });
@@ -152,6 +158,27 @@ export class LocalApiServer {
     this.host = options.host ?? '127.0.0.1';
     this.port = options.port ?? 0;
     this.maxBodyBytes = options.maxBodyBytes ?? 524288;
+  }
+
+  /** Selected external GNSS source for GCS consumers (Task 082). Never falls back silently. */
+  private selectedStationPosition(nowMs = Date.now()) {
+    const serialFix = this.runtime.status().fix;
+    const serial: NmeaFix | null = serialFix
+      ? {
+          source: 'serial',
+          latitude: serialFix.latitude,
+          longitude: serialFix.longitude,
+          altitudeMslM: serialFix.altitudeMslM,
+          quality: serialFix.quality,
+          satellites: serialFix.satellites,
+          hdop: serialFix.hdop,
+          utc: serialFix.utc ?? '',
+          receivedAtMs: serialFix.updated,
+        }
+      : null;
+    const udpRaw = this.udpNmea.currentFix(nowMs);
+    const udp: NmeaFix | null = udpRaw ? (({ stale: _stale, ...fix }) => fix)(udpRaw) : null;
+    return selectPositionFix(this.positionSource, { serial, udp }, nowMs);
   }
 
   getBoundPort(): number | null {
@@ -1499,6 +1526,18 @@ export class LocalApiServer {
         this.sendJson(res, 200, { running: false });
         return;
       }
+      if (method === 'GET' && p === '/api/station/position') {
+        this.sendJson(res, 200, this.selectedStationPosition());
+        return;
+      }
+      if (method === 'POST' && p === '/api/station/position-source') {
+        const body = z
+          .strictObject({ source: z.enum(['serial', 'udp', 'none']) })
+          .parse(await this.readJsonBody(req));
+        this.positionSource = body.source;
+        this.sendJson(res, 200, this.selectedStationPosition());
+        return;
+      }
       if (method === 'GET' && p === '/api/remote-id/lifecycle') {
         this.sendJson(res, 200, this.remoteIdLifecycle.diagnostics());
         return;
@@ -2168,6 +2207,10 @@ export class LocalApiServer {
             200,
             buildParameterMigrationReport(this.gcs, vKey, await this.readJsonBody(req, 4 * 1024 * 1024)),
           );
+          return;
+        }
+        if (method === 'GET' && subPath === 'parameters/metadata') {
+          this.sendJson(res, 200, await this.gcs.parameters.retrieveMetadata(vKey));
           return;
         }
         if (method === 'POST' && subPath === 'parameters/refresh') {

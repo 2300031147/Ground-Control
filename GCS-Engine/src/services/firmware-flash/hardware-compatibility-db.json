@@ -5175,6 +5175,158 @@
           "sha256": "b3443b44bf07916f40f87fc2c8730496af56c89fc13e228714aa82fe652025af"
         }
       }
+    },
+    {
+      "id": "radiolink:crossrace-pro",
+      "manufacturer": "RadioLink",
+      "model": "RadioLink CrossRace Pro",
+      "revisions": [
+        "CrossRace Pro (STM32H743, 384 KiB reserved start, 1,703,936-byte app slot)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "radiolink-board-id-3",
+      "processor": "STM32H743",
+      "flashBytes": 2097152,
+      "firstSector": 131072,
+      "recoveryStatus": "supported",
+      "validationStatus": "documented",
+      "docsUrl": "https://www.radiolink.com/crossracepro_firmware",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-direct-app",
+        "boardId": 3,
+        "appOffset": 393216,
+        "note": "STM32H743 USB DFU recovery from radiolink-bootloaders.json; application slot starts at 0x08060000 (board ID 3)."
+      },
+      "targets": {
+        "radiolink": {
+          "target": "CrossRace-Pro",
+          "boardId": 3,
+          "hardwareRevision": "CrossRace Pro (STM32H743, 384 KiB reserved start, 1,703,936-byte app slot)",
+          "recoveryMethod": "stm32-dfu",
+          "bootloaderAsset": "CrossRace-Pro",
+          "mcu": "STM32H743xx",
+          "appOffset": 393216,
+          "appMaxBytes": 1703936
+        }
+      },
+      "warnings": [
+        "Board ID 3 is shared by CrossFlight, CrossFlight-CE, CrossRace and CrossRace Pro. Confirm the physical model before flashing."
+      ]
+    },
+    {
+      "id": "radiolink:crossflight",
+      "manufacturer": "RadioLink",
+      "model": "RadioLink CrossFlight",
+      "revisions": [
+        "CrossFlight (HC32F4A0PITB, 24 MHz osc, check d5a4c778 bootloader marker)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "radiolink-board-id-3",
+      "processor": "HC32F4A0",
+      "flashBytes": 2097152,
+      "firstSector": 8192,
+      "recoveryStatus": "supported",
+      "validationStatus": "documented",
+      "docsUrl": "https://www.radiolink.com/crossflight_firmware",
+      "bootloader": {
+        "required": true,
+        "mechanism": "vendor-utility",
+        "boardId": 3,
+        "appOffset": 188416,
+        "note": "HC32F4A0 has no STM32 USB DFU; recover with the RadioLink vendor utility / SWD (board ID 3)."
+      },
+      "targets": {
+        "radiolink": {
+          "target": "CrossFlight",
+          "boardId": 3,
+          "hardwareRevision": "CrossFlight (HC32F4A0PITB, 24 MHz osc, check d5a4c778 bootloader marker)",
+          "recoveryMethod": "vendor-utility",
+          "bootloaderAsset": "CrossFlight",
+          "mcu": "HC32F4A0xx",
+          "appOffset": 188416,
+          "appMaxBytes": 1908736
+        }
+      },
+      "warnings": [
+        "Board ID 3 is shared by CrossFlight, CrossFlight-CE, CrossRace and CrossRace Pro. Confirm the physical model before flashing."
+      ]
+    },
+    {
+      "id": "radiolink:crossflight-ce",
+      "manufacturer": "RadioLink",
+      "model": "RadioLink CrossFlight-CE",
+      "revisions": [
+        "CrossFlight-CE (HC32F4A0PITB, QMI8658/SPL06 CE revision)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "radiolink-board-id-3",
+      "processor": "HC32F4A0",
+      "flashBytes": 2097152,
+      "firstSector": 8192,
+      "recoveryStatus": "supported",
+      "validationStatus": "documented",
+      "docsUrl": "https://www.radiolink.com/crossflightce_firmware",
+      "bootloader": {
+        "required": true,
+        "mechanism": "vendor-utility",
+        "boardId": 3,
+        "appOffset": 188416,
+        "note": "HC32F4A0 has no STM32 USB DFU; recover with the RadioLink vendor utility / SWD (board ID 3)."
+      },
+      "targets": {
+        "radiolink": {
+          "target": "CrossFlight-CE",
+          "boardId": 3,
+          "hardwareRevision": "CrossFlight-CE (HC32F4A0PITB, QMI8658/SPL06 CE revision)",
+          "recoveryMethod": "vendor-utility",
+          "bootloaderAsset": "CrossFlight-CE",
+          "mcu": "HC32F4A0xx",
+          "appOffset": 188416,
+          "appMaxBytes": 1908736
+        }
+      },
+      "warnings": [
+        "Board ID 3 is shared by CrossFlight, CrossFlight-CE, CrossRace and CrossRace Pro. Confirm the physical model before flashing."
+      ]
+    },
+    {
+      "id": "radiolink:crossrace",
+      "manufacturer": "RadioLink",
+      "model": "RadioLink CrossRace",
+      "revisions": [
+        "CrossRace (HC32F4A0PITB, W25NXX dataflash, USB 8836:1718)"
+      ],
+      "requiresRevisionConfirm": true,
+      "ambiguityGroup": "radiolink-board-id-3",
+      "processor": "HC32F4A0",
+      "flashBytes": 2097152,
+      "firstSector": 8192,
+      "recoveryStatus": "supported",
+      "validationStatus": "documented",
+      "docsUrl": "https://www.radiolink.com/crossrace_firmware",
+      "bootloader": {
+        "required": true,
+        "mechanism": "vendor-utility",
+        "boardId": 3,
+        "appOffset": 188416,
+        "note": "HC32F4A0 has no STM32 USB DFU; recover with the RadioLink vendor utility / SWD (board ID 3)."
+      },
+      "targets": {
+        "radiolink": {
+          "target": "CrossRace",
+          "boardId": 3,
+          "hardwareRevision": "CrossRace (HC32F4A0PITB, W25NXX dataflash, USB 8836:1718)",
+          "recoveryMethod": "vendor-utility",
+          "bootloaderAsset": "CrossRace",
+          "mcu": "HC32F4A0xx",
+          "appOffset": 188416,
+          "appMaxBytes": 1908736
+        }
+      },
+      "warnings": [
+        "Board ID 3 is shared by CrossFlight, CrossFlight-CE, CrossRace and CrossRace Pro. Confirm the physical model before flashing."
+      ]
     }
   ]
 }

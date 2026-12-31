@@ -5,6 +5,8 @@ import { Support } from './Support.tsx';
 import { transferLogs } from '../api/logTransfer.ts';
 import {
   analyzeVibration,
+  FFT_WINDOWS,
+  type FftWindowKind,
   logTimestampToMs,
   safeDtStatsFromTimestamps,
   sampleRateHzFromTimestamps,
@@ -571,6 +573,7 @@ function UnifiedLogs({ id }: { id: string }) {
     [geoOffsetSec, setGeoOffsetSec] = useState('0'),
     [fieldB, setFieldB] = useState(''),
     [graphWindow, setGraphWindow] = useState<TimeWindow | null>(null),
+    [fftWindow, setFftWindow] = useState<FftWindowKind>('hann'),
     [cursorMs, setCursorMs] = useState(''),
     [msgTypeFilter, setMsgTypeFilter] = useState(''),
     [msgPage, setMsgPage] = useState(0),
@@ -651,7 +654,7 @@ function UnifiedLogs({ id }: { id: string }) {
       const dtStats = safeDtStatsFromTimestamps(tMs);
       const analysis = analyzeVibration(
         series.map((p) => p.value),
-        { sampleRateHz, dtStats },
+        { sampleRateHz, dtStats, window: fftWindow },
       );
       if (analysis.suitable && (!best?.suitable || (analysis.peaks[0]?.amplitude ?? 0) > (best.peaks[0]?.amplitude ?? 0))) {
         best = analysis;
@@ -1113,12 +1116,52 @@ function UnifiedLogs({ id }: { id: string }) {
               ))}
             </div>
           </div>
+          <label className="flex items-center gap-2">
+            <span>FFT window:</span>
+            <select
+              aria-label="FFT window function"
+              value={fftWindow}
+              onChange={(e) => setFftWindow(e.target.value as FftWindowKind)}
+            >
+              {FFT_WINDOWS.map((kind) => (
+                <option key={kind} value={kind}>
+                  {kind}
+                </option>
+              ))}
+            </select>
+          </label>
           {fft && (
-            <p>
-              {fft.suitable
-                ? `FFT (${selectedField ?? 'signal'} @ ${fft.sampleRateHz.toFixed(1)} Hz): dominant peaks ${fft.peaks.slice(0, 3).map((p) => p.freqHz.toFixed(1) + ' Hz').join(', ')}`
-                : `FFT (${selectedField ?? 'signal'}) unsuitable: ${fft.reasons.join(', ')}`}
-            </p>
+            <div>
+              <p>
+                {fft.suitable
+                  ? `FFT (${selectedField ?? 'signal'} @ ${fft.sampleRateHz.toFixed(1)} Hz, ${fftWindow} window): dominant peaks ${fft.peaks.slice(0, 3).map((p) => p.freqHz.toFixed(1) + ' Hz').join(', ')}`
+                  : `FFT (${selectedField ?? 'signal'}, ${fftWindow} window) unsuitable: ${fft.reasons.join(', ')}`}
+              </p>
+              {fft.suitable && fft.spectrum && fft.spectrum.freqsHz.length > 1 && (
+                <svg
+                  role="img"
+                  aria-label={`Frequency spectrum for ${selectedField ?? 'signal'} (${fftWindow} window, Hz vs magnitude)`}
+                  viewBox="0 0 320 80"
+                  className="h-24 w-full max-w-xl text-sky-400"
+                  preserveAspectRatio="none"
+                >
+                  <path
+                    d={fft.spectrum.magnitudes
+                      .map((m, i) => {
+                        const max = Math.max(...fft.spectrum!.magnitudes, 1e-12);
+                        const x = (i / Math.max(1, fft.spectrum!.magnitudes.length - 1)) * 320;
+                        const y = 80 - (m / max) * 76;
+                        return `${i === 0 ? 'M' : 'L'}${x.toFixed(2)},${y.toFixed(2)}`;
+                      })
+                      .join(' ')}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.2"
+                  />
+                  <line x1="0" y1="80" x2="320" y2="80" stroke="currentColor" strokeOpacity="0.35" strokeWidth="0.8" />
+                </svg>
+              )}
+            </div>
           )}
           {kmz && (
             <button onClick={() => saveBytes('flight.kmz', kmz)}>Download KMZ replay</button>

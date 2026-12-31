@@ -187,6 +187,7 @@ export interface ParameterServiceApi {
   loadComponentMetadataFromMavftp(vehicleKey: VehicleKey, mftpUriOrPath: string): Promise<number>;
   loadComponentMetadataBytes(vehicleKey: VehicleKey, rawJsonOrGzip: Uint8Array): number;
   loadParameterXmlCatalog(vehicleKey: VehicleKey, xmlText: string): number;
+  retrieveMetadata(vehicleKey: VehicleKey): ReturnType<ParameterService['retrieveMetadata']>;
 }
 
 export interface CalibrationServiceApi {
