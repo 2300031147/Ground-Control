@@ -187,17 +187,27 @@ export default function FpvFirmware({ back }: { back: () => void }) {
           : 'Full flash readback verified. ') + restartNotice(restart) +
           ' Running automatic read-only MSP startup verification…';
       } catch (err) {
+        let persistNote = '';
         if (installSessionId) {
-          await post('firmware/install-sessions/fail', {
-            sessionId: installSessionId,
-            error: err instanceof Error ? err.message : String(err),
-            beforeErase: false,
-          }).catch(() => undefined);
+          try {
+            await post('firmware/install-sessions/fail', {
+              sessionId: installSessionId,
+              error: err instanceof Error ? err.message : String(err),
+              beforeErase: false,
+            });
+          } catch (persistErr) {
+            const pMsg = persistErr instanceof Error ? persistErr.message : String(persistErr);
+            persistNote = ` (additionally failed to persist failure state on session ${installSessionId}: ${pMsg})`;
+          }
         }
         setReview(undefined);
         setBoard(undefined);
         confirm(false);
         setStep(0);
+        if (persistNote) {
+          const origMsg = err instanceof Error ? err.message : String(err);
+          throw Error(origMsg + persistNote);
+        }
         throw err;
       }
     });

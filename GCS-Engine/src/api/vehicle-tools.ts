@@ -1,5 +1,5 @@
 import {aircraftProfile} from './aircraft-settings.js';
-import { tuneReview } from './tune-review.js';
+import { getPersistedTuneRun, tuneReview } from './tune-review.js';
 import {identificationPlan,identifyMotor} from './motor-identification.js';
 import {radioStep,motorPlan} from './commissioning.js';
 import { devices,captureAxes } from '../services/flight-control/linux-stick.js';
@@ -30,6 +30,7 @@ export async function vehicleTools(g: GcsBackendApi, k: VehicleKey, method: stri
   query: URLSearchParams, readBody: () => Promise<unknown>): Promise<unknown> {
   const v = g.vehicles;
   switch (method + ' ' + route) {
+    case 'GET tuning/status': return { run: getPersistedTuneRun(g, k) };
     case 'POST tuning/start':
     case 'POST tuning/poll':
     case 'POST tuning/verify':

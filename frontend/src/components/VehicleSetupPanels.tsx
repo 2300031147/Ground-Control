@@ -10,6 +10,7 @@ import { evaluateFixedWingSurfaces } from '../planning/fixedWingSurfaces';
 import { evaluateVtolSetup } from '../planning/vtolSetup';
 import { OsdEditorPanel } from './OsdEditorPanel';
 import { LuaScriptsPanel } from './LuaScriptsPanel';
+import { apiFetch } from '../api/gcsClient';
 import type { OsdGridSize, OsdPositionCodec } from '../planning/osdLayout';
 
 type Params = Readonly<Record<string, number | undefined>>;
@@ -602,21 +603,113 @@ export function VehicleSetupPanels({ params, onSave, vehicleKey, filesDisabled, 
         onSave={onSave}
       />
 
-      <details className="mt-2 text-[11px] text-slate-300">
-        <summary className="cursor-pointer font-semibold text-slate-200">
-          Peripheral configuration transports (DroneCAN &amp; SiK)
-        </summary>
-        <ul className="mt-1 space-y-0.5 text-slate-400">
-          <li>
-            <span className="text-amber-300">unavailable</span> DroneCAN live node discovery &amp; CAN parameter editing —
-            validation helpers exist in <code>dronecan-nodes.ts</code>, but live SLCAN / autopilot-mediated routes are not yet mounted in <code>local-server.ts</code>. Firmware flashing uses the isolated Firmware peripheral update flow only.
-          </li>
-          <li>
-            <span className="text-amber-300">unavailable</span> SiK radio AT / S-register read &amp; write —
-            parsing and endpoint compatibility checks exist in <code>sik-config.ts</code>, but live radio AT exchange routes are not yet mounted in <code>local-server.ts</code>. Firmware flashing uses the isolated Firmware peripheral update flow only.
-          </li>
-        </ul>
-      </details>
+      <PeripheralTransportPanel />
     </section>
+  );
+}
+
+function PeripheralTransportPanel() {
+  const [port, setPort] = useState('');
+  const [nodeIds, setNodeIds] = useState('1, 10, 11, 12');
+  const [baud, setBaud] = useState(57600);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+  const [result, setResult] = useState<unknown>(null);
+
+  async function discoverDroneCan() {
+    setBusy(true);
+    setStatus('');
+    setResult(null);
+    try {
+      const ids = nodeIds
+        .split(/[\s,]+/)
+        .map((s) => Number(s.trim()))
+        .filter((n) => Number.isInteger(n) && n >= 1 && n <= 127);
+      if (!port.trim() || !ids.length) throw Error('Enter a serial port and one or more DroneCAN node IDs (1–127).');
+      const res = await apiFetch('/api/dronecan/slcan/discover', {
+        method: 'POST',
+        body: JSON.stringify({ port: port.trim(), nodeIds: ids }),
+      });
+      setResult(res);
+      setStatus('DroneCAN SLCAN discovery finished.');
+    } catch (err) {
+      setStatus('DroneCAN error: ' + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function readSik() {
+    setBusy(true);
+    setStatus('');
+    setResult(null);
+    try {
+      if (!port.trim()) throw Error('Enter the SiK radio serial port.');
+      const res = await apiFetch('/api/sik/radio/read', {
+        method: 'POST',
+        body: JSON.stringify({ port: port.trim(), baudRate: baud }),
+      });
+      setResult(res);
+      setStatus('SiK radio configuration read.');
+    } catch (err) {
+      setStatus('SiK error: ' + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <details className="mt-2 text-[11px] text-slate-300">
+      <summary className="cursor-pointer font-semibold text-slate-200">
+        Peripheral configuration transports (DroneCAN SLCAN &amp; SiK AT)
+      </summary>
+      <div className="mt-1 space-y-1.5 text-slate-300">
+        <div className="flex flex-wrap items-center gap-2">
+          <label>
+            Serial port{' '}
+            <input
+              type="text"
+              placeholder="/dev/ttyACM0 or COM5"
+              value={port}
+              onChange={(e) => setPort(e.target.value)}
+            />
+          </label>
+          <label>
+            DroneCAN node IDs{' '}
+            <input
+              type="text"
+              value={nodeIds}
+              onChange={(e) => setNodeIds(e.target.value)}
+            />
+          </label>
+          <label>
+            SiK baud{' '}
+            <input
+              type="number"
+              value={baud}
+              onChange={(e) => setBaud(Number(e.target.value) || 57600)}
+            />
+          </label>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" disabled={busy} onClick={() => void discoverDroneCan()}>
+            Discover DroneCAN nodes
+          </button>
+          <button type="button" disabled={busy} onClick={() => void readSik()}>
+            Read SiK radio (AT)
+          </button>
+        </div>
+        {status && <p role="status">{status}</p>}
+        {result !== null && (
+          <pre className="max-h-40 overflow-auto rounded bg-slate-950/60 p-1.5 text-[10px]">
+            {JSON.stringify(result, null, 2)}
+          </pre>
+        )}
+        <p className="text-slate-400">
+          Direct adapter endpoints: <code>/api/dronecan/slcan/discover|param-read|param-write</code> and{' '}
+          <code>/api/sik/radio/read|apply</code>. Physical hardware testing remains pending.
+        </p>
+      </div>
+    </details>
   );
 }

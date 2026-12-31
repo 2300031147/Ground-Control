@@ -203,15 +203,25 @@ function Video({
   setSource: (value: string) => void;
 }) {
   const { run, feedback } = useTask(),
-    { data } = useRead('video', 2000);
+    { data } = useRead('video', 2000),
+    deps = useRead('video/dependencies', 30000);
   const [uri, set] = useState(source || 'udp://0.0.0.0:' + settings.port),
     [image, show] = useState('');
+  const ffmpegFound = deps.data?.ffmpeg?.found;
+  const ffprobeFound = deps.data?.ffprobe?.found;
   return (
     <Section title="Stream controls">
       <p>
         UDP or RTSP for backend capture. Use a trusted HTTP(S) MP4, WebM or MJPEG source for browser playback.
         Never embed passwords.
       </p>
+      {deps.data && (
+        <p role="status">
+          Media tools: FFmpeg {ffmpegFound ? 'available' : 'missing'} · FFprobe{' '}
+          {ffprobeFound ? 'available' : 'missing'}
+          {!ffmpegFound || !ffprobeFound ? ' (install FFmpeg/FFprobe on PATH for RTSP/UDP capture and recording).' : ''}
+        </p>
+      )}
       {/^(udp|rtsp):/.test(source) && <VideoFrames key={source} uri={source} lowLatency={settings.lowLatency === true} />}
       <input value={uri} onChange={(e) => set(e.target.value)} aria-label="Video URL" />
       <div className="tool-row">
