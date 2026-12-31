@@ -1312,7 +1312,7 @@ export class LocalApiServer {
         try {
           this.sendJson(res, 200, await transport.readRadioConfig());
         } finally {
-          await transport.exitCommandMode().catch(() => undefined);
+          await transport.close().catch(() => undefined);
         }
         return;
       }
@@ -1343,11 +1343,15 @@ export class LocalApiServer {
         }
         const sp = createDefaultSerialPort({ id: 'sik-at', type: 'serial', path: body.port, baudRate: body.baudRate ?? 57600 });
         const transport = new SikAtTransport(sp);
-        this.sendJson(res, 200, await transport.applyRadioConfig(body.current, body.next, {
-          remote: body.remote,
-          operatorConfirmed: true,
-          ...(body.rebootAfterSave !== undefined ? { rebootAfterSave: body.rebootAfterSave } : {}),
-        }));
+        try {
+          this.sendJson(res, 200, await transport.applyRadioConfig(body.current, body.next, {
+            remote: body.remote,
+            operatorConfirmed: true,
+            ...(body.rebootAfterSave !== undefined ? { rebootAfterSave: body.rebootAfterSave } : {}),
+          }));
+        } finally {
+          await transport.close().catch(() => undefined);
+        }
         return;
       }
       if(method==='POST'&&p==='/api/video/preview'){
@@ -1955,7 +1959,12 @@ export class LocalApiServer {
           return;
         }
         if (method === 'GET' && subPath === 'telemetry') {
-          this.sendJson(res, 200, this.gcs.telemetry.getSnapshot(vKey));
+          const snapshot = this.gcs.telemetry.getSnapshot(vKey);
+          // The telemetry state container has no parameter collection; attach
+          // the synchronized parameter values so consumers (orbit, preflight
+          // failsafe checks, config-change invalidation) receive them.
+          const parameters = this.gcs.parameters.parameterValues(vKey);
+          this.sendJson(res, 200, { ...snapshot, parameters });
           return;
         }
         if (method === 'GET' && subPath === 'telemetry/rates') {

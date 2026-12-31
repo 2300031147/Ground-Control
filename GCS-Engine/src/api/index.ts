@@ -169,6 +169,7 @@ export interface ParameterServiceApi {
   applyFile: ParameterService['applyFile'];
   syncParameters(vehicleKey: VehicleKey, options?: { timeoutMs?: number; signal?: AbortSignal }): Promise<ParameterSyncSummary>;
   listParameters(vehicleKey: VehicleKey): EnrichedParameter[];
+  parameterValues(vehicleKey: VehicleKey): Record<string, number>;
   getParameter(vehicleKey: VehicleKey, name: string): EnrichedParameter | null;
   setParameter(vehicleKey: VehicleKey, name: string, value: number, auth: AuthorizationContext): Promise<EnrichedParameter>;
   createBackup(vehicleKey: VehicleKey, label?: string, opts?: { deviceSerial?: string }): ParameterBackupRecord;

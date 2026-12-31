@@ -159,6 +159,37 @@ export class SikAtTransport {
     }
   }
 
+  /**
+   * Release the serial port: leave command mode when still in it, detach
+   * listeners and close the underlying port so later telemetry links can open it.
+   */
+  async close(): Promise<void> {
+    try {
+      if (this.inCommandMode && this.port.isOpen) {
+        await this.exitCommandMode();
+      }
+    } finally {
+      this.inCommandMode = false;
+      this.detachListeners();
+      if (this.port.isOpen) {
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          const done = () => {
+            if (settled) return;
+            settled = true;
+            resolve();
+          };
+          try {
+            const result = this.port.close(done) as unknown as Promise<void> | undefined;
+            if (result && typeof result.then === 'function') result.then(done, done);
+          } catch {
+            done();
+          }
+        });
+      }
+    }
+  }
+
   /** Read firmware version (`ATI`) and S-register settings (`ATI5`) in AT command mode. */
   async readRadioConfig(): Promise<SikRadioConfigRead> {
     const alreadyInMode = this.inCommandMode;

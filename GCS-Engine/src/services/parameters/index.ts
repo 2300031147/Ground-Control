@@ -375,6 +375,14 @@ export class ParameterService implements ManagedService {
     };
   }
 
+  /** Synchronized parameter name→value map for telemetry snapshots (no metadata resolution). */
+  parameterValues(vehicleKey: VehicleKey): Record<string, number> {
+    const session = this.vehicles.getSession(vehicleKey);
+    const out: Record<string, number> = {};
+    for (const [name, p] of session.parameterCache) out[name] = p.value;
+    return out;
+  }
+
   async refreshParameter(key: VehicleKey, name: string) {
     const vehicle = this.vehicles.getSession(key);
     if (!/^[A-Za-z0-9_]{1,16}$/.test(name)) throw new GcsError('VALIDATION_ERROR', 'Invalid parameter name');

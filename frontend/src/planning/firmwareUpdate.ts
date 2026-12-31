@@ -50,6 +50,8 @@ export interface Device {
   pnpId?: string;
   /** Linux USB hub/port topology (e.g. '1-1.2'); stable across mode changes on the same port. */
   locationId?: string;
+  radioAdapter?: boolean;
+  recoveryEligible?: boolean;
 }
 export interface AutoRebootInfo {
   supported: boolean;

@@ -21,6 +21,7 @@ import {
 import { applicationPlan } from '../src/planning/dfuse.ts';
 import { checkChanges, onboardFrames } from '../src/planning/firmware.ts';
 import { px4Target } from '../src/planning/firmwareTargets.ts';
+import { directUsb } from '../src/planning/firmwareReview.ts';
 
 const SHA = 'a'.repeat(64);
 const SHA2 = 'b'.repeat(64);
@@ -282,6 +283,27 @@ test('parseRecoveryDevices requires path, serial and vendor id', () => {
   assert.equal(parsed[1]?.firmwareModel, undefined);
   assert.equal(parseRecoveryDevice({ path: '/dev/x' }), null);
   assert.deepEqual(parseRecoveryDevices({}), []);
+});
+
+test('parseRecoveryDevices keeps USB classification for the direct-USB filter', () => {
+  const [parsed, adapter, legacy, ineligible] = parseRecoveryDevices({
+    devices: [
+      { path: '/dev/ttyACM0', serialNumber: 'ABC', vendorId: '1209', productId: '5741', radioAdapter: false, recoveryEligible: true },
+      { path: '/dev/ttyACM1', serialNumber: 'RAD', vendorId: '10c4', productId: 'ea60', radioAdapter: true, recoveryEligible: true },
+      { path: '/dev/ttyACM2', serialNumber: 'OLD', vendorId: '1209', productId: '5741' },
+      { path: '/dev/ttyACM3', serialNumber: 'BAD', vendorId: '1209', productId: '5741', radioAdapter: false, recoveryEligible: false },
+    ],
+  });
+  assert.ok(parsed && adapter && legacy && ineligible);
+  assert.equal(parsed.radioAdapter, false);
+  assert.equal(parsed.recoveryEligible, true);
+  assert.equal(directUsb(parsed), true);
+  assert.equal(adapter.radioAdapter, true);
+  assert.equal(directUsb(adapter), false);
+  assert.equal(legacy.radioAdapter, undefined);
+  assert.equal(directUsb(legacy), false);
+  assert.equal(ineligible.recoveryEligible, false);
+  assert.equal(directUsb(ineligible), false);
 });
 
 test('parseInspectionReview binds ticket geometry to the confirmed device', () => {

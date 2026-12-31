@@ -32,7 +32,7 @@ test('Docker development UI uses the native API and scans from both connection c
     localStorage.setItem('gcs_api_token', 'stale');
   });
   await page.goto(origin);
-  await page.getByTitle(/GCS-Engine Connected/).waitFor();
+  await page.getByText('No flight controller', { exact: true }).waitFor();
   const sidebar = page.getByRole('complementary', { name: 'Flight controllers' });
   const scan = sidebar.getByRole('button', { name: 'Scan for FC' });
   page.once('dialog', dialog => dialog.dismiss());
@@ -45,7 +45,18 @@ test('Docker development UI uses the native API and scans from both connection c
   assert.equal((await (await fetch(api + '/api/usb', {headers})).json()).enabled, true);
   await page.getByRole('button', { name: 'Manage connections' }).click();
   const drawer = page.locator('.drawer-panel');
-  await drawer.getByText(/USB discovery runs on the host/).waitFor();
+  const auto = drawer.getByRole('checkbox', { name: /Connect automatically when plugged in/ });
+  await auto.waitFor();
+  assert.equal(await auto.isChecked(), true);
+  const usbEnabled = async () => (await (await fetch(api + '/api/usb', { headers })).json()).enabled;
+  assert.equal(await usbEnabled(), true);
+  await auto.click();
+  await drawer.getByText('Scanning paused. Existing connections stay open.').waitFor();
+  assert.equal(await usbEnabled(), false);
+  await page.waitForFunction(() => !document.querySelector('.drawer-panel input[type=checkbox]')?.checked);
+  await auto.click();
+  await drawer.getByText('Scanning for controllers').waitFor();
+  assert.equal(await usbEnabled(), true);
   await drawer.getByRole('button', { name: 'Scan for FC' }).click();
   await drawer.getByText(/No controller port found/).waitFor();
   assert.deepEqual(errors, []);

@@ -81,10 +81,18 @@ const TRI: Array<[string, RotorDirection]> = [
 
 function layoutFor(frameClass: number, frameType: number | null): { id: string; rows: Array<[string, RotorDirection]> } | null {
   if (frameClass === 1 && frameType === 3) return { id: 'quad-h', rows: QUAD_H };
-  const isX = frameType === 1;
+  // Quad and Hexa only have a fixed layout for FRAME_TYPE 0 (Plus) and 1 (X).
+  // Any other or missing value (V, V-Tail, A-Tail, DJI X, ...) must not be
+  // guessed as Plus; it requires manual review.
   switch (frameClass) {
-    case 1: return { id: isX ? 'quad-x' : 'quad-plus', rows: isX ? QUAD_X : QUAD_PLUS };
-    case 2: return { id: isX ? 'hexa-x' : 'hexa-plus', rows: isX ? HEXA_X : HEXA_PLUS };
+    case 1:
+      if (frameType === 0) return { id: 'quad-plus', rows: QUAD_PLUS };
+      if (frameType === 1) return { id: 'quad-x', rows: QUAD_X };
+      return null;
+    case 2:
+      if (frameType === 0) return { id: 'hexa-plus', rows: HEXA_PLUS };
+      if (frameType === 1) return { id: 'hexa-x', rows: HEXA_X };
+      return null;
     case 9: return { id: 'coaxcopter-x', rows: COAX };
     case 5: return { id: 'y6', rows: Y6 };
     case 7: return { id: 'tricopter', rows: TRI };
@@ -151,7 +159,7 @@ export function deriveMotorGeometry(
   }
   return {
     outcome: 'manual-review-required', geometry: null,
-    reason: `FRAME_CLASS=${frameClass} (${layout.id}, ${layout.count} rotors) needs a per-frame layout; not assumed here.`,
-    evidence: [`FRAME_CLASS=${frameClass}`],
+    reason: `FRAME_CLASS=${frameClass}, FRAME_TYPE=${frameType ?? 'unsupplied'} (${layout.id}, ${layout.count} rotors) has no fixed layout here; manual review required.`,
+    evidence: [`FRAME_CLASS=${frameClass}`, `FRAME_TYPE=${frameType ?? 'unsupplied'}`],
   };
 }

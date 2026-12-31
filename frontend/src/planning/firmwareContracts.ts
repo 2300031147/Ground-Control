@@ -739,6 +739,8 @@ export function parseRecoveryDevice(value: unknown): Device | null {
   const manufacturer = optString(value, 'manufacturer', errors);
   const pnpId = optString(value, 'pnpId', errors);
   const locationId = optString(value, 'locationId', errors);
+  const radioAdapter = typeof value.radioAdapter === 'boolean' ? value.radioAdapter : undefined;
+  const recoveryEligible = typeof value.recoveryEligible === 'boolean' ? value.recoveryEligible : undefined;
   const firmwareModelRaw = value.firmwareModel;
   const firmwareModel =
     firmwareModelRaw === 'CrossFlight' || firmwareModelRaw === 'CrossFlight-CE' ||
@@ -753,6 +755,8 @@ export function parseRecoveryDevice(value: unknown): Device | null {
     ...(manufacturer !== undefined ? { manufacturer } : {}),
     ...(pnpId !== undefined ? { pnpId } : {}),
     ...(locationId !== undefined ? { locationId } : {}),
+    ...(radioAdapter !== undefined ? { radioAdapter } : {}),
+    ...(recoveryEligible !== undefined ? { recoveryEligible } : {}),
     ...(firmwareModel !== undefined ? { firmwareModel } : {}),
   };
 }

@@ -109,6 +109,28 @@ export function circleRateForDirection(
   return direction === 'cw' ? magnitude : -magnitude;
 }
 
+/**
+ * ArduPilot CIRCLE_RADIUS is stored in centimetres (official ArduCopter
+ * Circle Mode docs), while orbit plans use metres.
+ */
+export const CIRCLE_RADIUS_CM_PER_M = 100;
+
+export function circleRadiusMetersFromParam(value: number | null | undefined): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return value / CIRCLE_RADIUS_CM_PER_M;
+}
+
+export function circleRadiusParamFromMeters(radiusM: number): number {
+  if (!Number.isFinite(radiusM) || radiusM <= 0) throw new Error('Orbit radius must be > 0 m.');
+  return Math.round(radiusM * CIRCLE_RADIUS_CM_PER_M);
+}
+
+/** Distance to the selected centre at which the aircraft counts as arrived. */
+export function orbitArrivalToleranceM(radiusM: number): number {
+  const base = Number.isFinite(radiusM) && radiusM > 0 ? radiusM * 0.1 : 5;
+  return Math.min(Math.max(base, 5), 25);
+}
+
 /** Preview circle points (not mission items): the closed orbit path. */
 export function generateOrbitPreview(plan: OrbitPlanParams, limits: OrbitLimits, spacingM?: number): OrbitPreviewPoint[] {
   const { valid, errors } = validateOrbitPlan(plan, limits);

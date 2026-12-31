@@ -141,6 +141,7 @@ export function InterruptedSessionRecovery({ session: s }: { session: InstallSes
   const probe = () =>
     run(async () => {
       setProbeConfirmed(false);
+      setProbeNote('');
       if (!probePort) throw Error('Select the reconnected controller serial port first.');
       if (!s.firmwareVersion || !s.target) {
         setProbeNote('This session recorded no firmware version/target to compare against. Use telemetry verification or clear the record after inspection below.');
@@ -289,7 +290,16 @@ export function InterruptedSessionRecovery({ session: s }: { session: InstallSes
           <div className="tool-row">
             <label>
               Serial port{' '}
-              <select aria-label="MSP probe port" value={probePort} onChange={(e) => setProbePort(e.target.value)}>
+              <select
+                aria-label="MSP probe port"
+                value={probePort}
+                onChange={(e) => {
+                  setProbePort(e.target.value);
+                  // A probe result belongs to the port that produced it.
+                  setProbeNote('');
+                  setProbeConfirmed(false);
+                }}
+              >
                 <option value="">Select a detected port</option>
                 {deviceList.map((d) => (
                   <option key={d.path} value={d.path}>

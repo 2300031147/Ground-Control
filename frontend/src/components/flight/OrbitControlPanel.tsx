@@ -1,5 +1,6 @@
 import type { Fields, Snapshot, Vehicle } from '../../contracts.ts';
 import { gcsApi } from '../../api/gcsClient.ts';
+import { current } from '../../api/useFlightData.ts';
 import React, { useState } from 'react';
 import { auth, vehicle, Fields as FieldEditor } from '../Tools.tsx';
 import { flightModeOptions } from '../../planning/flightModeOptions.ts';
@@ -8,11 +9,45 @@ import {
   describeOrbitPreview,
   validateOrbitPlan,
   circleRateForDirection,
+  circleRadiusMetersFromParam,
+  circleRadiusParamFromMeters,
+  orbitArrivalToleranceM,
   type OrbitCenterSource,
   type OrbitDirection,
 } from '../../planning/orbitPlan.ts';
 
 const ORBIT_LIMITS = { minRadiusM: 1, maxRadiusM: 5000, minAltitudeM: 0, maxAltitudeM: 10000 };
+
+/** How long the Start-orbit flow waits for the aircraft to reach the centre. */
+const ARRIVAL_TIMEOUT_MS = 90_000;
+const ARRIVAL_POLL_MS = 1_000;
+
+async function waitForArrival(
+  id: string,
+  center: { latDeg: number; lonDeg: number },
+  toleranceM: number,
+  timeoutMs = ARRIVAL_TIMEOUT_MS,
+): Promise<number | null> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    let pos: { latDeg: number; lonDeg: number } | null = null;
+    try {
+      const snapshot = await gcsApi.telemetry(id);
+      const value = current(snapshot?.flight?.globalPosition);
+      if (value && Number.isFinite(value.latDeg) && Number.isFinite(value.lonDeg)) {
+        pos = { latDeg: value.latDeg, lonDeg: value.lonDeg };
+      }
+    } catch {
+      pos = null;
+    }
+    if (pos) {
+      const distM = distance(pos, center);
+      if (distM <= toleranceM) return distM;
+    }
+    if (Date.now() >= deadline) return null;
+    await new Promise((resolve) => setTimeout(resolve, ARRIVAL_POLL_MS));
+  }
+}
 
 export interface OrbitControlPanelProps {
   id: string | undefined;
@@ -95,8 +130,11 @@ export default function OrbitControlPanel({
     Number.isFinite(center.latDeg) &&
     Number.isFinite(center.lonDeg);
   const syncedOrbit = (snap?.parameters ?? {}) as Fields;
-  const configuredRadius = typeof syncedOrbit.CIRCLE_RADIUS === 'number' ? syncedOrbit.CIRCLE_RADIUS : null;
+  // CIRCLE_RADIUS is stored in centimetres; display and compare in metres.
+  const configuredRadius = circleRadiusMetersFromParam(syncedOrbit.CIRCLE_RADIUS);
   const configuredRate = typeof syncedOrbit.CIRCLE_RATE === 'number' ? syncedOrbit.CIRCLE_RATE : null;
+  const radiusMismatch =
+    configuredRadius !== null && Math.abs(configuredRadius - orbit.radiusM) > 0.5 ? configuredRadius : null;
   const aircraftDistFromCenter =
     aircraftPos && Number.isFinite(center.latDeg) && Number.isFinite(center.lonDeg)
       ? distance(aircraftPos, center)
@@ -180,8 +218,15 @@ export default function OrbitControlPanel({
       </p>
       {controller?.identity.firmwareFamily === 'ardupilot' && (
         <p>
-          Synced orbit params: CIRCLE_RADIUS {configuredRadius ?? '—'} · CIRCLE_RATE {configuredRate ?? '—'}
+          Synced orbit params: CIRCLE_RADIUS {configuredRadius !== null ? `${configuredRadius.toFixed(1)} m` : '—'} ·
+          CIRCLE_RATE {configuredRate ?? '—'}
           {armed === true && ' (disarm to change parameters)'}
+        </p>
+      )}
+      {controller?.identity.firmwareFamily === 'ardupilot' && radiusMismatch !== null && (
+        <p className="warning">
+          Controller CIRCLE_RADIUS is {radiusMismatch.toFixed(1)} m but the plan is {orbit.radiusM} m; apply orbit
+          parameters while disarmed before starting.
         </p>
       )}
       {controller?.identity.firmwareFamily === 'ardupilot' && (
@@ -192,8 +237,9 @@ export default function OrbitControlPanel({
               const rate = circleRateForDirection(configuredRate, orbit.direction);
               const changed: string[] = [];
               if (configuredRadius !== null) {
-                await gcsApi.setParameter(id!, 'CIRCLE_RADIUS', orbit.radiusM);
-                changed.push(`CIRCLE_RADIUS=${orbit.radiusM}`);
+                const radiusCm = circleRadiusParamFromMeters(orbit.radiusM);
+                await gcsApi.setParameter(id!, 'CIRCLE_RADIUS', radiusCm);
+                changed.push(`CIRCLE_RADIUS=${radiusCm} cm (${orbit.radiusM} m)`);
               }
               if (rate !== null) {
                 await gcsApi.setParameter(id!, 'CIRCLE_RATE', rate);
@@ -225,6 +271,17 @@ export default function OrbitControlPanel({
               altM: orbit.altitudeM,
               auth,
             });
+            // Wait until the aircraft actually reaches the selected centre
+            // before requesting CIRCLE: Circle mode circles the aircraft's
+            // current position, so entering it during the transit would orbit
+            // the wrong centre.
+            const toleranceM = orbitArrivalToleranceM(orbit.radiusM);
+            const arrivalDistM = await waitForArrival(id!, plan.center, toleranceM);
+            if (arrivalDistM === null) {
+              throw Error(
+                `Aircraft did not reach the orbit centre within ${ARRIVAL_TIMEOUT_MS / 1000} s; CIRCLE mode was not requested. Aircraft remains in GUIDED at the Go To target.`,
+              );
+            }
             try {
               return await requestModeChange('CIRCLE');
             } catch {

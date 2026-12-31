@@ -499,7 +499,20 @@ export class FirmwareLibraryService {
       });
     }
 
-    const storedPath = [input.stack, input.target, input.version, `${sha256}-${safeFileName}`].join('/');
+    // Distinguishing metadata (board ID, manufacturer, hardware revision,
+    // vehicle type, MCU) is part of the stored file name so that two distinct
+    // records with identical bytes cannot share a path and deleting one cannot
+    // remove the file the other still requires.
+    const hasDistinguishingMetadata =
+      input.boardId !== undefined ||
+      input.manufacturer !== undefined ||
+      input.hardwareRevision !== undefined ||
+      input.vehicleType !== undefined ||
+      input.mcu !== undefined;
+    const metadataTag = hasDistinguishingMetadata
+      ? `${createHash('sha256').update(incomingKey).digest('hex').slice(0, 12)}-`
+      : '';
+    const storedPath = [input.stack, input.target, input.version, `${sha256}-${metadataTag}${safeFileName}`].join('/');
     const absPath = this.resolveInside(storedPath);
     await this.writeAtomically(absPath, bytes);
 
@@ -651,18 +664,25 @@ export class FirmwareLibraryService {
   async remove(packageId: string): Promise<{ removed: true; packageId: string; bytesFreed: number }> {
     const rec = await this.requirePackage(packageId);
     const absPath = this.resolveInside(rec.storedPath);
-    let bytesFreed = rec.byteCount;
-    try {
-      bytesFreed = (await stat(absPath)).size;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-        throw new GcsError('STORAGE_ERROR', `Failed to stat stored firmware: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+    // A legacy record may share this stored file with another record; the
+    // file is only removed once no other package record references it.
+    const sharedWithAnotherRecord = (await this.repo.listPackages()).some(
+      (p) => p.packageId !== rec.packageId && p.storedPath === rec.storedPath,
+    );
+    let bytesFreed = sharedWithAnotherRecord ? 0 : rec.byteCount;
+    if (!sharedWithAnotherRecord) {
+      try {
+        bytesFreed = (await stat(absPath)).size;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          throw new GcsError('STORAGE_ERROR', `Failed to stat stored firmware: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+        }
       }
-    }
-    try {
-      await rm(absPath, { force: true });
-    } catch (err) {
-      throw new GcsError('STORAGE_ERROR', `Failed to delete stored firmware: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+      try {
+        await rm(absPath, { force: true });
+      } catch (err) {
+        throw new GcsError('STORAGE_ERROR', `Failed to delete stored firmware: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+      }
     }
     await this.repo.deletePackage(rec.packageId);
     return { removed: true, packageId: rec.packageId, bytesFreed };

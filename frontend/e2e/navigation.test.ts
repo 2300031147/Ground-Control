@@ -31,7 +31,7 @@ test('production UI connects and opens planner, setup and parameter deep links',
     { api, token },
   );
   await page.goto(origin);
-  await page.getByTitle(/GCS-Engine Connected/).waitFor();
+  await page.getByText('No flight controller', { exact: true }).waitFor();
   for (const [width, height] of [
     [1536, 800],
     [1280, 720],
@@ -95,7 +95,8 @@ test('production UI connects and opens planner, setup and parameter deep links',
   await picker.waitFor();
   assert.equal(await picker.inputValue(), '');
   await picker.selectOption({ index: 1 });
-  await fw.getByText(/Only RadioLink firmware/).waitFor();
+  await fw.getByText('RadioLink detected. Only matching manufacturer firmware will be offered.', { exact: true }).waitFor();
+  await fw.getByRole('heading', { name: 'RadioLink CrossFlight', exact: true }).waitFor();
   assert.ok(await fw.getByRole('button', { name: 'Identify controller' }).isDisabled());
   assert.equal(await fw.getByText('Erase and install').count(), 0);
   await picker.selectOption({ index: 2 });
@@ -164,7 +165,7 @@ test('production UI connects and opens planner, setup and parameter deep links',
   await fw.getByRole('checkbox', { name: /I verified the target/ }).check();
   await erase.click();
   await fw.getByText('Keep USB connected', { exact: true }).waitFor();
-  await fw.getByText(/Waiting for the same controller to start/).waitFor();
+  await fw.getByText('Write checksum matched. Waiting for the same controller to report its firmware version…', { exact: true }).waitFor();
   assert.equal(requests.filter((item) => item === 'recovery/execute').length, 1);
   assert.equal(await fw.getByRole('button', { name: /Done|Close/ }).count(), 0);
   await setupNav.getByRole('button', { name: 'Sensors', exact: true }).click();
@@ -237,11 +238,12 @@ for (const model of ['CrossFlight', 'CrossFlight-CE']) {
       localStorage.setItem('gcs_api_token', token);
     }, {api, token});
     await page.goto(origin);
-    await page.getByTitle(/GCS-Engine Connected/).waitFor();
+    await page.getByText('No flight controller', { exact: true }).waitFor();
     await page.getByRole('navigation', { name: 'Primary Navigation' }).getByRole('button', { name: 'Calibration & Setup' }).click();
     await page.getByRole('navigation', { name: 'Vehicle setup' }).getByRole('button', { name: 'Firmware', exact: true }).click();
     const fw = page.locator('.firmware-flow');
-    await fw.getByText(/Only RadioLink firmware/).waitFor();
+    await fw.getByText('RadioLink detected. Only matching manufacturer firmware will be offered.', { exact: true }).waitFor();
+    await fw.getByRole('heading', { name: 'RadioLink ' + model, exact: true }).waitFor();
     await fw.getByRole('checkbox', { name: /Direct USB,/ }).check();
     await fw.getByRole('button', { name: 'Identify controller' }).click();
     await fw.getByText('RadioLink firmware', {exact:true}).waitFor();
@@ -268,7 +270,7 @@ for (const model of ['CrossFlight', 'CrossFlight-CE']) {
       assert.equal(fixture.erases, 0);
       await fw.getByRole('checkbox', {name:/I verified the target/}).check();
       await erase.click();
-      await fw.getByText(/Waiting for the same controller/).waitFor();
+      await fw.getByText('Write checksum matched. Waiting for the same controller to report its firmware version…', { exact: true }).waitFor();
       assert.equal(fixture.erases, 1);
       assert.equal(fixture.boots, 1);
     } else await fw.getByRole('button', { name: 'Cancel' }).click();
