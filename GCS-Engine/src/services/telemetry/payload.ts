@@ -32,7 +32,8 @@ export function normalizePayload(session: VehicleSession, pkt: ParsedMavlinkPack
         const zero = bytes.indexOf(0);
         return new TextDecoder().decode(zero === -1 ? bytes : bytes.subarray(0, zero));
       };
-      s.cameraInformation = s.makeMeasurement({
+      const m = s.makeMeasurement({
+        instance: pkt.compId,
         sourceMessage: pkt.msgName,
         sourceTimestampMs: validOrNull(f.time_boot_ms),
         receivedAtMs: rxAt,
@@ -49,6 +50,8 @@ export function normalizePayload(session: VehicleSession, pkt: ParsedMavlinkPack
           definitionUri: String(f.cam_definition_uri ?? ''),
         },
       });
+      s.cameraInformation = m;
+      s.cameraInformationByComp.set(pkt.compId, m);
       return 'cameraInformation';
     }
 
@@ -82,7 +85,8 @@ export function normalizePayload(session: VehicleSession, pkt: ParsedMavlinkPack
     }
 
     case 'CAMERA_SETTINGS': {
-      s.cameraSettings = s.makeMeasurement({
+      const m = s.makeMeasurement({
+        instance: pkt.compId,
         sourceMessage: pkt.msgName,
         sourceTimestampMs: validOrNull(f.time_boot_ms),
         receivedAtMs: rxAt,
@@ -94,11 +98,14 @@ export function normalizePayload(session: VehicleSession, pkt: ParsedMavlinkPack
           focusLevel: Number(f.focusLevel ?? 0),
         },
       });
+      s.cameraSettings = m;
+      s.cameraSettingsByComp.set(pkt.compId, m);
       return 'cameraSettings';
     }
 
     case 'CAMERA_CAPTURE_STATUS': {
-      s.cameraCaptureStatus = s.makeMeasurement({
+      const m = s.makeMeasurement({
+        instance: pkt.compId,
         sourceMessage: pkt.msgName,
         sourceTimestampMs: validOrNull(f.time_boot_ms),
         receivedAtMs: rxAt,
@@ -113,6 +120,8 @@ export function normalizePayload(session: VehicleSession, pkt: ParsedMavlinkPack
           imageCount: Number(f.image_count ?? 0),
         },
       });
+      s.cameraCaptureStatus = m;
+      s.cameraCaptureStatusByComp.set(pkt.compId, m);
       return 'cameraCaptureStatus';
     }
 

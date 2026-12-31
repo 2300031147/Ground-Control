@@ -19,6 +19,8 @@ export interface RemoteIdFormInput {
   targetComponent: number;
   operatorId: string;
   uasId?: string;
+  idType?: number;
+  uaType?: number;
   description?: string;
   categoryEu?: number;
   classEu?: number;
@@ -325,10 +327,20 @@ export class RemoteIdBroadcastService {
       const nowMs = this.now();
       const needFull = this.state.lastFullSentAtMs === null || nowMs - this.state.lastFullSentAtMs > FULL_RESEND_INTERVAL_MS;
       if (needFull) {
+        const uasId = cfg.form.uasId?.trim();
         await this.deps.sendFull(cfg.vehicleKey, {
           targetComponent: cfg.form.targetComponent,
           operatorId: cfg.form.operatorId.trim(),
           description: cfg.form.description || undefined,
+          ...(uasId
+            ? {
+                basic: {
+                  idType: cfg.form.idType ?? 1,
+                  uaType: cfg.form.uaType ?? 2,
+                  uasId,
+                },
+              }
+            : {}),
           ...(cfg.form.categoryEu !== undefined ? { categoryEu: cfg.form.categoryEu } : {}),
           ...(cfg.form.classEu !== undefined ? { classEu: cfg.form.classEu } : {}),
           ...updatePayload,

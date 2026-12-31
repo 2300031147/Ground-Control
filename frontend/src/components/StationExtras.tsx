@@ -373,12 +373,14 @@ export function StickCalibration({ id, config, set, available }: StickCalibratio
 
 export function Broadcast({
   id,
+  sessionKey,
   form,
   locationSource = 'gnss',
   fixedPosition,
   region = '',
 }: {
   id: string;
+  sessionKey?: string | null;
   form: Fields;
   locationSource?: OperatorLocationSource;
   fixedPosition?: FixedOperatorPosition;
@@ -387,7 +389,10 @@ export function Broadcast({
   const [broadcastState, setBroadcastState] = useState<RemoteIdBroadcastState>(() => remoteIdService.getState());
   const [error, setError] = useState('');
   useEffect(() => remoteIdService.subscribe(setBroadcastState), []);
-  const active = broadcastState.active && broadcastState.vehicleKey === id;
+  const active =
+    broadcastState.active &&
+    broadcastState.vehicleKey === id &&
+    (!sessionKey || !broadcastState.sessionKey || broadcastState.sessionKey === sessionKey);
   const statusText = active
     ? `Active (${broadcastState.operatorLocationSource}, type ${broadcastState.locationType}) · ${broadcastState.transmittedCount} submitted` +
       (broadcastState.lastSubmittedAtMs
@@ -420,12 +425,22 @@ export function Broadcast({
           try {
             remoteIdService.start({
               vehicleKey: id,
+              ...(sessionKey ? { sessionKey } : {}),
               region: normalizeRemoteIdRegion(region),
               operatorLocationSource: locationSource,
               fixedPosition: locationSource === 'fixed' ? fixedPosition : undefined,
               form: {
                 targetComponent: Number(form.targetComponent),
                 operatorId: String(form.operatorId ?? ''),
+                ...(form.uasId
+                  ? {
+                      uasId: String(form.uasId),
+                      idType: Number(form.idType) || 1,
+                      uaType: Number(form.uaType) || 2,
+                    }
+                  : {}),
+                ...(form.categoryEu !== undefined ? { categoryEu: Number(form.categoryEu) || 0 } : {}),
+                ...(form.classEu !== undefined ? { classEu: Number(form.classEu) || 0 } : {}),
                 description: form.description ? String(form.description) : undefined,
               },
               auth,

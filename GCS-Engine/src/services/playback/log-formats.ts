@@ -36,6 +36,7 @@ export interface ULogSummary {
   timestampUs: bigint;
   flags: number[];
   infoKeys: Record<string, string | number>;
+  parameters?: Record<string, number | string>;
   formats: Record<string, ULogFormatDef>;
   messageCount: number;
   samples?: ULogDataSample[];
@@ -226,6 +227,7 @@ export function parseULogSummary(data: Uint8Array, options?: { includeSamples?: 
   let pos = 16;
   const flags: number[] = [];
   const infoKeys: Record<string, string | number> = {};
+  const parameters: Record<string, number | string> = {};
   const formats: Record<string, ULogFormatDef> = {};
   const subscriptions = new Map<number, string>();
   const samples: ULogDataSample[] = [];
@@ -254,6 +256,21 @@ export function parseULogSummary(data: Uint8Array, options?: { includeSamples?: 
           const keyName = keyStr.slice(spaceIdx + 1);
           const { value } = readULogScalar(dv, data, pos + 1 + keyLen, typeStr);
           infoKeys[keyName] = value;
+        }
+      }
+    } else if ((msgType === 0x50 || msgType === 0x51) && msgSize >= 2) {
+      // 'P' Parameter / 'Q' Parameter default: key_len(1) + key("type name") + value
+      const keyLen = data[pos]!;
+      if (1 + keyLen <= msgSize) {
+        const keyStr = textDecoder.decode(data.subarray(pos + 1, pos + 1 + keyLen));
+        const spaceIdx = keyStr.indexOf(' ');
+        if (spaceIdx > 0) {
+          const typeStr = keyStr.slice(0, spaceIdx);
+          const paramName = keyStr.slice(spaceIdx + 1);
+          const { value } = readULogScalar(dv, data, pos + 1 + keyLen, typeStr);
+          if (msgType === 0x50 || !(paramName in parameters)) {
+            parameters[paramName] = value;
+          }
         }
       }
     } else if (msgType === 0x46) {
@@ -304,6 +321,7 @@ export function parseULogSummary(data: Uint8Array, options?: { includeSamples?: 
     timestampUs,
     flags,
     infoKeys,
+    ...(Object.keys(parameters).length > 0 ? { parameters } : {}),
     formats,
     messageCount,
     samples: includeSamples ? samples : undefined,

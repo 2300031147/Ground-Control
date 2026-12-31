@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   CAMERA_PARAM_MSG_ID,
   CameraParamService,
+  decodeParamExtValue,
+  encodeParamExtValue,
   fetchCameraDefinitionXml,
+  MAV_PARAM_EXT_TYPE,
   PARAM_EXT_ACK_RESULT,
   type CameraParamInboundPacket,
   type CameraParamOutboundMessageName,
@@ -60,6 +63,16 @@ describe('fetchCameraDefinitionXml', () => {
     expect(result.model).toBe('CamX');
     expect(result.version).toBe('3');
     expect(result.xml).toContain('<mavlinkcamera>');
+  });
+
+  it('round-trips binary PARAM_EXT values across MAV_PARAM_EXT_TYPE variants', () => {
+    expect(decodeParamExtValue(encodeParamExtValue(255, MAV_PARAM_EXT_TYPE.UINT8), MAV_PARAM_EXT_TYPE.UINT8)).toBe(255);
+    expect(decodeParamExtValue(encodeParamExtValue(-1234, MAV_PARAM_EXT_TYPE.INT16), MAV_PARAM_EXT_TYPE.INT16)).toBe(-1234);
+    expect(decodeParamExtValue(encodeParamExtValue(100000, MAV_PARAM_EXT_TYPE.UINT32), MAV_PARAM_EXT_TYPE.UINT32)).toBe(100000);
+    expect(decodeParamExtValue(encodeParamExtValue(-987654, MAV_PARAM_EXT_TYPE.INT64), MAV_PARAM_EXT_TYPE.INT64)).toBe(-987654);
+    expect(decodeParamExtValue(encodeParamExtValue(3.5, MAV_PARAM_EXT_TYPE.REAL32), MAV_PARAM_EXT_TYPE.REAL32)).toBeCloseTo(3.5, 5);
+    expect(decodeParamExtValue(encodeParamExtValue(1.23456789, MAV_PARAM_EXT_TYPE.REAL64), MAV_PARAM_EXT_TYPE.REAL64)).toBeCloseTo(1.23456789, 8);
+    expect(decodeParamExtValue(encodeParamExtValue('hello', MAV_PARAM_EXT_TYPE.CUSTOM), MAV_PARAM_EXT_TYPE.CUSTOM)).toBe('hello');
   });
 
   it('blocks non-http/https schemes and SSRF private/loopback/metadata targets by default', async () => {

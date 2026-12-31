@@ -1316,6 +1316,23 @@ export class LocalApiServer {
         }
         return;
       }
+      if (method === 'POST' && p === '/api/sik/radio/read-remote') {
+        const body = z.strictObject({
+          port: z.string().min(1).max(256),
+          baudRate: z.number().int().min(1200).max(921600).optional(),
+        }).parse(await this.readJsonBody(req));
+        if (this.gcs.connections.serialInUse(body.port)) {
+          throw new GcsError('CONFLICT', `Serial port '${body.port}' is held by an active telemetry link.`);
+        }
+        const sp = createDefaultSerialPort({ id: 'sik-rt', type: 'serial', path: body.port, baudRate: body.baudRate ?? 57600 });
+        const transport = new SikAtTransport(sp);
+        try {
+          this.sendJson(res, 200, await transport.readRemoteRadioConfig());
+        } finally {
+          await transport.close().catch(() => undefined);
+        }
+        return;
+      }
       if (method === 'POST' && p === '/api/sik/radio/apply') {
         const sikSettingsSchema = z.strictObject({
           netId: z.number().int().min(0).max(499),
@@ -1951,7 +1968,10 @@ export class LocalApiServer {
       if (method === 'GET' && p === '/api/vehicles') {
         this.sendJson(res, 200, {
           activeVehicleKey: this.gcs.vehicles.getActiveVehicle()?.identity.vehicleKey ?? null,
-          vehicles: this.gcs.vehicles.listVehicles(),
+          vehicles: this.gcs.vehicles.listVehicles().map((v) => {
+            const uid = this.gcs.vehicles.getHardwareIds(v.identity.vehicleKey).join(':');
+            return uid ? { ...v, hardwareUid: uid } : v;
+          }),
         });
         return;
       }

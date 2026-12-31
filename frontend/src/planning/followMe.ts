@@ -6,6 +6,8 @@ export interface OperatorFix {
   lonDeg: number;
   /** horizontal accuracy radius in metres; null/undefined = unknown */
   accuracyM?: number | null;
+  /** operator altitude in metres (ellipsoid/MSL as reported by geolocation); null/undefined = unknown */
+  altitudeM?: number | null;
   timestampMs: number | null;
   source: string;
 }
@@ -173,6 +175,10 @@ export function startOperatorPositionWatch(
           latDeg: position.coords.latitude,
           lonDeg: position.coords.longitude,
           accuracyM: position.coords.accuracy,
+          altitudeM:
+            typeof position.coords.altitude === 'number' && Number.isFinite(position.coords.altitude)
+              ? position.coords.altitude
+              : null,
           timestampMs: Number.isFinite(position.timestamp) ? Math.floor(position.timestamp) : Date.now(),
           source: 'browser-gnss',
         });

@@ -102,7 +102,7 @@ export class DroneCanNodeRegistry {
   } = {}): {
     directSlcan: 'available' | 'unavailable';
     autopilotMediated: 'available' | 'unavailable';
-    liveParameterEditing: 'single-frame-only' | 'unavailable';
+    liveParameterEditing: 'available' | 'unavailable';
     note: string;
   } {
     const direct = opts.directSlcanAvailable ? 'available' : 'unavailable';
@@ -110,10 +110,10 @@ export class DroneCanNodeRegistry {
     return {
       directSlcan: direct,
       autopilotMediated: mediated,
-      liveParameterEditing: direct === 'available' ? 'single-frame-only' : 'unavailable',
+      liveParameterEditing: direct === 'available' ? 'available' : 'unavailable',
       note:
         direct === 'available'
-          ? 'SLCAN discovery and single-frame param.GetSet endpoints are mounted (/api/dronecan/slcan/*); multi-frame param.GetSet and physical hardware testing remain pending.'
+          ? 'SLCAN discovery and single-/multi-frame param.GetSet endpoints are mounted (/api/dronecan/slcan/*); physical hardware testing remains pending.'
           : 'Live DroneCAN SLCAN routes are mounted (/api/dronecan/slcan/*) when an isolated SLCAN adapter is provided; autopilot-mediated editing is unavailable.',
     };
   }

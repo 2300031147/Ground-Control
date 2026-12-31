@@ -192,7 +192,10 @@ export default function FlightPanel({ flightCommands, controller, snap, online, 
     const tick = async () => {
       const fixNow = followFixRef.current;
       const ev = evaluateFollowMe({ fix: fixNow, nowMs: Date.now() });
-      const altNow = followAltRef.current;
+      const altNow =
+        fixNow && typeof fixNow.altitudeM === 'number' && Number.isFinite(fixNow.altitudeM)
+          ? fixNow.altitudeM
+          : followAltRef.current;
       if (!ev.canStart || !fixNow || altNow == null) {
         if (!stopped) {
           stopped = true;

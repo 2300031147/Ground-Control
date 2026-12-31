@@ -56,6 +56,7 @@ export default function CameraPoiPanel({
   const [cameraXmlValues, setCameraXmlValues] = useState<Record<string, string>>({});
   const [liveCamParams, setLiveCamParams] = useState<Array<{ paramId: string; paramValue: string; paramType: number }>>([]);
   const [showAllCameraControls, setShowAllCameraControls] = useState(false);
+  const [streamId, setStreamId] = useState(0);
   const [angles, setAngles] = useState({ pitchDeg: 0, yawDeg: 0 });
   const [poi, setPoi] = useState({ latDeg: NaN, lonDeg: NaN, altM: NaN });
 
@@ -73,12 +74,24 @@ export default function CameraPoiPanel({
       setCameraXmlValues({});
       setLiveCamParams([]);
       setShowAllCameraControls(false);
+      setStreamId(0);
       setAngles({ pitchDeg: 0, yawDeg: 0 });
       setPoi({ latDeg: NaN, lonDeg: NaN, altM: NaN });
     }
   }, [sessionKey]);
 
-  const camInfoRaw = current(snap?.cameraInformation);
+  const pickByComp = (byComp: Record<string, any> | undefined, scalar: any) => {
+    if (byComp && Object.keys(byComp).length > 0) {
+      return current(byComp[String(cameraTarget)]) ?? (cameraTarget === 1 ? current(scalar) : null);
+    }
+    return cameraTarget === 1 ? current(scalar) : null;
+  };
+  const camInfoRaw = pickByComp(snap?.cameraInformationByComp, snap?.cameraInformation);
+  const camSettingsRaw = pickByComp(snap?.cameraSettingsByComp, snap?.cameraSettings);
+  const camCaptureRaw = pickByComp(snap?.cameraCaptureStatusByComp, snap?.cameraCaptureStatus);
+  const componentStreams = Object.values(snap?.videoStreams ?? {})
+    .map((m: any) => current(m))
+    .filter((v: any) => v && (v.compId === undefined || v.compId === cameraTarget || cameraTarget === 1));
   const parsedCam = camInfoRaw ? parseCameraInfoSnapshot(camInfoRaw) : null;
   const camDef = parsedCam?.definition ?? null;
   const camCaps = camDef ? capabilitiesFromDefinition(camDef) : null;
@@ -201,8 +214,21 @@ export default function CameraPoiPanel({
       {canFocus && action('Autofocus', 'camera/lens', { setting: 'autofocus', percent: 0 })}
       <div className="tool-row">
         {canPhoto && action('Photo', 'camera/capture', { totalImages: 1 })}
-        {canVideo && action('Record', 'camera/video/start')}
-        {canVideo && action('Stop', 'camera/video/stop')}
+        {canVideo && (
+          <label>
+            Stream ID{' '}
+            <select value={streamId} onChange={(e) => setStreamId(+e.target.value)}>
+              <option value={0}>All / default (0)</option>
+              {componentStreams.map((vs: any) => (
+                <option key={`${vs.compId ?? cameraTarget}:${vs.streamId}`} value={vs.streamId}>
+                  {vs.name || `Stream ${vs.streamId}`} ({vs.compId ?? cameraTarget}:{vs.streamId})
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {canVideo && action('Record', 'camera/video/start', { streamId })}
+        {canVideo && action('Stop', 'camera/video/stop', { streamId })}
       </div>
       {canPhoto && (
         <>
@@ -390,6 +416,11 @@ export default function CameraPoiPanel({
                         if (!confirm(`Write camera param ${p.name}=${val} to component ${cameraTarget} on ${id}?`))
                           return;
                         const match = liveCamParams.find((lp) => lp.paramId === p.name);
+                        const xmlTypeToMav: Record<string, number> = {
+                          uint8: 1, int8: 2, uint16: 3, int16: 4, uint32: 5, int32: 6,
+                          uint64: 7, int64: 8, float: 9, double: 10, string: 11,
+                        };
+                        const paramType = match?.paramType ?? xmlTypeToMav[String(p.type).toLowerCase()];
                         const res = await apiFetch<{ accepted: boolean; status: string; readbackValue?: string }>(
                           '/api/camera/params/set',
                           {
@@ -399,7 +430,7 @@ export default function CameraPoiPanel({
                               targetCompId: cameraTarget,
                               paramId: p.name,
                               paramValue: val,
-                              ...(match ? { paramType: match.paramType } : {}),
+                              ...(paramType !== undefined ? { paramType } : {}),
                               verifyReadback: true,
                               auth,
                             }),
@@ -446,9 +477,11 @@ export default function CameraPoiPanel({
       <pre>
         {JSON.stringify(
           {
-            camera: current(snap?.cameraInformation),
-            settings: current(snap?.cameraSettings),
-            capture: current(snap?.cameraCaptureStatus),
+            targetCompId: cameraTarget,
+            camera: camInfoRaw,
+            settings: camSettingsRaw,
+            capture: camCaptureRaw,
+            streams: componentStreams,
             gimbal: current(snap?.gimbalDeviceInfo),
           },
           null,

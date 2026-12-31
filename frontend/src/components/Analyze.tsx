@@ -12,6 +12,7 @@ import {
 import { buildKmz, extractTrajectoryPoints } from '../planning/kmzExport.ts';
 import { saveBytes } from '../api/browserFiles.ts';
 import { resolveLogExtension } from '../planning/logFormat.ts';
+import { planLocalRetention } from '../planning/logRetention.ts';
 import { buildExtractionExport, type RecordedMessage } from '../planning/logExtraction.ts';
 import {
   interpolatePosition,
@@ -226,11 +227,61 @@ function Files({ id }: { id: string }) {
     </Section>
   );
 }
-function Logs({ id, firstSeenAtMs }: { id: string; firstSeenAtMs?: number }) {
+function Logs({ id, firstSeenAtMs, retainLocal }: { id: string; firstSeenAtMs?: number; retainLocal?: boolean }) {
   const [logs, set] = useState<import('../contracts.ts').LogEntry[]>([]),
+    [pinnedIds, setPinnedIds] = useState<Set<number>>(() => new Set()),
+    [maxCountText, setMaxCountText] = useState(''),
+    [maxAgeDaysText, setMaxAgeDaysText] = useState(''),
     { run, feedback } = useTask();
+  const maxCount = maxCountText.trim() !== '' && /^\d+$/.test(maxCountText.trim()) ? Number(maxCountText.trim()) : null;
+  const maxAgeDays = maxAgeDaysText.trim() !== '' && Number.isFinite(Number(maxAgeDaysText)) && Number(maxAgeDaysText) >= 0 ? Number(maxAgeDaysText) : null;
+  const retentionPlan = useMemo(
+    () =>
+      planLocalRetention(
+        logs.map((l) => ({
+          id: String(l.id),
+          savedAtMs: l.timeUtc > 0 ? l.timeUtc * 1000 : Date.now(),
+          sizeBytes: l.sizeBytes,
+          pinned: pinnedIds.has(l.id),
+        })),
+        {
+          retainLocal,
+          maxCount,
+          maxAgeMs: maxAgeDays !== null ? maxAgeDays * 86_400_000 : null,
+        },
+      ),
+    [logs, pinnedIds, retainLocal, maxCount, maxAgeDays],
+  );
+  const reviewIdSet = useMemo(() => new Set(retentionPlan.candidatesForReview.map((x) => x.id)), [retentionPlan]);
+  const togglePin = (logId: number) =>
+    setPinnedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(logId)) next.delete(logId);
+      else next.add(logId);
+      return next;
+    });
   return (
     <Section>
+      <p>
+        Local retention preference: <strong>{retainLocal === false ? 'Review old copies' : 'Retain all'}</strong>.
+        Onboard and local logs are never auto-deleted (autoDelete: {String(retentionPlan.autoDelete)}).
+      </p>
+      <div className="tool-row">
+        <label>
+          Keep newest (review hint)
+          <input type="number" min={0} placeholder="All" value={maxCountText} onChange={(e) => setMaxCountText(e.target.value)} />
+        </label>
+        <label>
+          Max age days (review hint)
+          <input type="number" min={0} placeholder="Any" value={maxAgeDaysText} onChange={(e) => setMaxAgeDaysText(e.target.value)} />
+        </label>
+        {logs.length > 0 && (
+          <span>
+            Keep: {retentionPlan.keep.length} · Pinned: {retentionPlan.protectedIds.length} · Review candidates:{' '}
+            {retentionPlan.candidatesForReview.length}
+          </span>
+        )}
+      </div>
       <button
         onClick={() =>
           run(async () => {
@@ -257,7 +308,11 @@ function Logs({ id, firstSeenAtMs }: { id: string; firstSeenAtMs?: number }) {
       </button>
       {logs.map((l) => (
         <div className="tool-row" key={l.id}>
+          <label>
+            <input type="checkbox" checked={pinnedIds.has(l.id)} onChange={() => togglePin(l.id)} /> Pin
+          </label>
           Log {l.id} · {l.sizeBytes} bytes
+          {reviewIdSet.has(String(l.id)) ? ' · [Review candidate]' : ''}
           {['summary', 'samples', 'download'].map((k) => (
             <button
               key={k}
@@ -902,6 +957,67 @@ function UnifiedLogs({ id }: { id: string }) {
                 Cursor at (ms):
                 <input type="number" value={cursorMs} onChange={(e) => setCursorMs(e.target.value)} />
               </label>
+              {logPositions.length >= 2 && (() => {
+                const lats = logPositions.map((p) => p.lat);
+                const lons = logPositions.map((p) => p.lon);
+                const minLat = Math.min(...lats), maxLat = Math.max(...lats);
+                const minLon = Math.min(...lons), maxLon = Math.max(...lons);
+                const spanLat = Math.max(1e-6, maxLat - minLat);
+                const spanLon = Math.max(1e-6, maxLon - minLon);
+                const mapW = 320, mapH = 140, pad = 10;
+                const toX = (lon: number) => pad + ((lon - minLon) / spanLon) * (mapW - 2 * pad);
+                const toY = (lat: number) => mapH - pad - ((lat - minLat) / spanLat) * (mapH - 2 * pad);
+                const pts = logPositions.map((p) => `${toX(p.lon).toFixed(1)},${toY(p.lat).toFixed(1)}`).join(' ');
+                const tMin = logPositions[0]!.tMs;
+                const tMax = logPositions[logPositions.length - 1]!.tMs;
+                return (
+                  <div>
+                    <svg
+                      role="img"
+                      aria-label="Flight log track"
+                      width={mapW}
+                      height={mapH}
+                      viewBox={`0 0 ${mapW} ${mapH}`}
+                      style={{ background: 'rgba(15,23,42,0.7)', borderRadius: 6, marginTop: 6, cursor: 'pointer' }}
+                      onClick={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const cx = e.clientX - rect.left;
+                        const cy = e.clientY - rect.top;
+                        let nearest = logPositions[0]!;
+                        let bestD = Infinity;
+                        for (const p of logPositions) {
+                          const d = (toX(p.lon) - cx) ** 2 + (toY(p.lat) - cy) ** 2;
+                          if (d < bestD) { bestD = d; nearest = p; }
+                        }
+                        setCursorMs(String(Math.round(nearest.tMs)));
+                      }}
+                    >
+                      <polyline fill="none" stroke="#38bdf8" strokeWidth={1.5} points={pts} />
+                      {cursorPosition && (
+                        <circle
+                          cx={toX(cursorPosition.lon)}
+                          cy={toY(cursorPosition.lat)}
+                          r={4.5}
+                          fill="#f59e0b"
+                          stroke="#0f172a"
+                          strokeWidth={1.5}
+                        />
+                      )}
+                    </svg>
+                    {tMax > tMin && (
+                      <input
+                        aria-label="Track timeline scrubber"
+                        type="range"
+                        min={tMin}
+                        max={tMax}
+                        step={Math.max(1, (tMax - tMin) / 200)}
+                        value={Number.isFinite(cursorT) && cursorMs !== '' ? Math.min(tMax, Math.max(tMin, cursorT)) : tMin}
+                        onChange={(e) => setCursorMs(e.target.value)}
+                      />
+                    )}
+                  </div>
+                );
+              })()}
               {Number.isFinite(cursorT) && cursorMs !== '' && (
                 <small>
                   {' '}
@@ -1123,9 +1239,10 @@ interface AnalyzeProps {
   stop: any;
   controller: Vehicle | null | undefined;
   snapshot: Snapshot | null;
+  retainLocal?: boolean;
 }
 
-export default function Analyze({ id, records, start, stop, controller, snapshot }: AnalyzeProps) {
+export default function Analyze({ id, records, start, stop, controller, snapshot, retainLocal }: AnalyzeProps) {
   return (
     <ToolPage title="Analyze" tabs={tabs}>
       {(tab: string) => {
@@ -1155,7 +1272,7 @@ export default function Analyze({ id, records, start, stop, controller, snapshot
         if (!id) return <p>Connect a vehicle first.</p>;
         if (tab === 'inspect') return <Inspector id={id} />;
         if (tab === 'files') return <Files id={id} />;
-        if (tab === 'logs') return <Logs id={id} firstSeenAtMs={controller?.firstSeenAtMs} />;
+        if (tab === 'logs') return <Logs id={id} firstSeenAtMs={controller?.firstSeenAtMs} retainLocal={retainLocal} />;
         if (tab === 'unified') return <UnifiedLogs id={id} />;
         return <Report id={id} tab={tab} />;
       }}

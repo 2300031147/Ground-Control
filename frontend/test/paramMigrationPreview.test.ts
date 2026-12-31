@@ -33,7 +33,9 @@ test('preview actions: rename, removed, unit-changed, uncertain, unchanged', () 
   assert.equal(byName.get('BROKEN_RENAME')?.action, 'uncertain');
   assert.equal(byName.get('TRIM_ARSPD_CM')?.action, 'unit-changed');
   assert.equal(byName.get('FRAME_CLASS')?.action, 'uncertain');
-  assert.equal(byName.get('WP_RADIUS')?.action, 'unchanged');
+  assert.equal(byName.get('WP_RADIUS')?.action, 'uncertain');
+  assert.equal(byName.get('WP_RADIUS')?.autoAppliable, false);
+  assert.equal(byName.get('WP_RADIUS')?.requiresApproval, true);
   assert.equal(byName.get('BRAND_NEW')?.action, 'unchanged');
   // Rename target consumed: NEW_PARAM must not also appear as added row.
   assert.equal(rows.filter((r) => r.name === 'NEW_PARAM').length, 0);
@@ -41,7 +43,7 @@ test('preview actions: rename, removed, unit-changed, uncertain, unchanged', () 
     if (row.action !== 'unchanged') { assert.equal(row.requiresApproval, true); assert.equal(row.autoAppliable, false); }
   const summary = summarizeMigrationPreview(rows);
   assert.equal(summary.total, rows.length);
-  assert.equal(summary.uncertain, 2);
+  assert.equal(summary.uncertain, 3);
   assert.equal(summary.rename, 1);
 });
 

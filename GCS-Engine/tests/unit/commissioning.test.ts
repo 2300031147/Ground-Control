@@ -122,12 +122,69 @@ it('gates pilot-started tuning by session, flight state, firmware and applicatio
     expect.objectContaining({ command: 212, params: [1, 0], idempotent: false }),
   );
 });
-import { actuatorValues } from '../../src/api/actuators.js';
+import { actuatorValues, px4ControlAllocation } from '../../src/api/actuators.js';
 it('keeps plus airframe templates specific to ArduCopter', () => {
   for (const [index, preset] of (['hexaPlus', 'octaPlus', 'octaQuadPlus'] as const).entries()) {
     expect(actuatorValues({ kind: 'airframe', preset }, true)).toEqual({ FRAME_CLASS: index + 2, FRAME_TYPE: 0 });
     expect(() => actuatorValues({ kind: 'airframe', preset }, false)).toThrow();
   }
+});
+it('maps PX4 dynamic control allocation, PWM reverse, and DShot settings', () => {
+  const parsed = px4ControlAllocation.parse({
+    kind: 'px4ControlAllocation',
+    caAirframe: 1,
+    controlSurfaces: [{ index: 0, type: 1, trqR: 0.5, fail: -0.25 }],
+    pwmRev: [{ bank: 'MAIN', channel: 1, reversed: true }],
+    dshot: { config: 4, bidirEn: true, min: 0.055 },
+  });
+  const mapped = actuatorValues(parsed, false);
+  expect(mapped).toMatchObject({
+    CA_AIRFRAME: 1,
+    CA_SV_CS_COUNT: 1,
+    CA_SV_CS0_TYPE: 1,
+    CA_SV_CS0_TRQ_R: 0.5,
+    CA_SV_CS0_FAIL: -0.25,
+    PWM_MAIN_REV1: 1,
+    DSHOT_CONFIG: 4,
+    DSHOT_BIDIR_EN: 1,
+  });
+  expect(mapped.DSHOT_MIN).toBeCloseTo(0.055, 5);
+  expect(() => px4ControlAllocation.parse({ kind: 'px4ControlAllocation' })).toThrow();
+  expect(() =>
+    actuatorValues(
+      { kind: 'px4ControlAllocation', pwmRev: [{ bank: 'MAIN', channel: 1, reversed: true }, { bank: 'MAIN', channel: 1, reversed: false }] },
+      false,
+    ),
+  ).toThrow();
+  expect(() => actuatorValues({ kind: 'px4ControlAllocation', caAirframe: 0 }, true)).toThrow();
+});
+it('rejects duplicate non-motor output functions while allowing disabled (0) and passthrough (1)', () => {
+  expect(() =>
+    actuatorValues(
+      {
+        kind: 'outputs',
+        outputs: [
+          { bank: 'SERVO', channel: 1, functionId: 7, min: 1000, max: 2000, trim: 1500 },
+          { bank: 'SERVO', channel: 2, functionId: 7, min: 1000, max: 2000, trim: 1500 },
+        ],
+      },
+      true,
+    ),
+  ).toThrow(/Duplicate output function/);
+  expect(
+    actuatorValues(
+      {
+        kind: 'outputs',
+        outputs: [
+          { bank: 'SERVO', channel: 1, functionId: 0, min: 1000, max: 2000, trim: 1500 },
+          { bank: 'SERVO', channel: 2, functionId: 0, min: 1000, max: 2000, trim: 1500 },
+          { bank: 'SERVO', channel: 3, functionId: 1, min: 1000, max: 2000, trim: 1500 },
+          { bank: 'SERVO', channel: 4, functionId: 1, min: 1000, max: 2000, trim: 1500 },
+        ],
+      },
+      true,
+    ),
+  ).toMatchObject({ SERVO1_FUNCTION: 0, SERVO2_FUNCTION: 0, SERVO3_FUNCTION: 1, SERVO4_FUNCTION: 1 });
 });
 import { crc32 } from 'node:zlib';
 it('inspects DFU suffix and memory ranges without granting a flash ticket', () => {

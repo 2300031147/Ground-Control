@@ -205,6 +205,21 @@ export class SikAtTransport {
     }
   }
 
+  /** Read paired remote radio firmware version (`RTI`) and S-register settings (`RTI5`). */
+  async readRemoteRadioConfig(): Promise<SikRadioConfigRead> {
+    const alreadyInMode = this.inCommandMode;
+    if (!alreadyInMode) {
+      await this.enterCommandMode();
+    }
+    try {
+      return await this.readRadioConfigInMode('RT');
+    } finally {
+      if (!alreadyInMode) {
+        await this.exitCommandMode();
+      }
+    }
+  }
+
   /**
    * Validate both endpoints, enter command mode, apply changed `ATS<n>=<val>`
    * registers, verify readback via `ATI5`, save with `AT&W` ONLY on exact match,
@@ -377,24 +392,26 @@ export class SikAtTransport {
     return result!;
   }
 
-  private async readRadioConfigInMode(): Promise<SikRadioConfigRead> {
+  private async readRadioConfigInMode(prefix: 'AT' | 'RT' = 'AT'): Promise<SikRadioConfigRead> {
+    const infoCmd = prefix + 'I';
+    const dumpCmd = prefix + 'I5';
     this.rxBuffer = '';
-    await this.writeRaw('ATI\r');
+    await this.writeRaw(infoCmd + '\r');
     const atiLines = await this.readLines({
       expectOk: false,
-      echoCommand: 'ATI',
+      echoCommand: infoCmd,
       timeoutMs: this.commandTimeoutMs,
-      context: 'reading SiK version (ATI)',
+      context: `reading SiK version (${infoCmd})`,
     });
     const rawVersion = atiLines.filter((l) => l !== 'OK').join('\n').trim();
 
     this.rxBuffer = '';
-    await this.writeRaw('ATI5\r');
+    await this.writeRaw(dumpCmd + '\r');
     const ati5Lines = await this.readLines({
       expectOk: false,
-      echoCommand: 'ATI5',
+      echoCommand: dumpCmd,
       timeoutMs: this.commandTimeoutMs,
-      context: 'reading SiK S-register dump (ATI5)',
+      context: `reading SiK S-register dump (${dumpCmd})`,
     });
     const rawDump = ati5Lines.filter((l) => l !== 'OK').join('\n').trim();
     const settings = parseSikAtDump(rawDump);

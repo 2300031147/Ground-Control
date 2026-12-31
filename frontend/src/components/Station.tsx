@@ -194,10 +194,12 @@ function Maps({ pack, change }: { pack: string; change: any }) {
   );
 }
 function Video({
+  id,
   settings,
   source,
   setSource,
 }: {
+  id?: string | null;
   settings: Fields;
   source: string;
   setSource: (value: string) => void;
@@ -206,6 +208,8 @@ function Video({
     { data } = useRead('video', 2000),
     deps = useRead('video/dependencies', 30000);
   const [uri, set] = useState(source || 'udp://0.0.0.0:' + settings.port),
+    [componentId, setComponentId] = useState(100),
+    [streamId, setStreamId] = useState(0),
     [image, show] = useState('');
   const ffmpegFound = deps.data?.ffmpeg?.found;
   const ffprobeFound = deps.data?.ffprobe?.found;
@@ -224,6 +228,16 @@ function Video({
       )}
       {/^(udp|rtsp):/.test(source) && <VideoFrames key={source} uri={source} lowLatency={settings.lowLatency === true} />}
       <input value={uri} onChange={(e) => set(e.target.value)} aria-label="Video URL" />
+      <div className="tool-row">
+        <label>
+          Camera component
+          <input type="number" min={1} max={255} value={componentId} onChange={(e) => setComponentId(+e.target.value)} />
+        </label>
+        <label>
+          Stream ID
+          <input type="number" min={0} max={255} value={streamId} onChange={(e) => setStreamId(+e.target.value)} />
+        </label>
+      </div>
       <div className="tool-row">
         <button
           onClick={() =>
@@ -250,7 +264,19 @@ function Video({
         >
           Snapshot
         </button>
-        <button onClick={() => run(() => station('video/start', { uri, format: settings.format }))}>
+        <button
+          onClick={() =>
+            run(() =>
+              station('video/start', {
+                uri,
+                format: settings.format,
+                ...(id ? { vehicleKey: id } : {}),
+                componentId,
+                streamId,
+              }),
+            )
+          }
+        >
           Record {settings.format}
         </button>
       </div>
@@ -260,7 +286,9 @@ function Video({
           key={r.streamSessionId}
           onClick={() => run(() => station('video/stop', { id: r.streamSessionId }))}
         >
-          Stop · {r.outputPath}
+          Stop · {r.vehicleKey ? `${r.vehicleKey} ` : ''}
+          {r.componentId !== undefined ? `(${r.componentId}:${r.streamId ?? 0}) ` : ''}
+          {r.outputPath}
         </button>
       ))}
       {feedback}
@@ -543,10 +571,19 @@ function Receiver() {
     </Section>
   );
 }
-function Identity({ id, remoteIdPrefs }: { id: string; remoteIdPrefs?: Fields }) {
+function Identity({ id, sessionKey, remoteIdPrefs }: { id: string; sessionKey?: string | null; remoteIdPrefs?: Fields }) {
   const { data } = useRead(endpoint(id, 'remote-id'), 2000),
     { run, feedback } = useTask();
-  const [form, set] = useState({ targetComponent: 236, operatorId: '', description: '' });
+  const [form, set] = useState({
+    targetComponent: 236,
+    operatorId: '',
+    description: '',
+    uasId: '',
+    idType: 1,
+    uaType: 2,
+    categoryEu: 0,
+    classEu: 0,
+  });
   const [fixedPos, setFixedPos] = useState({ latitude: NaN, longitude: NaN, altitudeGeoM: NaN });
   // Task 084/108: the saved operator-location-source preference drives the
   // ODID operator location type (1 = live GNSS, 2 = fixed) and which
@@ -566,6 +603,7 @@ function Identity({ id, remoteIdPrefs }: { id: string; remoteIdPrefs?: Fields })
     <Section title="Remote ID messages">
       <Broadcast
         id={id}
+        sessionKey={sessionKey}
         form={form}
         locationSource={locationSource}
         fixedPosition={locationSource === 'fixed' ? fixedPos : undefined}
@@ -621,9 +659,14 @@ function Identity({ id, remoteIdPrefs }: { id: string; remoteIdPrefs?: Fields })
               altitudeGeoM = fix.coords.altitude!;
               fixMs = Math.floor(fix.timestamp);
             }
+            const uasId = form.uasId.trim();
             return vehicle(id, 'remote-id/send', {
-              ...form,
+              targetComponent: Number(form.targetComponent),
+              operatorId: form.operatorId,
               description: form.description || undefined,
+              ...(uasId ? { basic: { idType: Number(form.idType), uaType: Number(form.uaType), uasId } } : {}),
+              categoryEu: Number(form.categoryEu) || 0,
+              classEu: Number(form.classEu) || 0,
               auth,
               confirmBroadcast: true,
               locationType,
@@ -1074,6 +1117,7 @@ interface StationProps {
   selectLogFolder: any;
   transferStatus: any;
   family: string;
+  sessionKey?: string | null;
   id: string | null;
   prefs: Fields;
   setPrefs: (settings: Fields, section?: string) => void;
@@ -1090,6 +1134,7 @@ export default function Station({
   selectLogFolder,
   transferStatus,
   family,
+  sessionKey,
   id,
   prefs,
   setPrefs,
@@ -1147,7 +1192,7 @@ export default function Station({
               <StationDevices tab={tab} settings={settings} id={id} />
             )}
             {tab === 'gnss' && <Receiver />}
-            {tab === 'video' && <Video {...{ settings, source, setSource }} />}
+            {tab === 'video' && <Video {...{ id, settings, source, setSource }} />}
             {tab === 'maps' && <AreaMap />}
             {tab === 'maps' && <OfflineMaps pack={pack} />}
             {tab === 'maps' && <Maps {...{ pack, change }} />}
@@ -1156,7 +1201,7 @@ export default function Station({
             )}
             {id && tab === 'telemetry' && <Rates id={id} />}
             {id && tab === 'joystick' && <Stick id={id} settings={settings} />}
-            {id && tab === 'remoteId' && <Identity id={id} remoteIdPrefs={settings} />}
+            {id && tab === 'remoteId' && <Identity id={id} sessionKey={sessionKey} remoteIdPrefs={settings} />}
             {tab === 'remoteId' && <RemoteIdLifecycle id={id} remoteIdPrefs={settings} />}
             {tab === 'remoteId' && <Signing />}
             {tab === 'remoteId' && <SecurityEvents />}

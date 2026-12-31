@@ -1,4 +1,4 @@
-import { airframe,px4Airframe,geometry,outputs,actuatorValues } from './actuators.js';
+import { airframe,px4Airframe,geometry,outputs,px4ControlAllocation,actuatorValues } from './actuators.js';
 import { z } from 'zod';
 import type { GcsBackendApi } from './index.js';
 import { GcsError, type VehicleKey } from '../models/index.js';
@@ -7,7 +7,7 @@ import { previewSettings } from './settings.js';
 const channel = z.number().int().min(1).max(18);
 const pwm = z.number().int().min(500).max(2500);
 const request = z.discriminatedUnion('kind', [
-  airframe,px4Airframe,geometry,outputs,
+  airframe,px4Airframe,geometry,outputs,px4ControlAllocation,
   z.strictObject({ kind: z.literal('power'), battery: z.number().int().min(1).max(9),
     measurement: z.enum(['voltage','current']), indicated: z.number().positive(), reference: z.number().positive() }),
   z.strictObject({ kind: z.literal('radio'), roll: channel, pitch: channel, yaw: channel, throttle: channel }),
@@ -26,7 +26,7 @@ export function previewSetup(g: GcsBackendApi, key: VehicleKey, body: unknown) {
   const ap = family === 'ardupilot';
   const values: Record<string,number> = {};
   switch (b.kind) {
-    case 'airframe': case 'px4Airframe': case 'outputs': case 'geometry':
+    case 'airframe': case 'px4Airframe': case 'outputs': case 'geometry': case 'px4ControlAllocation':
       if(b.kind==='airframe'&&![2,3,4,13,14,15,29,35].includes(g.vehicles.getVehicle(key).identity.mavType))
         throw new GcsError('UNSUPPORTED','Select a multicopter for these presets');
       return {...previewSettings(g,key,actuatorValues(b,ap)),requiresRestart:true,

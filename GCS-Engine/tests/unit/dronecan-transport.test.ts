@@ -94,7 +94,16 @@ describe('SLCAN framing codec', () => {
     expect(parseSlcanLine('GARBAGE')).toBeNull();
   });
 
-  it('encodes and decodes single-frame param.GetSet payloads and guards > 7 bytes', () => {
+  it('encodes and decodes single- and multi-frame param.GetSet payloads (incl. int64 and long names)', () => {
+    const reqInt = encodeParamGetSetRequest({ index: 1, value: { type: 'integer', value: 100 } });
+    expect(reqInt.length).toBe(10);
+    expect(reqInt.readBigInt64LE(2)).toBe(100n);
+    const reqLong = encodeParamGetSetRequest({ name: 'CAN_NODE_LONG' });
+    expect(reqLong.subarray(2).toString('utf8')).toBe('CAN_NODE_LONG');
+    const respInt = Buffer.concat([Buffer.from([1]), Buffer.alloc(8), Buffer.from('TEST_INT', 'utf8')]);
+    respInt.writeBigInt64LE(-42n, 1);
+    expect(decodeParamGetSetResponse(respInt)).toEqual({ value: { type: 'integer', value: -42 }, name: 'TEST_INT' });
+    expect(() => encodeParamGetSetRequest({ name: 'A'.repeat(93) })).toThrow(/92 bytes/);
     const readReq = encodeParamGetSetRequest({ index: 5 });
     expect(readReq.length).toBe(2);
     expect(readReq.readUInt16LE(0)).toBe(5);
@@ -104,11 +113,6 @@ describe('SLCAN framing codec', () => {
 
     const realReq = encodeParamGetSetRequest({ index: 7, value: { type: 'real', value: 1.5 } });
     expect(realReq.length).toBe(6);
-
-    // int64 always exceeds 7-byte single-frame limit
-    expect(() => encodeParamGetSetRequest({ index: 1, value: { type: 'integer', value: 100 } })).toThrow(/single-frame/);
-    // Long name exceeds 7-byte single-frame limit
-    expect(() => encodeParamGetSetRequest({ name: 'CAN_NODE_LONG' })).toThrow(/single-frame/);
 
     const resp = Buffer.alloc(5);
     resp[0] = 2; // real

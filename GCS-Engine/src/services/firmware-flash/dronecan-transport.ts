@@ -22,6 +22,8 @@ export const DRONECAN_SVC_PARAM_GET_SET = 11;
 
 /** CRC-16/CCITT-FALSE seed for `uavcan.protocol.GetNodeInfo` (matches `dronecan.ts`). */
 const GET_NODE_INFO_CRC_SEED = 0xd9a7;
+/** CRC-16/CCITT-FALSE seed for `uavcan.protocol.param.GetSet` (signature `0xa7b622f939d1a4d5`). */
+const PARAM_GET_SET_CRC_SEED = 0xfb10;
 const MAX_RX_BUFFER_BYTES = 65_536;
 const MAX_MULTIFRAME_BYTES = 512;
 const MULTIFRAME_TIMEOUT_MS = 1_500;
@@ -275,29 +277,19 @@ export function encodeParamGetSetRequest(input: {
   const header = Buffer.alloc(2);
   header.writeUInt16LE((index & 0x1fff) | ((valueTag & 0x07) << 13), 0);
   const nameBytes = input.name ? Buffer.from(input.name, 'utf8') : Buffer.alloc(0);
-  const payload = Buffer.concat([header, valueBytes, nameBytes]);
-
-  if (payload.length > SINGLE_FRAME_MAX_PAYLOAD) {
-    throw new GcsError(
-      'UNSUPPORTED',
-      `DroneCAN param.GetSet payload (${payload.length} bytes) exceeds 7-byte single-frame limit; multi-frame param.GetSet is not supported`,
-    );
+  if (nameBytes.length > 92) {
+    throw new GcsError('VALIDATION_ERROR', `DroneCAN parameter name exceeds 92 bytes: ${nameBytes.length}`);
   }
+  const payload = Buffer.concat([header, valueBytes, nameBytes]);
   return payload;
 }
 
 /**
- * Decode a single-frame `uavcan.protocol.param.GetSet.Response` payload.
- * Format: 1-byte union tag (`0`=empty, `2`=real float32 LE, `3`=boolean uint8, `4`=string UTF-8),
+ * Decode a `uavcan.protocol.param.GetSet.Response` payload (single- or multi-frame).
+ * Format: 1-byte union tag (`0`=empty, `1`=int64 LE, `2`=real float32 LE, `3`=boolean uint8, `4`=string UTF-8),
  * value bytes, and optional UTF-8 name tail.
  */
 export function decodeParamGetSetResponse(payload: Buffer): { value: DroneCanParamValue; name: string } {
-  if (payload.length > SINGLE_FRAME_MAX_PAYLOAD) {
-    throw new GcsError(
-      'UNSUPPORTED',
-      `DroneCAN param.GetSet response (${payload.length} bytes) exceeds 7-byte single-frame limit`,
-    );
-  }
   if (payload.length === 0) {
     return { value: { type: 'empty' }, name: '' };
   }
@@ -309,10 +301,13 @@ export function decodeParamGetSetResponse(payload: Buffer): { value: DroneCanPar
         name: payload.subarray(1).toString('utf8').replace(/\0+$/, ''),
       };
     case 1:
-      throw new GcsError(
-        'UNSUPPORTED',
-        'Multi-frame int64 param.GetSet response is not supported in single-frame mode',
-      );
+      if (payload.length < 9) {
+        throw new GcsError('PROTOCOL_ERROR', `Truncated int64 param.GetSet response (${payload.length} bytes)`);
+      }
+      return {
+        value: { type: 'integer', value: Number(payload.readBigInt64LE(1)) },
+        name: payload.subarray(9).toString('utf8').replace(/\0+$/, ''),
+      };
     case 2:
       if (payload.length < 5) {
         throw new GcsError('PROTOCOL_ERROR', `Truncated real param.GetSet response (${payload.length} bytes)`);
@@ -588,19 +583,11 @@ export class DroneCanSlcanClient {
   }
 
   private async sendSingleFrameParamGetSet(nodeId: number, payload: Buffer, timeoutMs: number): Promise<Buffer> {
-    if (payload.length > SINGLE_FRAME_MAX_PAYLOAD) {
-      throw new GcsError(
-        'UNSUPPORTED',
-        `DroneCAN param.GetSet payload (${payload.length} bytes) exceeds 7-byte single-frame limit`,
-      );
-    }
     const tid = this.nextTid();
-    const canId = buildDroneCanServiceId(DRONECAN_SVC_PARAM_GET_SET, true, this.selfNodeId, nodeId);
-    const tail = 0x80 | 0x40 | (tid & 0x1f); // SOT=1, EOT=1, toggle=0
-    const frame = Buffer.concat([payload, Buffer.from([tail])]);
+    const lines = canFrames(DRONECAN_SVC_PARAM_GET_SET, true, this.selfNodeId, nodeId, tid, payload);
     const waiterPromise = this.waitForServiceResponse(DRONECAN_SVC_PARAM_GET_SET, nodeId, tid, timeoutMs);
     try {
-      await this.writeRaw(encodeSlcanExtendedFrame(canId, frame));
+      for (const line of lines) await this.writeRaw(line);
       return await waiterPromise;
     } catch (err) {
       this.cancelWaiter(DRONECAN_SVC_PARAM_GET_SET, nodeId, tid);
@@ -767,25 +754,17 @@ export class DroneCanSlcanClient {
     if (isRequest || dstNodeId !== this.selfNodeId) return;
 
     if (serviceId === DRONECAN_SVC_PARAM_GET_SET) {
+      const transferBody =
+        sot && eot && toggle === 0
+          ? payload
+          : this.reassembleMultiFrame(canId, sot, eot, toggle, tid, payload, PARAM_GET_SET_CRC_SEED);
+      if (!transferBody) return;
       const key = this.waiterKey(serviceId, srcNodeId, tid);
       const waiter = this.serviceWaiters.get(key);
-      if (!sot || !eot || toggle !== 0) {
-        if (waiter) {
-          clearTimeout(waiter.timer);
-          this.serviceWaiters.delete(key);
-          waiter.reject(
-            new GcsError(
-              'UNSUPPORTED',
-              'Multi-frame param.GetSet response is not supported in single-frame mode',
-            ),
-          );
-        }
-        return;
-      }
       if (waiter) {
         clearTimeout(waiter.timer);
         this.serviceWaiters.delete(key);
-        waiter.resolve(payload);
+        waiter.resolve(transferBody);
       }
       return;
     }

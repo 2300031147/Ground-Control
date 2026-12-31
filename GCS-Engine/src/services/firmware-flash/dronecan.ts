@@ -2,6 +2,7 @@
 // CRC initializers are the public DSDL signatures folded into CRC-16/CCITT.
 const seeds = new Map([
   [1, 0xd9a7],
+  [11, 0xfb10], // uavcan.protocol.param.GetSet (signature 0xa7b622f939d1a4d5)
   [40, 0x729e],
   [45, 0x14b9],
   [48, 0x2f12],

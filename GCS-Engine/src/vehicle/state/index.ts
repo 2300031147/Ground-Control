@@ -318,9 +318,12 @@ export interface VehicleTelemetrySnapshot {
   rcChannels: NormalizedMeasurement<RcChannelsValue>;
   mountOrientation: NormalizedMeasurement<MountOrientationValue>;
   cameraInformation: NormalizedMeasurement<CameraInformationValue>;
+  cameraInformationByComp?: Record<number, NormalizedMeasurement<CameraInformationValue>>;
   videoStreams: Record<string, NormalizedMeasurement<VideoStreamValue>>;
   cameraSettings: NormalizedMeasurement<CameraSettingsValue>;
+  cameraSettingsByComp?: Record<number, NormalizedMeasurement<CameraSettingsValue>>;
   cameraCaptureStatus: NormalizedMeasurement<CameraCaptureStatusValue>;
+  cameraCaptureStatusByComp?: Record<number, NormalizedMeasurement<CameraCaptureStatusValue>>;
   storageInfo: Record<number, NormalizedMeasurement<StorageInfoValue>>;
   gimbalDeviceInfo: NormalizedMeasurement<GimbalDeviceInfoValue>;
   gimbalAttitude: NormalizedMeasurement<GimbalAttitudeValue>;
@@ -383,6 +386,9 @@ export class VehicleStateContainer {
   public readonly batteries = new Map<number, NormalizedMeasurement<BatteryValue>>();
   public readonly escInfo = new Map<number, NormalizedMeasurement<EscInfoValue>>();
   public readonly escTelemetry = new Map<number, NormalizedMeasurement<EscChannelValue>>();
+  public readonly cameraInformationByComp = new Map<number, NormalizedMeasurement<CameraInformationValue>>();
+  public readonly cameraSettingsByComp = new Map<number, NormalizedMeasurement<CameraSettingsValue>>();
+  public readonly cameraCaptureStatusByComp = new Map<number, NormalizedMeasurement<CameraCaptureStatusValue>>();
   public readonly videoStreams = new Map<string, NormalizedMeasurement<VideoStreamValue>>();
   public readonly storageInfo = new Map<number, NormalizedMeasurement<StorageInfoValue>>();
   public readonly adsbTraffic = new Map<number, NormalizedMeasurement<AdsbVehicleValue>>();
@@ -533,9 +539,12 @@ export class VehicleStateContainer {
       rcChannels: this.withFreshness(this.rcChannels, nowMs),
       mountOrientation: this.withFreshness(this.mountOrientation, nowMs),
       cameraInformation: this.withFreshness(this.cameraInformation, nowMs),
+      cameraInformationByComp: mapRecord(this.cameraInformationByComp),
       videoStreams: mapStringRecord(this.videoStreams),
       cameraSettings: this.withFreshness(this.cameraSettings, nowMs),
+      cameraSettingsByComp: mapRecord(this.cameraSettingsByComp),
       cameraCaptureStatus: this.withFreshness(this.cameraCaptureStatus, nowMs),
+      cameraCaptureStatusByComp: mapRecord(this.cameraCaptureStatusByComp),
       storageInfo: mapRecord(this.storageInfo),
       gimbalDeviceInfo: this.withFreshness(this.gimbalDeviceInfo, nowMs),
       gimbalAttitude: this.withFreshness(this.gimbalAttitude, nowMs),

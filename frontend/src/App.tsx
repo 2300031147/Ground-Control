@@ -500,6 +500,7 @@ export default function App() {
           selectLogFolder={chooseLogFolder}
           transferStatus={transferStatus}
           family={activeVehicle?.identity.firmwareFamily}
+          sessionKey={sessionKey}
           key={String(id) + ':' + activeVehicle?.firstSeenAtMs}
           id={id}
           prefs={prefs}
@@ -514,6 +515,7 @@ export default function App() {
         <Analyze
           controller={activeVehicle}
           snapshot={liveTelemetry}
+          retainLocal={prefs.px4Logs?.retainLocal}
           key={String(id) + ':' + activeVehicle?.firstSeenAtMs}
           id={id}
           records={recordings}

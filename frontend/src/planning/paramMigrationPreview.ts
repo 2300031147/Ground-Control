@@ -79,9 +79,9 @@ export function buildMigrationPreview(
       });
     } else {
       rows.push({
-        name: change.name, action: 'unchanged', requiresApproval: false, autoAppliable: true,
+        name: change.name, action: 'uncertain', requiresApproval: true, autoAppliable: false,
         previousValue: change.previousValue, currentValue: change.currentValue, targetName: null,
-        detail: 'Value changed in current parameters; no rename/unit rule applies.',
+        detail: 'Value changed without a reviewed rename/unit rule; operator review required before applying.',
       });
     }
     void changedNames;

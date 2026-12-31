@@ -528,6 +528,61 @@ function mapAckStatus(result: number): ParamExtAckStatus {
   }
 }
 
+/**
+ * Pack a typed `MAV_PARAM_EXT_TYPE` value into its 128-byte little-endian wire buffer
+ * per MAVLink `PARAM_EXT_SET`/`PARAM_EXT_VALUE` specification (#062).
+ */
+export function encodeParamExtValue(value: number | string, paramType: number): Buffer {
+  const buf = Buffer.alloc(128, 0);
+  if (paramType === MAV_PARAM_EXT_TYPE.CUSTOM || typeof value === 'string' && !Number.isFinite(Number(value))) {
+    const bytes = Buffer.from(String(value), 'utf8');
+    bytes.subarray(0, 128).copy(buf, 0);
+    return buf;
+  }
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) throw new GcsError('VALIDATION_ERROR', `Invalid numeric PARAM_EXT value: ${String(value)}`);
+  switch (paramType) {
+    case MAV_PARAM_EXT_TYPE.UINT8: buf.writeUInt8(n >>> 0 & 0xff, 0); break;
+    case MAV_PARAM_EXT_TYPE.INT8: buf.writeInt8(Math.trunc(n), 0); break;
+    case MAV_PARAM_EXT_TYPE.UINT16: buf.writeUInt16LE(n >>> 0 & 0xffff, 0); break;
+    case MAV_PARAM_EXT_TYPE.INT16: buf.writeInt16LE(Math.trunc(n), 0); break;
+    case MAV_PARAM_EXT_TYPE.UINT32: buf.writeUInt32LE(n >>> 0, 0); break;
+    case MAV_PARAM_EXT_TYPE.INT32: buf.writeInt32LE(Math.trunc(n), 0); break;
+    case MAV_PARAM_EXT_TYPE.UINT64: buf.writeBigUInt64LE(BigInt(Math.trunc(n)), 0); break;
+    case MAV_PARAM_EXT_TYPE.INT64: buf.writeBigInt64LE(BigInt(Math.trunc(n)), 0); break;
+    case MAV_PARAM_EXT_TYPE.REAL32: buf.writeFloatLE(n, 0); break;
+    case MAV_PARAM_EXT_TYPE.REAL64: buf.writeDoubleLE(n, 0); break;
+    default: {
+      const bytes = Buffer.from(String(value), 'utf8');
+      bytes.subarray(0, 128).copy(buf, 0);
+    }
+  }
+  return buf;
+}
+
+/**
+ * Unpack a typed `MAV_PARAM_EXT_TYPE` value from its 128-byte little-endian wire buffer.
+ */
+export function decodeParamExtValue(raw: Uint8Array, paramType: number): number | string {
+  const buf = Buffer.alloc(128, 0);
+  Buffer.from(raw).subarray(0, 128).copy(buf, 0);
+  switch (paramType) {
+    case MAV_PARAM_EXT_TYPE.UINT8: return buf.readUInt8(0);
+    case MAV_PARAM_EXT_TYPE.INT8: return buf.readInt8(0);
+    case MAV_PARAM_EXT_TYPE.UINT16: return buf.readUInt16LE(0);
+    case MAV_PARAM_EXT_TYPE.INT16: return buf.readInt16LE(0);
+    case MAV_PARAM_EXT_TYPE.UINT32: return buf.readUInt32LE(0);
+    case MAV_PARAM_EXT_TYPE.INT32: return buf.readInt32LE(0);
+    case MAV_PARAM_EXT_TYPE.UINT64: return Number(buf.readBigUInt64LE(0));
+    case MAV_PARAM_EXT_TYPE.INT64: return Number(buf.readBigInt64LE(0));
+    case MAV_PARAM_EXT_TYPE.REAL32: return buf.readFloatLE(0);
+    case MAV_PARAM_EXT_TYPE.REAL64: return buf.readDoubleLE(0);
+    case MAV_PARAM_EXT_TYPE.CUSTOM:
+    default:
+      return cleanCString(buf.toString('utf8'));
+  }
+}
+
 export class CameraParamService {
   constructor(private readonly transport: CameraParamTransport) {}
 

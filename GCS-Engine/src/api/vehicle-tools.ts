@@ -217,7 +217,7 @@ export async function vehicleTools(g: GcsBackendApi, k: VehicleKey, method: stri
       const plan = await g.missions.downloadMission(k);
       const vehicle = g.vehicles.getVehicle(k);
       const liveUid = g.vehicles.getHardwareIds(k).join(':') || null;
-      if (b.hardwareUid && liveUid && b.hardwareUid !== liveUid)
+      if (b.hardwareUid && liveUid !== b.hardwareUid)
         throw new GcsError('CONFLICT', 'Physical controller UID does not match the saved mission recovery snapshot.');
       if (vehicle.firstSeenAtMs !== b.firstSeen || !plan.items[b.action] ||
           JSON.stringify(plan.items) !== JSON.stringify(b.items))

@@ -175,9 +175,16 @@ export function buildOsdScreenModels(
         opts.decodedPositions?.[el.enableParam] ??
         opts.decodedPositions?.[`OSD${el.screen}_${el.element}`];
 
+      // Literal ArduPilot OSD{screen}_{element}_X / _Y integer coordinate pairs (no invented bit-packing).
+      const literalX = params[`OSD${el.screen}_${el.element}_X`];
+      const literalY = params[`OSD${el.screen}_${el.element}_Y`];
+
       if (direct && isFiniteCoord(direct.x) && isFiniteCoord(direct.y)) {
         x = Math.trunc(direct.x);
         y = Math.trunc(direct.y);
+      } else if (isFiniteCoord(literalX) && isFiniteCoord(literalY)) {
+        x = Math.trunc(literalX);
+        y = Math.trunc(literalY);
       } else if (el.positionParam && opts.codecs?.[el.positionParam]) {
         const raw = el.rawParams[el.positionParam];
         if (typeof raw === 'number' && Number.isFinite(raw)) {

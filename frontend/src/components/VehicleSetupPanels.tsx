@@ -760,6 +760,28 @@ function PeripheralTransportPanel() {
     }
   }
 
+  async function readRemoteSik() {
+    setBusy(true);
+    setStatus('');
+    setResult(null);
+    try {
+      if (!port.trim()) throw Error('Enter the local SiK radio serial port.');
+      const res = await apiFetch<{ settings?: Record<string, unknown> }>('/api/sik/radio/read-remote', {
+        method: 'POST',
+        body: JSON.stringify({ port: port.trim(), baudRate: baud }),
+      });
+      setResult(res);
+      if (res.settings && typeof res.settings === 'object') {
+        setSikRemoteText(JSON.stringify(res.settings, null, 2));
+      }
+      setStatus('Remote SiK radio configuration read (RTI/RTI5).');
+    } catch (err) {
+      setStatus('Remote SiK error: ' + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function applySik() {
     setBusy(true);
     setStatus('');
@@ -842,6 +864,9 @@ function PeripheralTransportPanel() {
           </button>
           <button type="button" disabled={busy} onClick={() => void readSik()}>
             Read SiK radio (AT)
+          </button>
+          <button type="button" disabled={busy} onClick={() => void readRemoteSik()}>
+            Read remote SiK (RT)
           </button>
         </div>
         <div className="flex flex-wrap items-center gap-2 border-t border-slate-700/60 pt-1.5">

@@ -438,6 +438,36 @@ export function createGcsEngine(
     getSecurityEvents: (limit) => security.getSecurityEvents(limit),
   };
 
+  const persistSigningKeys = () => {
+    try {
+      const entries: Record<string, string> = {};
+      for (const linkId of security.listSigningLinks()) {
+        const key = security.getSigningKey(linkId);
+        if (key && key.length === 32) entries[linkId] = Buffer.from(key).toString('base64');
+      }
+      storage.getConnection()
+        .prepare('INSERT OR REPLACE INTO app_settings(key,value_json,updated_at_ms) VALUES(?,?,?)')
+        .run('security.signing_keys.v1', JSON.stringify(entries), Date.now());
+    } catch {
+      // Storage may not be started yet (e.g. before engine.start() in tests).
+    }
+  };
+  try {
+    const row = storage.getConnection()
+      .prepare('SELECT value_json FROM app_settings WHERE key=?')
+      .get('security.signing_keys.v1') as { value_json?: string } | undefined;
+    if (row?.value_json) {
+      const entries = JSON.parse(row.value_json) as Record<string, string>;
+      for (const [linkId, b64] of Object.entries(entries)) {
+        const key = Buffer.from(b64, 'base64');
+        if (key.length === 32) security.setSigningKey(linkId, key);
+        key.fill(0);
+      }
+    }
+  } catch {
+    // Ignore on uninitialized storage.
+  }
+
   const connectionsApi: ConnectionService = {
     serialInUse:path=>transport.serialInUse(path),
     serialPathForLink:(id)=>{ const c=transport.getLink(id).config; return c.type==='serial' ? c.path : undefined; },
@@ -452,9 +482,9 @@ export function createGcsEngine(
     removeLink: (id) => transport.removeLink(id),
     listLinks: () => transport.listLinks(),
     getLinkStats: (id) => transport.getLink(id).getStats(),
-    setSigningKey: (id, key) => security.setSigningKey(id, key),
+    setSigningKey: (id, key) => { security.setSigningKey(id, key); persistSigningKeys(); },
     signingStatus: () => security.listSigningLinks().map((linkId) => ({ linkId, configured: true })),
-    clearSigningKey: (id) => security.clearSigningKey(id),
+    clearSigningKey: (id) => { security.clearSigningKey(id); persistSigningKeys(); },
   };
 
   const vehiclesApi: VehicleService = {

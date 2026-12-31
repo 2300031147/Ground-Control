@@ -61,6 +61,10 @@ export default function MissionRecoveryPanel({
 }: MissionRecoveryPanelProps) {
   const [recoveryTick, setRecoveryTick] = useState(0);
   const sessionKey = vehicleSessionKey(id, controller?.firstSeenAtMs);
+  const liveHardwareUid =
+    typeof controller?.hardwareUid === 'string' && controller.hardwareUid.trim()
+      ? controller.hardwareUid.trim()
+      : null;
   const fingerprint = missionFingerprint(mission);
   const prior = id ? priorSessionSnapshots(id, sessionKey) : [];
   const latest = prior[0] ?? null;
@@ -77,6 +81,7 @@ export default function MissionRecoveryPanel({
   const assessment = latest ? assessResume(latest, {
     sessionKey: sessionKey ?? '',
     vehicleKey: id ?? undefined,
+    hardwareUid: liveHardwareUid,
     allowPriorSessionForVehicle: true,
     missionItemsHash: fingerprint,
     currentSeq: controllerSeqUi !== null && controllerSeqUi >= 0 && controllerSeqUi < mission.length ? controllerSeqUi : null,
@@ -97,7 +102,7 @@ export default function MissionRecoveryPanel({
         const executed = executedDetails.map((p) => p.command);
         const cam = reconstructCameraState(executedDetails);
         saveMissionSnapshot(localStorage, {
-          vehicleKey: id, sessionKey, missionId: 'fingerprint-' + fingerprint,
+          vehicleKey: id, sessionKey, hardwareUid: liveHardwareUid, missionId: 'fingerprint-' + fingerprint,
           missionItemsHash: fingerprint, lastConfirmedSeq: confirmedSeq,
           savedAtMs: Date.now(), executedCommands: executed,
           executedCommandDetails: executedDetails,
@@ -117,7 +122,13 @@ export default function MissionRecoveryPanel({
                 const latestVehicle = (await gcsApi.vehicles()).vehicles.find((v) => v.identity.vehicleKey === id);
                 if (!controller || !latestVehicle?.identity.trusted || latestVehicle.connectionStatus !== 'connected' || !(latestVehicle.heartbeatAgeMs < 3000) || latestVehicle.firstSeenAtMs !== controller.firstSeenAtMs || latestVehicle.armed !== armed)
                   throw Error('Vehicle state changed. Review before sending.');
-                return vehicle(id!, 'flight/mission/select', { action: idx, firstSeen: controller.firstSeenAtMs, items: mission, auth });
+                return vehicle(id!, 'flight/mission/select', {
+                  action: idx,
+                  firstSeen: controller.firstSeenAtMs,
+                  items: mission,
+                  ...(latest.hardwareUid ? { hardwareUid: latest.hardwareUid } : {}),
+                  auth,
+                });
               })}>Resume at item {assessment.resumeSeq + 1} (explicit confirmation required)</button>
             </div>
       )}

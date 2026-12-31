@@ -92,6 +92,27 @@ describe('Firmware Adapters, Telemetry Semantics & Log Format Readers', () => {
     expect(camSnap.mountOrientation.value?.pitchDeg).toBeCloseTo(-15, 3);
     expect(camSnap.cameraInformation.value?.vendorName).toBe('MockCam');
     expect(camSnap.cameraInformation.value?.resolutionH).toBe(3840);
+    expect(camSnap.cameraInformationByComp?.[1]?.value?.vendorName).toBe('MockCam');
+    const cam2Frame = enc.encode(
+      'CAMERA_INFORMATION',
+      {
+        time_boot_ms: 1220,
+        vendor_name: Array.from(new TextEncoder().encode('CamTwo')),
+        model_name: Array.from(new TextEncoder().encode('Thermal')),
+        firmware_version: 201,
+        focal_length: 12,
+        resolution_h: 640,
+        resolution_v: 512,
+        flags: 1,
+        cam_definition_uri: '',
+      },
+      { sysId: 1, compId: 101 },
+    );
+    applyTelemetryPacket(sessionStub, parser.feed('udp-1', cam2Frame, 1220).packets[0]!);
+    const twoCamSnap = state.snapshot(1230);
+    expect(twoCamSnap.cameraInformationByComp?.[1]?.value?.vendorName).toBe('MockCam');
+    expect(twoCamSnap.cameraInformationByComp?.[101]?.value?.vendorName).toBe('CamTwo');
+    expect(twoCamSnap.cameraInformationByComp?.[101]?.value?.resolutionH).toBe(640);
   });
 
   it('parses ArduPilot DataFlash FMT headers and PX4 ULog headers cleanly', () => {

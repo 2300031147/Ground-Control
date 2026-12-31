@@ -59,6 +59,8 @@ const CALIBRATION_SECTIONS = [
   { id: 'gyro', label: 'Gyro', sub: 'Stationary zero-bias', icon: Gauge },
   { id: 'power', label: 'Power Setup', sub: 'Battery & ESC calibration', icon: BatteryCharging },
   { id: 'motors', label: 'Motors Setup', sub: 'Frame & spin test', icon: Fan },
+  { id: 'helicopter', label: 'Helicopter Setup', sub: 'Swashplate, collective & RSC', icon: Fan },
+  { id: 'submarine', label: 'Submarine Setup', sub: 'Thrusters, depth & leak safety', icon: Compass },
   { id: 'radio', label: 'Radio (RC)', sub: 'Sticks & channel bounds', icon: Radio },
   ...extraSections.slice(3),
   { id: 'parameters', label: 'Parameters', sub: 'List, history & backups', icon: ListFilter },
@@ -195,6 +197,10 @@ export default function CalibrationDashboard({
       (+lowVoltWarn > 0 && +critVoltFail > +lowVoltWarn)
     )
       return onShowToast('Check capacity and voltage thresholds');
+    if (vehicle?.identity.firmwareFamily === 'px4') {
+      save({ BAT1_CAPACITY: battCapacityMah });
+      return;
+    }
     save({ BATT_CAPACITY: battCapacityMah, BATT_LOW_VOLT: lowVoltWarn, BATT_CRT_VOLT: critVoltFail });
   };
   const compassProps = {
@@ -1033,6 +1039,29 @@ export default function CalibrationDashboard({
                       />
                     )}
                   </>
+                )}
+
+                {(section === 'helicopter' || section === 'submarine') && (
+                  <div className="cal-panel-stack">
+                    <div className="cal-header-row">
+                      <div>
+                        <h2 className="cal-title">
+                          {section === 'helicopter' ? 'Helicopter Setup' : 'Submarine Setup'}
+                        </h2>
+                        <p className="cal-desc">
+                          {section === 'helicopter'
+                            ? 'Dedicated helicopter swashplate, collective range, tail, and RSC configuration from reported parameters.'
+                            : 'Dedicated ArduSub frame, thruster allocation, depth/leak sensors, and failsafe configuration from reported parameters.'}
+                        </p>
+                      </div>
+                    </div>
+                    <VehicleSetupPanels
+                      params={Object.fromEntries(Object.entries(setup?.parameters ?? {}).map(([n, r]) => [n, typeof r.value === 'number' ? r.value : undefined]))}
+                      onSave={(values) => save(values)}
+                      vehicleKey={key}
+                      filesDisabled={!ready || active}
+                    />
+                  </div>
                 )}
 
                 {/* 7. RADIO (REMOTE CONTROL) */}
