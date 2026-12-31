@@ -549,6 +549,9 @@ export default function App() {
       ) : activeTab === 'mission' ? (
         <div className="main-workspace">
           <div className="left-control-column">
+            <header className="left-column-header">
+              <h1>Mission Control</h1>
+            </header>
             <div className="left-route-wrap">
               {activeVehicleKey ? (
                 <FlightPanel

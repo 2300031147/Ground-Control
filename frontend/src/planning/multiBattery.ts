@@ -105,3 +105,35 @@ export function evaluateBatteryWrites(
 export function batteryParamName(monitor: Pick<BatteryMonitor, 'family' | 'index'>, suffix: string): string {
   return `${prefixFor(monitor.family, monitor.index)}${suffix}`;
 }
+
+/** Numeric MAVLink battery ids present in a telemetry snapshot, ascending. */
+export function availableBatteryIds(batteries: Readonly<Record<number, unknown>> | undefined | null): number[] {
+  if (!batteries || typeof batteries !== 'object') return [];
+  return Object.keys(batteries)
+    .map((key) => Number(key))
+    .filter(
+      (id) =>
+        Number.isInteger(id) &&
+        id >= 0 &&
+        (batteries as Record<number, unknown>)[id] !== undefined &&
+        (batteries as Record<number, unknown>)[id] !== null,
+    )
+    .sort((a, b) => a - b);
+}
+
+/**
+ * Resolve the battery displayed in the HUD. A remembered choice is kept while
+ * that battery is still reported; otherwise fall back to battery 0, then to the
+ * lowest reported id. Never falls back across families or invents a battery.
+ */
+export function resolveBatterySelection<T>(
+  batteries: Readonly<Record<number, T | undefined>> | undefined | null,
+  preferredId: number | null | undefined,
+): { ids: number[]; selectedId: number | null; measurement: T | null } {
+  const ids = availableBatteryIds(batteries);
+  if (!ids.length) return { ids, selectedId: null, measurement: null };
+  const selectedId =
+    typeof preferredId === 'number' && ids.includes(preferredId) ? preferredId : ids.includes(0) ? 0 : ids[0]!;
+  const measurement = (batteries as Record<number, T | undefined>)[selectedId] ?? null;
+  return { ids, selectedId, measurement };
+}

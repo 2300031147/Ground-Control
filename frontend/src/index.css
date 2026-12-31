@@ -627,6 +627,20 @@ button {
   border-right: 1px solid var(--border-subtle);
 }
 
+.left-column-header {
+  padding: 12px 12px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.left-column-header h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--text-primary);
+}
+
 .left-route-wrap {
   padding: 10px 12px 10px;
   border-bottom: 1px solid var(--border-subtle);
@@ -1926,4 +1940,66 @@ button {
 }
 .controller-scan small[role="alert"] {
   color: #f59e0b;
+}
+
+@media (max-width: 620px) {
+  .main-workspace {
+    flex-direction: column;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  .left-control-column {
+    width: 100%;
+    flex: none;
+    border-right: none;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .left-route-wrap {
+    padding: 8px 10px;
+  }
+  .dock-sidebar {
+    flex: none;
+    max-height: 26vh;
+  }
+  .map-viewport {
+    flex: none;
+    height: 66vh;
+    min-height: 520px;
+  }
+  .map-viewport .terrain-overlay {
+    max-width: calc(100% - 20px);
+  }
+  .map-viewport .hud-bottom-left-dock {
+    left: 8px;
+    bottom: 8px;
+  }
+  .map-viewport .hud-telemetry-card.hud-dock-card {
+    width: min(286px, calc(100cqw - 86px));
+  }
+  .map-viewport .hud-tile-label {
+    white-space: normal;
+  }
+  .map-viewport .hud-chart-card {
+    left: 10px;
+    right: auto;
+    top: 54px;
+    bottom: auto;
+    width: 190px;
+    height: 130px;
+  }
+  .map-viewport .map-controls-stack {
+    top: 150px;
+    right: 8px;
+    transform: none;
+  }
+  .map-viewport .compass-widget {
+    left: auto;
+    right: 8px;
+    top: 345px;
+    bottom: auto;
+    width: 64px;
+  }
+  .map-viewport .map-instrument {
+    width: 128px;
+  }
 }

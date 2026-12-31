@@ -24,6 +24,7 @@ import {
   type ManualConfirmation,
 } from '../planning/preflightChecklist.ts';
 import { vehicleSessionKey } from '../planning/vehicleSession.ts';
+import { resolveBatterySelection } from '../planning/multiBattery.ts';
 import {
   acknowledgeRule,
   evaluateWarningRules,
@@ -41,6 +42,15 @@ import OrbitControlPanel from './flight/OrbitControlPanel.tsx';
 
 const WARNING_RULES_KEY = 'aerovhyn.warningRules.v1';
 const checklistSettingsStorageName = 'aerovhyn.checklistConfig.v1';
+const batterySelectionStorage = 'aerovhyn.batterySelection.v1';
+function loadBatterySelection(): number | null {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(batterySelectionStorage) ?? 'null');
+    return typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 ? raw : null;
+  } catch {
+    return null;
+  }
+}
 function loadChecklistConfig(): ChecklistConfig {
   try {
     const raw: unknown = JSON.parse(localStorage.getItem(checklistSettingsStorageName) ?? 'null');
@@ -175,6 +185,7 @@ export default function FlightPanel({ flightCommands, controller, snap, online, 
   const lastWarningSampleAt = React.useRef<number | null>(null);
   const [confirmations, setConfirmations] = useState<Record<string, ManualConfirmation>>({});
   const [checklistConfig, setChecklistConfig] = useState<ChecklistConfig>(loadChecklistConfig);
+  const [batteryChoice, setBatteryChoice] = useState<number | null>(loadBatterySelection);
   const [wmMetric, setWmMetric] = useState('battery.voltageV');
   const [wmComparator, setWmComparator] = useState<WarningComparator>('<');
   const [wmThreshold, setWmThreshold] = useState('');
@@ -228,9 +239,12 @@ export default function FlightPanel({ flightCommands, controller, snap, online, 
     return () => clearInterval(timer);
   }, [followStreaming, followVehicleKey, sessionKey]);
   const gps = current(snap?.gps?.[0]),
-    bat = current(snap?.batteries?.[0]),
     hud = current(snap?.flight.vfrHud),
     v = current(snap?.vibration);
+  const batteryReadings = snap?.batteries as Record<number, Record<string, any>> | undefined;
+  const batterySelection = resolveBatterySelection(batteryReadings, batteryChoice);
+  const bat = current(batterySelection.measurement);
+  const primaryBat = current(batteryReadings?.[0]) ?? current(batterySelection.measurement);
   const warningMetricValues: { id: string; label: string; value: number | null }[] = [
     { id: 'battery.voltageV', label: 'Battery voltage (V)', value: typeof bat?.voltageV === 'number' ? bat.voltageV : null },
     { id: 'battery.currentA', label: 'Battery current (A)', value: typeof bat?.currentA === 'number' ? bat.currentA : null },
@@ -390,7 +404,7 @@ export default function FlightPanel({ flightCommands, controller, snap, online, 
     ready: !!ready,
     readiness,
     gps: gps ?? null,
-    battery: bat ?? null,
+    battery: primaryBat ?? null,
     evidenceAtMs: snap?.capturedAtMs ?? null,
     systemHealth: snap?.systemHealth,
     estimator: snap?.estimator,
@@ -565,7 +579,35 @@ export default function FlightPanel({ flightCommands, controller, snap, online, 
         {fix ? '3D fix' : 'No position fix'} · {gps?.satellitesVisible ?? '—'} satellites · HDOP {fmt(gps?.hdop)}
       </div>
       <div>
-        Battery {fmt(bat?.voltageV)} V · {fmt(bat?.currentA, 1)} A
+        {batterySelection.ids.length > 1 && (
+          <label>
+            Displayed battery{' '}
+            <select
+              aria-label="Displayed battery"
+              value={batterySelection.selectedId ?? ''}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                if (!Number.isInteger(next) || next < 0) return;
+                setBatteryChoice(next);
+                try {
+                  localStorage.setItem(batterySelectionStorage, JSON.stringify(next));
+                } catch {
+                  /* preference storage unavailable */
+                }
+              }}
+            >
+              {batterySelection.ids.map((batteryId) => (
+                <option key={batteryId} value={batteryId}>
+                  Battery {batteryId + 1}
+                </option>
+              ))}
+            </select>{' '}
+          </label>
+        )}
+        {batterySelection.selectedId !== null ? `Battery ${batterySelection.selectedId + 1}` : 'Battery'}{' '}
+        {fmt(bat?.voltageV)} V · {fmt(bat?.currentA, 1)} A
+        {typeof bat?.remainingPct === 'number' ? ` · ${fmt(bat.remainingPct, 0)}%` : ''}
+        {batterySelection.ids.length > 1 && !bat ? ' · selected battery has no current data' : ''}
       </div>
       {prefs.telemetry?.showLinkStats !== false && (
         <div>

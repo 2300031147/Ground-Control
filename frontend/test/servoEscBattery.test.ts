@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import { detectReversibleSupport, evaluateNeutralPosition, autoIdentificationAllowed, reversibleMotorGuidance } from '../src/planning/reversibleMotors.ts';
 import { evaluateMotorDirection, summarizeDirectionChecks } from '../src/planning/motorDirection.ts';
 import { parseServoOutputs, validateServoOutputs } from '../src/planning/servoConfig.ts';
-import { listBatteryMonitors, evaluateBatteryWrites } from '../src/planning/multiBattery.ts';
+import {
+  availableBatteryIds,
+  listBatteryMonitors,
+  evaluateBatteryWrites,
+  resolveBatterySelection,
+} from '../src/planning/multiBattery.ts';
 import { detectEscProtocol, escCalibrationGuidance, isEscProcedureBlocked } from '../src/planning/escConfig.ts';
 
 test('reversible: CA_R_REV bitmask, absence is unknown, neutral must be interior', () => {
@@ -79,6 +84,23 @@ test('multi battery: monitors from present params, writes unsupported when absen
   assert.equal(writes.find((w) => w.name === 'BATT_CAPACITY')?.allowed, true);
   assert.equal(writes.find((w) => w.name === 'BATT_NOPE')?.allowed, false);
   assert.deepEqual(listBatteryMonitors({}), []);
+});
+
+test('multi battery HUD selection picks the remembered battery and falls back safely', () => {
+  const readings = {
+    0: { voltageV: 16.1, currentA: 10, remainingPct: 80 },
+    2: { voltageV: 15.8, currentA: 4, remainingPct: 62 },
+  };
+  assert.deepEqual(availableBatteryIds(readings), [0, 2]);
+  const remembered = resolveBatterySelection(readings, 2);
+  assert.equal(remembered.selectedId, 2);
+  assert.equal(remembered.measurement?.voltageV, 15.8);
+  const missingChoice = resolveBatterySelection(readings, 5);
+  assert.equal(missingChoice.selectedId, 0);
+  const onlySecondary = resolveBatterySelection({ 2: readings[2] }, null);
+  assert.equal(onlySecondary.selectedId, 2);
+  assert.deepEqual(resolveBatterySelection({}, 0), { ids: [], selectedId: null, measurement: null });
+  assert.deepEqual(resolveBatterySelection(undefined, undefined), { ids: [], selectedId: null, measurement: null });
 });
 
 test('esc protocol from MOT_PWM_TYPE values; DShot blocks legacy calibration', () => {
