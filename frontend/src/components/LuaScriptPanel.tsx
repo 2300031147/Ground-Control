@@ -22,6 +22,7 @@ interface ListedEntry {
 }
 
 const ROOTS = ['APM/scripts', 'scripts'] as const;
+const vehiclePath = (p: string) => (p.startsWith('/') ? p : '/' + p);
 
 function toBase64(bytes: Uint8Array): string {
   let binary = '';
@@ -54,7 +55,7 @@ export function LuaScriptPanel({
   const browse = useCallback(async () => {
     setBusy(true);
     try {
-      const res = (await gcsApi.listFiles(vehicleKey, root)) as { entries?: ListedEntry[] };
+      const res = (await gcsApi.listFiles(vehicleKey, vehiclePath(root))) as { entries?: ListedEntry[] };
       const mapped: ScriptEntry[] = (res.entries ?? [])
         .filter((e) => e.kind !== 'skip' && e.name)
         .map((e) => ({
@@ -92,7 +93,7 @@ export function LuaScriptPanel({
     if (!uploadData || !uploadPlan?.allowed) return;
     setBusy(true);
     try {
-      const res = (await gcsApi.uploadFile(vehicleKey, targetPath, toBase64(uploadData))) as {
+      const res = (await gcsApi.uploadFile(vehicleKey, vehiclePath(targetPath), toBase64(uploadData))) as {
         verified?: boolean;
         bytes?: number;
       };
@@ -115,7 +116,7 @@ export function LuaScriptPanel({
   const doDownload = async (path: string) => {
     setBusy(true);
     try {
-      const res = (await gcsApi.downloadFile(vehicleKey, path)) as { base64?: string };
+      const res = (await gcsApi.downloadFile(vehicleKey, vehiclePath(path))) as { base64?: string };
       if (!res.base64) throw new Error('Vehicle returned no file data');
       const bytes = Uint8Array.from(atob(res.base64), (c) => c.charCodeAt(0));
       const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
@@ -140,7 +141,7 @@ export function LuaScriptPanel({
     }
     setBusy(true);
     try {
-      await gcsApi.removeFile(vehicleKey, path);
+      await gcsApi.removeFile(vehicleKey, vehiclePath(path));
       setStatus(`Removed ${path}.`);
       setConfirmDelete(null);
       await browse();
@@ -153,7 +154,7 @@ export function LuaScriptPanel({
 
   const doCrc = async (path: string) => {
     try {
-      const res = (await gcsApi.fileCrc(vehicleKey, path)) as { crc32?: number };
+      const res = (await gcsApi.fileCrc(vehicleKey, vehiclePath(path))) as { crc32?: number };
       if (typeof res.crc32 === 'number') setCrcs((prev) => ({ ...prev, [path]: res.crc32! }));
     } catch (err) {
       setStatus(err instanceof Error ? err.message : String(err));

@@ -42,7 +42,7 @@ const CLASS_LAYOUT: Record<number, { id: string; count: number; suffix: 'plus' |
   4: { id: 'octa-quad', count: 8, suffix: 'frame' },
   5: { id: 'y6', count: 6, suffix: 'frame' },
   7: { id: 'tricopter', count: 3, suffix: 'frame' },
-  9: { id: 'coaxcopter', count: 4, suffix: 'frame' },
+  9: { id: 'coaxcopter', count: 2, suffix: 'frame' },
   12: { id: 'dodeca-hexa', count: 12, suffix: 'frame' },
   14: { id: 'deca', count: 10, suffix: 'frame' },
 };
@@ -68,8 +68,11 @@ const HEXA_PLUS: Array<[string, RotorDirection]> = [
   ['front', 'CW'], ['rear', 'CCW'], ['rear-left', 'CW'],
   ['front-right', 'CCW'], ['front-left', 'CCW'], ['rear-right', 'CW'],
 ];
+// AP_MotorsCoax.cpp: six outputs are mapped, but only MOT_5 and MOT_6 are
+// motors (output 5 drives the CCW rotor, output 6 the CW rotor); outputs 1-4
+// are control actuators.
 const COAX: Array<[string, RotorDirection]> = [
-  ['front-left-lower', 'CW'], ['front-left-upper', 'CCW'], ['rear-right-lower', 'CCW'], ['rear-right-upper', 'CW'],
+  ['output-5-ccw', 'CCW'], ['output-6-cw', 'CW'],
 ];
 // Y6 layouts verified against AP_MotorsMatrix.cpp setup_y6_matrix and the
 // ArduCopter Y6 A/B/F motor-order diagrams (FRAME_TYPE 0 = A/default,
@@ -90,7 +93,9 @@ const TRI: Array<[string, RotorDirection]> = [
   ['front-left', 'CCW'], ['front-right', 'CW'], ['rear', 'CCW'],
 ];
 
-function layoutFor(frameClass: number, frameType: number | null): { id: string; rows: Array<[string, RotorDirection]> } | null {
+type LayoutFor = { id: string; rows: Array<[string, RotorDirection | null]>; motors?: number[] };
+
+function layoutFor(frameClass: number, frameType: number | null): LayoutFor | null {
   if (frameClass === 1 && frameType === 3) return { id: 'quad-h', rows: QUAD_H };
   // Quad and Hexa only have a fixed layout for FRAME_TYPE 0 (Plus) and 1 (X).
   // Any other or missing value (V, V-Tail, A-Tail, DJI X, ...) must not be
@@ -104,13 +109,18 @@ function layoutFor(frameClass: number, frameType: number | null): { id: string; 
       if (frameType === 0) return { id: 'hexa-plus', rows: HEXA_PLUS };
       if (frameType === 1) return { id: 'hexa-x', rows: HEXA_X };
       return null;
-    case 9: return { id: 'coaxcopter-x', rows: COAX };
+    case 9: return { id: 'coaxcopter', rows: COAX, motors: [5, 6] };
     case 5:
+      // Missing FRAME_TYPE is not evidence for Y6A (0 is not guaranteed a
+      // default once parameters are partially synced) and requires review.
+      if (frameType === null) return null;
       if (frameType === 10) return { id: 'y6b', rows: Y6_B };
       if (frameType === 11) return { id: 'y6f', rows: Y6_F };
-      // AP_MotorsMatrix uses the Y6 A layout for every other FRAME_TYPE value.
+      // AP_MotorsMatrix uses the Y6 A layout for every other explicit value.
       return { id: 'y6', rows: Y6_A };
-    case 7: return { id: 'tricopter', rows: TRI };
+    case 7:
+      if (frameType === 6) return null;
+      return { id: 'tricopter', rows: TRI };
     default: return null;
   }
 }
@@ -166,7 +176,11 @@ export function deriveMotorGeometry(
       outcome: 'derived',
       geometry: {
         id: resolved.id, family: 'ardupilot-frame', frameClass, frameType, rotorCount: resolved.rows.length,
-        rotors: resolved.rows.map(([positionLabel, direction], i) => ({ index: i + 1, positionLabel, direction })),
+        rotors: resolved.rows.map(([positionLabel, direction], i) => ({
+          index: resolved.motors ? resolved.motors[i]! : i + 1,
+          positionLabel,
+          direction,
+        })),
       },
       reason: 'Layout derived from FRAME_CLASS/FRAME_TYPE parameters read from the vehicle.',
       evidence: [`FRAME_CLASS=${frameClass}`, `FRAME_TYPE=${frameType ?? 'unsupplied'}`],

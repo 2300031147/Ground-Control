@@ -31,11 +31,40 @@ test('hexa, coax, Y6, tri derive; unknown class is manual review', () => {
   assert.deepEqual(hexaX.geometry?.rotors.map((r) => r.direction), ['CW', 'CCW', 'CW', 'CCW', 'CCW', 'CW']);
   const hexaPlus = deriveMotorGeometry({ FRAME_CLASS: 2, FRAME_TYPE: 0 });
   assert.deepEqual(hexaPlus.geometry?.rotors.map((r) => r.direction), ['CW', 'CCW', 'CW', 'CCW', 'CCW', 'CW']);
-  assert.equal(deriveMotorGeometry({ FRAME_CLASS: 9 }).geometry?.id, 'coaxcopter-x');
+  const coax = deriveMotorGeometry({ FRAME_CLASS: 9 });
+  assert.equal(coax.geometry?.id, 'coaxcopter');
+  assert.equal(coax.geometry?.rotorCount, 2);
+  assert.deepEqual(coax.geometry?.rotors.map((r) => [r.index, r.positionLabel, r.direction]), [
+    [5, 'output-5-ccw', 'CCW'],
+    [6, 'output-6-cw', 'CW'],
+  ]);
   assert.equal(deriveMotorGeometry({ FRAME_CLASS: 7 }).geometry?.id, 'tricopter');
+  assert.equal(deriveMotorGeometry({ FRAME_CLASS: 7, FRAME_TYPE: 6 }).outcome, 'manual-review-required');
   assert.equal(deriveMotorGeometry({ FRAME_CLASS: 3 }).outcome, 'manual-review-required');
   assert.equal(deriveMotorGeometry({ FRAME_CLASS: 0 }).outcome, 'unsupported');
   assert.equal(deriveMotorGeometry({}).outcome, 'unknown');
+});
+
+test('Y6 A, B and F use distinct motor orders and directions; missing FRAME_TYPE requires review', () => {
+  const y6a = deriveMotorGeometry({ FRAME_CLASS: 5, FRAME_TYPE: 0 });
+  assert.equal(y6a.geometry?.id, 'y6');
+  assert.deepEqual(y6a.geometry?.rotors.map((r) => [r.index, r.positionLabel, r.direction]), [
+    [1, 'front-right-bottom', 'CCW'], [2, 'front-left-top', 'CW'], [3, 'front-left-bottom', 'CCW'],
+    [4, 'rear-bottom', 'CW'], [5, 'front-right-top', 'CW'], [6, 'rear-top', 'CCW'],
+  ]);
+  const y6b = deriveMotorGeometry({ FRAME_CLASS: 5, FRAME_TYPE: 10 });
+  assert.equal(y6b.geometry?.id, 'y6b');
+  assert.deepEqual(y6b.geometry?.rotors.map((r) => [r.positionLabel, r.direction]), [
+    ['front-right-top', 'CW'], ['front-right-bottom', 'CCW'], ['rear-top', 'CW'],
+    ['rear-bottom', 'CCW'], ['front-left-top', 'CW'], ['front-left-bottom', 'CCW'],
+  ]);
+  const y6f = deriveMotorGeometry({ FRAME_CLASS: 5, FRAME_TYPE: 11 });
+  assert.equal(y6f.geometry?.id, 'y6f');
+  assert.deepEqual(y6f.geometry?.rotors.map((r) => [r.positionLabel, r.direction]), [
+    ['rear-top', 'CCW'], ['front-right-top', 'CCW'], ['front-left-top', 'CCW'],
+    ['rear-bottom', 'CW'], ['front-right-bottom', 'CW'], ['front-left-bottom', 'CW'],
+  ]);
+  assert.equal(deriveMotorGeometry({ FRAME_CLASS: 5 }).outcome, 'manual-review-required');
 });
 
 test('CA_ROTOR_COUNT conflict with frame layout requires manual review', () => {

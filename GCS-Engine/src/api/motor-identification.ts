@@ -10,58 +10,44 @@ function requireEvidence(test: unknown, why: string): asserts test {
 type Direction = 'CW' | 'CCW' | null;
 // ArduPilot public motor diagrams (verified against AP_MotorsMatrix.cpp).
 // Stations run clockwise from test A.
-// Motor number -> test position (A=1), positions in test order, then CCW motor numbers.
-const layouts: Record<string, [number[], string[], number[]]> = {
-  '1/0': [
-    [2, 4, 1, 3],
-    ['Front', 'Right', 'Rear', 'Left'],
-    [1, 2],
-  ],
-  '1/1': [
-    [1, 3, 4, 2],
-    ['Front right', 'Rear right', 'Rear left', 'Front left'],
-    [1, 2],
-  ],
-  '1/3': [
-    [1, 3, 4, 2],
-    ['Front right', 'Rear right', 'Rear left', 'Front left'],
-    [3, 4],
-  ],
-  '2/0': [
-    [1, 4, 5, 2, 6, 3],
-    ['Front', 'Front right', 'Rear right', 'Rear', 'Rear left', 'Front left'],
-    [2, 4, 5],
-  ],
-  '2/1': [
-    [2, 5, 6, 3, 1, 4],
-    ['Front right', 'Right', 'Rear right', 'Rear left', 'Left', 'Front left'],
-    [2, 4, 5],
-  ],
-  '3/0': [
-    [1,5,2,4,8,6,7,3],
-    ['Front','Front right','Right','Rear right','Rear','Rear left','Left','Front left'],
-    [1,2,7,8],
-  ],
-  '3/1': [
-    [1,5,2,4,8,6,7,3],
-    ['Front right inner','Front right outer','Rear right outer','Rear right inner',
-     'Rear left inner','Rear left outer','Front left outer','Front left inner'],
-    [1,2,7,8],
-  ],
-  '4/0': [
-    [1,7,5,3,8,2,4,6],
-    ['Front upper','Front lower','Right upper','Right lower','Rear upper','Rear lower','Left upper','Left lower'],
-    [2,4,6,8],
-  ],
-  '4/1': [
-    [1,7,5,3,8,2,4,6],
-    ['Front right upper','Front right lower','Rear right upper','Rear right lower',
-     'Rear left upper','Rear left lower','Front left upper','Front left lower'],
-    [2,4,6,8],
-  ],
+// Motors in motor-number order, motor -> test position (A=1), positions in
+// test order, then CCW motor numbers (null when the frame does not define
+// rotor spin direction). CoaxCopter drives outputs 5 (CCW) and 6 (CW) only;
+// outputs 1-4 are control actuators (AP_MotorsCoax.cpp).
+type Layout = { motors: number[]; testByMotor: number[]; positionsByTest: string[]; ccw: number[] | null };
+const layouts: Record<string, Layout> = {
+  '1/0': { motors: [1, 2, 3, 4], testByMotor: [2, 4, 1, 3], positionsByTest: ['Front', 'Right', 'Rear', 'Left'], ccw: [1, 2] },
+  '1/1': { motors: [1, 2, 3, 4], testByMotor: [1, 3, 4, 2], positionsByTest: ['Front right', 'Rear right', 'Rear left', 'Front left'], ccw: [1, 2] },
+  '1/3': { motors: [1, 2, 3, 4], testByMotor: [1, 3, 4, 2], positionsByTest: ['Front right', 'Rear right', 'Rear left', 'Front left'], ccw: [3, 4] },
+  '2/0': { motors: [1, 2, 3, 4, 5, 6], testByMotor: [1, 4, 5, 2, 6, 3], positionsByTest: ['Front', 'Front right', 'Rear right', 'Rear', 'Rear left', 'Front left'], ccw: [2, 4, 5] },
+  '2/1': { motors: [1, 2, 3, 4, 5, 6], testByMotor: [2, 5, 6, 3, 1, 4], positionsByTest: ['Front right', 'Right', 'Rear right', 'Rear left', 'Left', 'Front left'], ccw: [2, 4, 5] },
+  '3/0': { motors: [1, 2, 3, 4, 5, 6, 7, 8], testByMotor: [1, 5, 2, 4, 8, 6, 7, 3], positionsByTest: ['Front', 'Front right', 'Right', 'Rear right', 'Rear', 'Rear left', 'Left', 'Front left'], ccw: [1, 2, 7, 8] },
+  '3/1': { motors: [1, 2, 3, 4, 5, 6, 7, 8], testByMotor: [1, 5, 2, 4, 8, 6, 7, 3], positionsByTest: ['Front right inner', 'Front right outer', 'Rear right outer', 'Rear right inner', 'Rear left inner', 'Rear left outer', 'Front left outer', 'Front left inner'], ccw: [1, 2, 7, 8] },
+  '4/0': { motors: [1, 2, 3, 4, 5, 6, 7, 8], testByMotor: [1, 7, 5, 3, 8, 2, 4, 6], positionsByTest: ['Front upper', 'Front lower', 'Right upper', 'Right lower', 'Rear upper', 'Rear lower', 'Left upper', 'Left lower'], ccw: [2, 4, 6, 8] },
+  '4/1': { motors: [1, 2, 3, 4, 5, 6, 7, 8], testByMotor: [1, 7, 5, 3, 8, 2, 4, 6], positionsByTest: ['Front right upper', 'Front right lower', 'Rear right upper', 'Rear right lower', 'Rear left upper', 'Rear left lower', 'Front left upper', 'Front left lower'], ccw: [2, 4, 6, 8] },
+  '5/0': { motors: [1, 2, 3, 4, 5, 6], testByMotor: [2, 5, 6, 4, 1, 3], positionsByTest: ['Front right top', 'Front right bottom', 'Rear top', 'Rear bottom', 'Front left top', 'Front left bottom'], ccw: [1, 3, 6] },
+  '5/10': { motors: [1, 2, 3, 4, 5, 6], testByMotor: [1, 2, 3, 4, 5, 6], positionsByTest: ['Front right top', 'Front right bottom', 'Rear top', 'Rear bottom', 'Front left top', 'Front left bottom'], ccw: [2, 4, 6] },
+  '5/11': { motors: [1, 2, 3, 4, 5, 6], testByMotor: [1, 3, 5, 2, 4, 6], positionsByTest: ['Rear top', 'Rear bottom', 'Front right top', 'Front right bottom', 'Front left top', 'Front left bottom'], ccw: [1, 2, 3] },
+  '7/0': { motors: [1, 2, 4], testByMotor: [1, 4, 2], positionsByTest: ['Front right', 'Rear', '', 'Front left'], ccw: null },
+  '9/0': { motors: [5, 6], testByMotor: [5, 6], positionsByTest: ['', '', '', '', 'Motor 5 (CCW)', 'Motor 6 (CW)'], ccw: [5] },
 };
+function layoutFor(frameClass: number, frameType: number | undefined): Layout | undefined {
+  if (frameClass === 5) {
+    if (frameType === undefined) return undefined;
+    if (frameType === 10) return layouts['5/10'];
+    if (frameType === 11) return layouts['5/11'];
+    return layouts['5/0'];
+  }
+  if (frameClass === 7) {
+    if (frameType === undefined || frameType === 6) return undefined;
+    return layouts['7/0'];
+  }
+  if (frameClass === 9) return layouts['9/0'];
+  return frameType === undefined ? undefined : layouts[frameClass + '/' + frameType];
+}
 export function motorLayout(px: boolean, params: Record<string, number>) {
-  const layout = layouts[params.FRAME_CLASS + '/' + params.FRAME_TYPE];
+  const frameType = typeof params.FRAME_TYPE === 'number' ? params.FRAME_TYPE : undefined;
+  const layout = px ? undefined : layoutFor(params.FRAME_CLASS!, frameType);
   const ids = px
     ? Array.from({ length: 12 }, (_, i) => 101 + i)
     : [33, 34, 35, 36, 37, 38, 39, 40, 82, 83, 84, 85];
@@ -84,19 +70,20 @@ export function motorLayout(px: boolean, params: Record<string, number>) {
         if (Number.isFinite(x) && Number.isFinite(y)) position = 'X ' + x!.toFixed(2) + ' · Y ' + y!.toFixed(2);
         if (km && Number.isFinite(km)) direction = km > 0 ? 'CCW' : 'CW';
       } else {
-        requireEvidence(layout && motor <= layout[0].length, 'Select a supported Quad, Hexa, Octo or OctoQuad layout');
-        test = layout[0][motor - 1]!;
-        position = layout[1][test - 1]!;
-        direction = layout[2].includes(motor) ? 'CCW' : 'CW';
+        requireEvidence(layout && layout.motors.includes(motor), 'Select a supported Quad, Hexa, Octa, OctoQuad, Y6, Tri or Coax layout');
+        const index = layout.motors.indexOf(motor);
+        test = layout.testByMotor[index]!;
+        position = layout.positionsByTest[test - 1]!;
+        direction = layout.ccw === null ? null : layout.ccw.includes(motor) ? 'CCW' : 'CW';
       }
       return [{ name, channel, motor, test, position, direction, fn: value }];
     })
     .sort((a, b) => a.motor - b.motor);
   requireEvidence(
-    rows.length === (px ? params.CA_ROTOR_COUNT : layout?.[0].length) &&
+    rows.length === (px ? params.CA_ROTOR_COUNT : layout?.motors.length) &&
       rows.length >= 2 &&
-      rows.every((r, i) => r.motor === i + 1),
-    'Sync one unique contiguous output for every rotor',
+      rows.every((r, i) => r.motor === (px ? i + 1 : layout!.motors[i])),
+    'Sync one unique output for every rotor',
   );
   requireEvidence(!px || !params.CA_R_REV, 'Reversible motors require manual inspection');
   return rows;
@@ -181,7 +168,7 @@ const request = z.strictObject({
 export async function identifyMotor(g: GcsBackendApi, key: VehicleKey, input: unknown) {
   const body = request.parse(input);
   const plan = identificationPlan(g, key);
-  const row = plan.rows[body.motor - 1];
+  const row = plan.rows.find((r) => r.motor === body.motor);
   requireEvidence(
     row && plan.revision === body.revision,
     'Controller or assignments changed. Restart identification.',

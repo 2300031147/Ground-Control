@@ -110,12 +110,105 @@ export function evaluateRcHealth(
   return { state: 'unknown', detail: 'No fresh RC telemetry or receiver health bit.' };
 }
 
+export type ArduPilotVehicleFamily = 'copter' | 'plane' | 'rover' | 'sub' | 'tracker' | 'unknown';
+
+/** Categorize an ArduPilot vehicle by MAV_TYPE (QGC/MP vehicle families). */
+export function ardupilotVehicleFamily(mavType: number | null | undefined): ArduPilotVehicleFamily {
+  if (typeof mavType !== 'number' || !Number.isFinite(mavType)) return 'unknown';
+  if ([2, 3, 4, 13, 14, 15, 29, 35].includes(mavType)) return 'copter';
+  if ([1, 19, 20, 21, 22, 23, 24, 25].includes(mavType)) return 'plane';
+  if (mavType === 10 || mavType === 11) return 'rover';
+  if (mavType === 12) return 'sub';
+  if (mavType === 5) return 'tracker';
+  return 'unknown';
+}
+
+interface FailsafeParamRule {
+  name: string;
+  /** Values meaning the failsafe/check is disabled. */
+  disabledValues?: number[];
+  /** Values that pass but only warn; `warnNote` explains the mode. */
+  warnValues?: number[];
+  warnNote?: string;
+}
+
+// PX4 failsafe parameters per QGC's PX4 failsafe rows and parameter metadata.
+const PX4_FAILSAFE_RULES: FailsafeParamRule[] = [
+  { name: 'NAV_RCL_ACT', disabledValues: [0] },
+  { name: 'NAV_DLL_ACT', disabledValues: [0] },
+  { name: 'GF_ACTION', disabledValues: [0] },
+  { name: 'COM_LOW_BAT_ACT', warnValues: [0], warnNote: 'COM_LOW_BAT_ACT=0 is warning mode only' },
+  { name: 'COM_ARMABLE', disabledValues: [0] },
+];
+
+// ArduPilot failsafe parameters per vehicle family (QGC APM failsafe config and
+// Mission Planner parameter metadata). FS_SHORT_ACTN=3 disables the short
+// failsafe; 0 is the automatic CIRCLE/continue behavior.
+const ARDUPILOT_FAMILY_RULES: Record<Exclude<ArduPilotVehicleFamily, 'unknown'>, FailsafeParamRule[]> = {
+  copter: [
+    { name: 'ARMING_CHECK', disabledValues: [0] },
+    { name: 'FS_THR_ENABLE', disabledValues: [0] },
+    { name: 'FS_GCS_ENABLE', disabledValues: [0] },
+    { name: 'FS_CRASH_CHECK', disabledValues: [0] },
+    { name: 'BATT_FS_LOW_ACT', disabledValues: [0] },
+  ],
+  plane: [
+    { name: 'ARMING_CHECK', disabledValues: [0] },
+    { name: 'THR_FAILSAFE', disabledValues: [0] },
+    { name: 'FS_GCS_ENABL', disabledValues: [0] },
+    { name: 'FS_SHORT_ACTN', disabledValues: [3] },
+    { name: 'FS_LONG_ACTN' },
+    { name: 'BATT_FS_LOW_ACT', disabledValues: [0] },
+  ],
+  rover: [
+    { name: 'ARMING_CHECK', disabledValues: [0] },
+    { name: 'FS_THR_ENABLE', disabledValues: [0] },
+    { name: 'FS_ACTION', disabledValues: [0] },
+    { name: 'FS_GCS_ENABLE', disabledValues: [0] },
+    { name: 'FS_CRASH_CHECK', disabledValues: [0] },
+    { name: 'FS_EKF_ACTION', disabledValues: [0] },
+    { name: 'BATT_FS_LOW_ACT', disabledValues: [0] },
+  ],
+  sub: [
+    { name: 'ARMING_CHECK', disabledValues: [0] },
+    { name: 'FS_GCS_ENABLE', disabledValues: [0] },
+    { name: 'FS_LEAK_ENABLE', disabledValues: [0] },
+    { name: 'FS_PRESS_ENABLE', disabledValues: [0] },
+    { name: 'FS_TEMP_ENABLE', disabledValues: [0] },
+    { name: 'FS_CRASH_CHECK', disabledValues: [0] },
+    { name: 'FS_EKF_ACTION', disabledValues: [0] },
+    { name: 'BATT_FS_LOW_ACT', disabledValues: [0] },
+  ],
+  tracker: [{ name: 'BATT_FS_LOW_ACT', disabledValues: [0] }],
+};
+
+const ARDUPILOT_COMMON_RULES: FailsafeParamRule[] = [
+  { name: 'ARMING_CHECK', disabledValues: [0] },
+  { name: 'BATT_FS_LOW_ACT', disabledValues: [0] },
+];
+
+function failsafeRulesFor(
+  firmwareFamily: string | null | undefined,
+  mavType: number | null | undefined,
+  params: Fields,
+): FailsafeParamRule[] {
+  if (firmwareFamily === 'px4') {
+    const rcMode = typeof params.COM_RC_IN_MODE === 'number' ? params.COM_RC_IN_MODE : null;
+    // COM_RC_IN_MODE: 1 = MAVLink only, 4 = manual control disabled; no RC loss applies.
+    const rcActive = rcMode !== 1 && rcMode !== 4;
+    return rcActive ? PX4_FAILSAFE_RULES : PX4_FAILSAFE_RULES.filter((r) => r.name !== 'NAV_RCL_ACT');
+  }
+  const family = ardupilotVehicleFamily(mavType);
+  return family === 'unknown' ? ARDUPILOT_COMMON_RULES : ARDUPILOT_FAMILY_RULES[family];
+}
+
 /** Evaluate active failsafe alerts and key synced failsafe parameters. */
 export function evaluateFailsafeStatus(args: {
   recentStatusTexts: StatusText[];
   nowMs: number;
   parameters?: Fields | null;
   firmwareFamily?: string | null;
+  mavType?: number | null;
 }): HealthCheckSummary {
   const activeAlerts = args.recentStatusTexts
     .filter((w) => FAILSAFE_TEXT_RE.test(w.text) && args.nowMs - w.receivedAtMs <= FRESH_STATUS_TEXT_MS)
@@ -127,22 +220,20 @@ export function evaluateFailsafeStatus(args: {
   if (!params || typeof params !== 'object') {
     return { state: 'unknown', detail: 'No failsafe parameters synced.' };
   }
-  const checks =
-    args.firmwareFamily === 'px4'
-      ? (['COM_ARM_CHK', 'NAV_RCL_ACT', 'COM_LOW_BAT_ACT'] as const)
-      : (['ARMING_CHECK', 'FS_THR_ENABLE', 'BATT_FS_LOW_ACT'] as const);
-  const present = checks.filter((k) => typeof params[k] === 'number' && Number.isFinite(params[k]));
-  const missing = checks.filter((k) => !present.includes(k));
+  const rules = failsafeRulesFor(args.firmwareFamily, args.mavType, params);
+  const hasValue = (k: string): boolean => typeof params[k] === 'number' && Number.isFinite(params[k]);
+  const present = rules.filter((r) => hasValue(r.name));
+  const missing = rules.filter((r) => !hasValue(r.name));
   if (present.length === 0) {
     return { state: 'unknown', detail: 'Key failsafe parameters not synced yet.' };
   }
-  // PX4 COM_LOW_BAT_ACT=0 is "Warning" mode, not disabled; the other safety
-  // parameters use 0 for disabled/off.
-  const disabled = present.filter((k) => k !== 'COM_LOW_BAT_ACT' && params[k] === 0);
+  const disabled = present.filter((r) => r.disabledValues?.includes(params[r.name] as number));
   if (disabled.length > 0) {
     return {
       state: 'fail',
-      detail: 'Disabled safety/failsafe parameter(s): ' + disabled.map((k) => `${k}=0`).join(', '),
+      detail:
+        'Disabled safety/failsafe parameter(s): ' +
+        disabled.map((r) => `${r.name}=${params[r.name]}`).join(', '),
     };
   }
   if (missing.length > 0) {
@@ -150,16 +241,21 @@ export function evaluateFailsafeStatus(args: {
       state: 'unknown',
       detail:
         'Failsafe parameters not synced yet: ' +
-        missing.join(', ') +
+        missing.map((r) => r.name).join(', ') +
         '. Checked ' +
-        present.map((k) => `${k}=${params[k]}`).join(', ') +
+        present.map((r) => `${r.name}=${params[r.name]}`).join(', ') +
         '.',
     };
   }
-  const warningOnly = args.firmwareFamily === 'px4' && params['COM_LOW_BAT_ACT'] === 0 ? '; COM_LOW_BAT_ACT=0 is warning mode only' : '';
+  const warnings = present
+    .filter((r) => r.warnValues?.includes(params[r.name] as number) && r.warnNote)
+    .map((r) => r.warnNote as string);
   return {
     state: 'pass',
-    detail: 'Checked ' + present.map((k) => `${k}=${params[k]}`).join(', ') + warningOnly,
+    detail:
+      'Checked ' +
+      present.map((r) => `${r.name}=${params[r.name]}`).join(', ') +
+      (warnings.length > 0 ? '; ' + warnings.join('; ') : ''),
   };
 }
 
@@ -172,6 +268,7 @@ export function evaluateFlightReadiness(args: {
   rcChannels?: Fields | null;
   parameters?: Fields | null;
   firmwareFamily?: string | null;
+  mavType?: number | null;
 }): FlightReadiness {
   const estimator = args.estimator !== undefined ? evaluateEstimatorHealth(args.estimator) : undefined;
   const rc =
@@ -185,6 +282,7 @@ export function evaluateFlightReadiness(args: {
           nowMs: args.nowMs,
           parameters: args.parameters,
           firmwareFamily: args.firmwareFamily,
+          mavType: args.mavType,
         })
       : undefined;
 

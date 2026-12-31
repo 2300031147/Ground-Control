@@ -7,6 +7,31 @@ import { ardupilotModeClass } from './flightModeOptions.ts';
 export type OrbitDirection = 'cw' | 'ccw';
 export type OrbitCenterSource = 'aircraft' | 'map' | 'manual';
 
+/**
+ * ArduCopter 4.7.3 AC_Circle.cpp: AC_CIRCLE_RADIUS_MAX_M = 2000 m, and the
+ * legacy CIRCLE_RADIUS parameter is capped at the same radius in centimetres.
+ * Limits are keyed by firmware radius parameter instead of a UI constant.
+ */
+export const CIRCLE_RADIUS_PARAM_LIMITS: Record<
+  CircleRadiusParamName,
+  { unit: 'm' | 'cm'; maxRaw: number; maxRadiusM: number }
+> = {
+  CIRCLE_RADIUS_M: { unit: 'm', maxRaw: 2000, maxRadiusM: 2000 },
+  CIRCLE_RADIUS: { unit: 'cm', maxRaw: 200000, maxRadiusM: 2000 },
+};
+
+export function orbitLimitsFor(radiusParam: CircleRadiusParamName | null): OrbitLimits {
+  const maxRadiusM = radiusParam
+    ? CIRCLE_RADIUS_PARAM_LIMITS[radiusParam].maxRadiusM
+    : CIRCLE_RADIUS_PARAM_LIMITS.CIRCLE_RADIUS_M.maxRadiusM;
+  return {
+    minRadiusM: 1,
+    maxRadiusM,
+    minAltitudeM: 0,
+    maxAltitudeM: 10000,
+  };
+}
+
 export interface OrbitLimits {
   minRadiusM: number;
   maxRadiusM: number;

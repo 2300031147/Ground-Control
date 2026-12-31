@@ -3,8 +3,13 @@ import assert from 'node:assert/strict';
 import {
   evaluateManualCheck,
   evaluateChecklist,
+  recordInvalidations,
   automatedChecks,
   computeConfigFingerprint,
+  normalizeChecklistConfig,
+  DEFAULT_CHECKLIST_CONFIG,
+  BATTERY_MIN_REMAINING_PCT,
+  BATTERY_MIN_CELL_V,
   MANUAL_CONFIRMATION_TTL_MS,
   type ManualConfirmation,
 } from '../src/planning/preflightChecklist.ts';
@@ -160,14 +165,226 @@ test('extended automatedChecks includes sensors, estimator, RC, and failsafe (ta
     systemHealth: { freshness: 'current', validity: 'valid', value: { sensorsPresent: CORE, sensorsEnabled: CORE, sensorsHealth: CORE } },
     estimator: { freshness: 'current', validity: 'valid', value: { flags: 1 | 8 | 16 } },
     rcChannels: { freshness: 'current', validity: 'valid', value: { chancount: 8, rssi: 85 } },
-    parameters: { ARMING_CHECK: 1, FS_THR_ENABLE: 1 },
+    parameters: { ARMING_CHECK: 1, FS_THR_ENABLE: 1, FS_GCS_ENABLE: 1, FS_CRASH_CHECK: 1, BATT_FS_LOW_ACT: 1 },
     recentStatusTexts: [],
     nowMs: NOW,
     firmwareFamily: 'ardupilot',
+    mavType: 2,
   });
   assert.deepEqual(
     out.map((c) => c.id),
     ['link', 'prearm', 'gps', 'battery', 'sensors', 'estimator', 'rc', 'failsafe'],
   );
   assert.ok(out.every((c) => c.state === 'pass'));
+});
+
+const failsafeOf = (args: {
+  parameters: Record<string, number>;
+  firmwareFamily: string;
+  mavType?: number;
+}) =>
+  automatedChecks({
+    ready: true,
+    readiness: readiness('ready'),
+    gps: { fixType: 3, satellitesVisible: 12 },
+    battery: { voltageV: 16.5 },
+    evidenceAtMs: NOW,
+    parameters: args.parameters,
+    recentStatusTexts: [],
+    nowMs: NOW,
+    firmwareFamily: args.firmwareFamily,
+    mavType: args.mavType,
+  }).find((c) => c.id === 'failsafe')!;
+
+test('PX4 failsafe check uses real PX4 parameters, not COM_ARM_CHK (task 057)', () => {
+  const valid = {
+    COM_RC_IN_MODE: 0,
+    NAV_RCL_ACT: 2,
+    NAV_DLL_ACT: 2,
+    GF_ACTION: 2,
+    COM_LOW_BAT_ACT: 0,
+    COM_ARMABLE: 1,
+  };
+  const ok = failsafeOf({ parameters: valid, firmwareFamily: 'px4' });
+  assert.equal(ok.state, 'pass');
+  assert.match(ok.detail, /COM_LOW_BAT_ACT=0 is warning mode only/);
+  assert.doesNotMatch(ok.detail, /COM_ARM_CHK/);
+
+  const legacyOnly = failsafeOf({
+    parameters: { COM_ARM_CHK: 1, NAV_RCL_ACT: 2, COM_LOW_BAT_ACT: 0 },
+    firmwareFamily: 'px4',
+  });
+  assert.equal(legacyOnly.state, 'unknown');
+  assert.match(legacyOnly.detail, /NAV_DLL_ACT/);
+
+  const disabledLink = failsafeOf({
+    parameters: { ...valid, NAV_DLL_ACT: 0 },
+    firmwareFamily: 'px4',
+  });
+  assert.equal(disabledLink.state, 'fail');
+  assert.match(disabledLink.detail, /NAV_DLL_ACT=0/);
+
+  const rcDisabled = failsafeOf({
+    parameters: { ...valid, COM_RC_IN_MODE: 4, NAV_RCL_ACT: 0 },
+    firmwareFamily: 'px4',
+  });
+  assert.equal(rcDisabled.state, 'pass');
+  const rcActive = failsafeOf({
+    parameters: { ...valid, COM_RC_IN_MODE: 0, NAV_RCL_ACT: 0 },
+    firmwareFamily: 'px4',
+  });
+  assert.equal(rcActive.state, 'fail');
+});
+
+test('ArduPilot failsafe check uses vehicle-family parameter sets (task 057)', () => {
+  const plane = {
+    ARMING_CHECK: 1,
+    THR_FAILSAFE: 1,
+    FS_GCS_ENABL: 1,
+    FS_SHORT_ACTN: 0,
+    FS_LONG_ACTN: 1,
+    BATT_FS_LOW_ACT: 1,
+  };
+  assert.equal(failsafeOf({ parameters: plane, firmwareFamily: 'ardupilot', mavType: 1 }).state, 'pass');
+  assert.equal(
+    failsafeOf({ parameters: { ...plane, FS_SHORT_ACTN: 3 }, firmwareFamily: 'ardupilot', mavType: 1 }).state,
+    'fail',
+  );
+  // Copter-only parameters must not satisfy a plane check.
+  const copterOnly = { ARMING_CHECK: 1, FS_THR_ENABLE: 1, FS_GCS_ENABLE: 1, FS_CRASH_CHECK: 1, BATT_FS_LOW_ACT: 1 };
+  assert.equal(failsafeOf({ parameters: copterOnly, firmwareFamily: 'ardupilot', mavType: 1 }).state, 'unknown');
+
+  const rover = {
+    ARMING_CHECK: 1,
+    FS_THR_ENABLE: 1,
+    FS_ACTION: 1,
+    FS_GCS_ENABLE: 1,
+    FS_CRASH_CHECK: 1,
+    FS_EKF_ACTION: 1,
+    BATT_FS_LOW_ACT: 1,
+  };
+  assert.equal(failsafeOf({ parameters: rover, firmwareFamily: 'ardupilot', mavType: 10 }).state, 'pass');
+  assert.equal(
+    failsafeOf({ parameters: { ...rover, FS_ACTION: 0 }, firmwareFamily: 'ardupilot', mavType: 10 }).state,
+    'fail',
+  );
+
+  const sub = {
+    ARMING_CHECK: 1,
+    FS_GCS_ENABLE: 1,
+    FS_LEAK_ENABLE: 1,
+    FS_PRESS_ENABLE: 1,
+    FS_TEMP_ENABLE: 1,
+    FS_CRASH_CHECK: 1,
+    FS_EKF_ACTION: 1,
+    BATT_FS_LOW_ACT: 1,
+  };
+  assert.equal(failsafeOf({ parameters: sub, firmwareFamily: 'ardupilot', mavType: 12 }).state, 'pass');
+  assert.equal(
+    failsafeOf({ parameters: { ...sub, FS_LEAK_ENABLE: 0 }, firmwareFamily: 'ardupilot', mavType: 12 }).state,
+    'fail',
+  );
+});
+
+test('battery check rejects low remaining, low cell voltage, and configured thresholds (task 057)', () => {
+  const batteryCheck = (args: {
+    battery: Record<string, unknown> | null;
+    parameters?: Record<string, number>;
+    firmwareFamily?: string;
+  }) =>
+    automatedChecks({
+      ready: true,
+      readiness: readiness('ready'),
+      gps: { fixType: 3, satellitesVisible: 12 },
+      battery: args.battery,
+      evidenceAtMs: NOW,
+      parameters: args.parameters,
+      firmwareFamily: args.firmwareFamily,
+    }).find((c) => c.id === 'battery')!;
+
+  assert.equal(batteryCheck({ battery: { voltageV: 16.8 } }).state, 'pass');
+  assert.equal(batteryCheck({ battery: { voltageV: 15.2, remainingPct: 12 } }).state, 'fail');
+  assert.equal(batteryCheck({ battery: { voltageV: 15.2, remainingPct: BATTERY_MIN_REMAINING_PCT } }).state, 'pass');
+  const lowCell = batteryCheck({ battery: { voltageV: 15.2, cellVoltagesV: [3.8, 3.2, 3.8, 3.8] } });
+  assert.equal(lowCell.state, 'fail');
+  assert.match(lowCell.detail, new RegExp(BATTERY_MIN_CELL_V.toFixed(1).replace('.', '\\.')));
+  assert.equal(
+    batteryCheck({ battery: { voltageV: 15.2, remainingPct: 22 }, parameters: { BAT_LOW_THR: 0.25 }, firmwareFamily: 'px4' }).state,
+    'fail',
+  );
+  assert.equal(
+    batteryCheck({
+      battery: { voltageV: 14.5, remainingPct: 60 },
+      parameters: { BATT_LOW_VOLT: 15.0 },
+      firmwareFamily: 'ardupilot',
+    }).state,
+    'fail',
+  );
+});
+
+test('checklist items are operator-configurable (task 057)', () => {
+  assert.deepEqual(normalizeChecklistConfig(null), DEFAULT_CHECKLIST_CONFIG);
+  assert.deepEqual(normalizeChecklistConfig({ manualItems: 'bad', automatedCheckIds: [42] }), DEFAULT_CHECKLIST_CONFIG);
+
+  const custom = normalizeChecklistConfig({
+    manualItems: [{ id: ' payload ', label: ' Payload secured ' }, { id: 'payload', label: 'duplicate' }, { id: '', label: 'x' }],
+    automatedCheckIds: ['battery', 'failsafe', 'battery', 'nonexistent'],
+  });
+  assert.deepEqual(custom.manualItems, [{ id: 'payload', label: 'Payload secured' }]);
+  assert.deepEqual(custom.automatedCheckIds, ['battery', 'failsafe']);
+
+  const empty = normalizeChecklistConfig({ manualItems: [], automatedCheckIds: [] });
+  assert.deepEqual(empty, { manualItems: [], automatedCheckIds: [] });
+
+  const out = evaluateChecklist({
+    identity,
+    confirmations: {},
+    heartbeatAgeMs: 500,
+    armed: false,
+    nowMs: NOW,
+    automated: [
+      { id: 'link', label: 'Link', state: 'pass', detail: '', evidenceAtMs: NOW },
+      { id: 'battery', label: 'Battery', state: 'pass', detail: '', evidenceAtMs: NOW },
+      { id: 'failsafe', label: 'Failsafe', state: 'fail', detail: '', evidenceAtMs: NOW },
+    ],
+    manualItems: custom.manualItems,
+    automatedCheckIds: custom.automatedCheckIds,
+  });
+  assert.deepEqual(out.manual.map((m) => m.id), ['payload']);
+  assert.deepEqual(out.automated.map((c) => c.id), ['battery', 'failsafe']);
+});
+
+test('evaluateChecklist records permanent invalidation into stored confirmations (task 111)', () => {
+  const stale = record({ confirmedAtMs: NOW - MANUAL_CONFIRMATION_TTL_MS - 1 });
+  const otherIdentity = { vehicleKey: 'usb-2:1:1', firstSeenAtMs: 1000 };
+  const first = evaluateChecklist({
+    identity: otherIdentity,
+    confirmations: { airframe: stale },
+    heartbeatAgeMs: 500,
+    armed: false,
+    nowMs: NOW,
+    automated: [],
+  });
+  assert.equal(first.manual.find((m) => m.id === 'airframe')!.state.status, 'invalidated');
+  const persisted = first.confirmations.airframe!;
+  assert.equal(persisted.invalidatedReason, 'controller-changed');
+  assert.equal(persisted.invalidatedAtMs, NOW);
+
+  // Returning to the original session must not revive an invalidated confirmation.
+  const back = evaluateChecklist({
+    identity,
+    confirmations: first.confirmations,
+    heartbeatAgeMs: 500,
+    armed: false,
+    nowMs: NOW + 1000,
+    automated: [],
+  });
+  const afterReturn = back.manual.find((m) => m.id === 'airframe')!.state;
+  assert.equal(afterReturn.status, 'invalidated');
+  if (afterReturn.status === 'invalidated') assert.equal(afterReturn.reason, 'controller-changed');
+  assert.equal(back.confirmations, first.confirmations);
+
+  // Unchanged records keep the same object reference so the UI does not loop.
+  const valid = { airframe: record() };
+  assert.equal(recordInvalidations(valid, identity, live()), valid);
 });

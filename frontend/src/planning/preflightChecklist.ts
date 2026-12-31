@@ -53,12 +53,76 @@ export interface ManualCheckItem {
   state: ManualCheckState;
 }
 
-export const MANUAL_ITEMS: { id: string; label: string }[] = [
+export interface ManualItemDefinition {
+  id: string;
+  label: string;
+}
+
+export const MANUAL_ITEMS: ManualItemDefinition[] = [
   { id: 'airframe', label: 'Airframe inspected' },
   { id: 'battery', label: 'Battery checked' },
   { id: 'radio', label: 'Radio verified' },
   { id: 'area', label: 'Flight area clear' },
 ];
+
+export const AUTOMATED_CHECK_IDS = ['link', 'prearm', 'gps', 'battery', 'sensors', 'estimator', 'rc', 'failsafe'] as const;
+
+export interface ChecklistConfig {
+  manualItems: ManualItemDefinition[];
+  automatedCheckIds: string[];
+}
+
+export const DEFAULT_CHECKLIST_CONFIG: ChecklistConfig = {
+  manualItems: MANUAL_ITEMS,
+  automatedCheckIds: [...AUTOMATED_CHECK_IDS],
+};
+
+/** Sanitize operator-supplied checklist configuration, falling back to defaults per field. */
+export function normalizeChecklistConfig(raw: unknown): ChecklistConfig {
+  const source = raw && typeof raw === 'object' ? (raw as { manualItems?: unknown; automatedCheckIds?: unknown }) : null;
+  const defaults = (): ChecklistConfig => ({
+    manualItems: MANUAL_ITEMS.map((item) => ({ ...item })),
+    automatedCheckIds: [...AUTOMATED_CHECK_IDS],
+  });
+  if (!source) return defaults();
+  const manualItems: ManualItemDefinition[] = [];
+  if (Array.isArray(source.manualItems)) {
+    const seen = new Set<string>();
+    for (const entry of source.manualItems) {
+      if (!entry || typeof entry !== 'object') continue;
+      const { id, label } = entry as { id?: unknown; label?: unknown };
+      if (typeof id !== 'string' || !id.trim() || typeof label !== 'string' || !label.trim()) continue;
+      const trimmedId = id.trim();
+      if (seen.has(trimmedId)) continue;
+      seen.add(trimmedId);
+      manualItems.push({ id: trimmedId, label: label.trim() });
+    }
+  }
+  const automatedCheckIds: string[] = [];
+  if (Array.isArray(source.automatedCheckIds)) {
+    for (const id of source.automatedCheckIds) {
+      if (
+        typeof id === 'string' &&
+        (AUTOMATED_CHECK_IDS as readonly string[]).includes(id) &&
+        !automatedCheckIds.includes(id)
+      ) {
+        automatedCheckIds.push(id);
+      }
+    }
+  }
+  return {
+    manualItems: Array.isArray(source.manualItems)
+      ? manualItems.length > 0 || source.manualItems.length === 0
+        ? manualItems
+        : defaults().manualItems
+      : defaults().manualItems,
+    automatedCheckIds: Array.isArray(source.automatedCheckIds)
+      ? automatedCheckIds.length > 0 || source.automatedCheckIds.length === 0
+        ? automatedCheckIds
+        : defaults().automatedCheckIds
+      : defaults().automatedCheckIds,
+  };
+}
 
 /** Canonical FNV-1a fingerprint of synced vehicle parameters for invalidation. */
 export function computeConfigFingerprint(params: Fields | null | undefined): string | null {
@@ -118,6 +182,81 @@ export interface AutomatedCheck {
   evidenceAtMs: number | null;
 }
 
+export const BATTERY_MIN_REMAINING_PCT = 20;
+export const BATTERY_MIN_CELL_V = 3.3;
+
+function evaluateBatteryCheck(args: {
+  battery: Fields | null;
+  evidenceAtMs: number | null;
+  parameters?: Fields | null;
+  firmwareFamily?: string | null;
+}): AutomatedCheck {
+  const { battery, evidenceAtMs } = args;
+  if (!battery) {
+    return { id: 'battery', label: 'Battery telemetry', state: 'unknown', detail: 'No fresh battery evidence', evidenceAtMs: null };
+  }
+  const voltage =
+    typeof battery.voltageV === 'number' && Number.isFinite(battery.voltageV) ? battery.voltageV : null;
+  if (voltage === null || voltage <= 0) {
+    return { id: 'battery', label: 'Battery telemetry', state: 'fail', detail: 'Invalid battery voltage', evidenceAtMs };
+  }
+  const params = args.parameters;
+  // PX4 BAT_LOW_THR is the low-battery fraction; ArduPilot BATT_LOW_VOLT is a pack voltage.
+  const px4LowPct =
+    params &&
+    args.firmwareFamily === 'px4' &&
+    typeof params.BAT_LOW_THR === 'number' &&
+    Number.isFinite(params.BAT_LOW_THR) &&
+    params.BAT_LOW_THR > 0 &&
+    params.BAT_LOW_THR < 1
+      ? params.BAT_LOW_THR * 100
+      : null;
+  const minRemainingPct = px4LowPct ?? BATTERY_MIN_REMAINING_PCT;
+  const remainingPct =
+    typeof battery.remainingPct === 'number' && Number.isFinite(battery.remainingPct) ? battery.remainingPct : null;
+  const cells = Array.isArray(battery.cellVoltagesV)
+    ? (battery.cellVoltagesV as unknown[]).filter(
+        (v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0,
+      )
+    : [];
+  const arduLowVolt =
+    params &&
+    args.firmwareFamily !== 'px4' &&
+    typeof params.BATT_LOW_VOLT === 'number' &&
+    Number.isFinite(params.BATT_LOW_VOLT) &&
+    params.BATT_LOW_VOLT > 0
+      ? params.BATT_LOW_VOLT
+      : null;
+  const issues: string[] = [];
+  if (remainingPct !== null && remainingPct < minRemainingPct) {
+    issues.push(`remaining ${remainingPct.toFixed(0)}% is below ${minRemainingPct.toFixed(0)}%`);
+  }
+  if (cells.length > 0) {
+    const minCell = Math.min(...cells);
+    if (minCell < BATTERY_MIN_CELL_V) {
+      issues.push(`lowest cell ${minCell.toFixed(2)} V is below ${BATTERY_MIN_CELL_V} V`);
+    }
+  }
+  if (arduLowVolt !== null && voltage < arduLowVolt) {
+    issues.push(`voltage ${voltage.toFixed(1)} V is below BATT_LOW_VOLT ${arduLowVolt} V`);
+  }
+  if (issues.length > 0) {
+    return {
+      id: 'battery',
+      label: 'Battery telemetry',
+      state: 'fail',
+      detail: 'Battery low: ' + issues.join('; '),
+      evidenceAtMs,
+    };
+  }
+  const detail =
+    voltage.toFixed(1) +
+    ' V' +
+    (remainingPct !== null ? `, ${remainingPct.toFixed(0)}% remaining` : '') +
+    (cells.length > 0 ? `, ${cells.length} cells` : '');
+  return { id: 'battery', label: 'Battery telemetry', state: 'pass', detail, evidenceAtMs };
+}
+
 export function automatedChecks(args: {
   ready: boolean;
   readiness: FlightReadiness;
@@ -131,6 +270,7 @@ export function automatedChecks(args: {
   recentStatusTexts?: StatusText[];
   nowMs?: number;
   firmwareFamily?: string | null;
+  mavType?: number | null;
 }): AutomatedCheck[] {
   const { ready, readiness, gps, battery, evidenceAtMs } = args;
   const link: AutomatedCheck = ready
@@ -147,11 +287,12 @@ export function automatedChecks(args: {
     : typeof gps.fixType === 'number' && gps.fixType >= 3
       ? { id: 'gps', label: 'Position fix', state: 'pass', detail: '3D fix with ' + (gps.satellitesVisible ?? '—') + ' satellites', evidenceAtMs }
       : { id: 'gps', label: 'Position fix', state: 'fail', detail: 'No 3D fix reported', evidenceAtMs };
-  const batteryCheck: AutomatedCheck = !battery
-    ? { id: 'battery', label: 'Battery telemetry', state: 'unknown', detail: 'No fresh battery evidence', evidenceAtMs: null }
-    : typeof battery.voltageV === 'number' && battery.voltageV > 0
-      ? { id: 'battery', label: 'Battery telemetry', state: 'pass', detail: battery.voltageV.toFixed(1) + ' V', evidenceAtMs }
-      : { id: 'battery', label: 'Battery telemetry', state: 'fail', detail: 'Invalid battery voltage', evidenceAtMs };
+  const batteryCheck = evaluateBatteryCheck({
+    battery,
+    evidenceAtMs,
+    parameters: args.parameters,
+    firmwareFamily: args.firmwareFamily,
+  });
 
   const out = [link, prearm, gpsCheck, batteryCheck];
   const extended =
@@ -197,6 +338,7 @@ export function automatedChecks(args: {
       nowMs: args.nowMs ?? evidenceAtMs ?? Date.now(),
       parameters: args.parameters,
       firmwareFamily: args.firmwareFamily,
+      mavType: args.mavType,
     });
   const failsafeCheck: AutomatedCheck = {
     id: 'failsafe',
@@ -208,6 +350,29 @@ export function automatedChecks(args: {
   return [...out, sensorCheck, estimatorCheck, rcCheck, failsafeCheck];
 }
 
+/** Persist newly detected invalidations into the stored confirmation records. */
+export function recordInvalidations(
+  confirmations: Record<string, ManualConfirmation>,
+  identity: ChecklistIdentity | null,
+  live: {
+    heartbeatAgeMs: number | undefined;
+    armed: boolean | undefined;
+    nowMs: number;
+    configFingerprint?: string | null;
+  },
+): Record<string, ManualConfirmation> {
+  let changed = false;
+  const next: Record<string, ManualConfirmation> = { ...confirmations };
+  for (const [id, record] of Object.entries(confirmations)) {
+    const state = evaluateManualCheck(record, identity, live);
+    if (state.status === 'invalidated' && !record.invalidatedReason) {
+      next[id] = { ...record, invalidatedReason: state.reason, invalidatedAtMs: live.nowMs };
+      changed = true;
+    }
+  }
+  return changed ? next : confirmations;
+}
+
 export function evaluateChecklist(args: {
   identity: ChecklistIdentity | null;
   confirmations: Record<string, ManualConfirmation>;
@@ -216,17 +381,26 @@ export function evaluateChecklist(args: {
   nowMs: number;
   configFingerprint?: string | null;
   automated: AutomatedCheck[];
-}): { manual: ManualCheckItem[]; automated: AutomatedCheck[] } {
+  manualItems?: ManualItemDefinition[];
+  automatedCheckIds?: string[];
+}): { manual: ManualCheckItem[]; automated: AutomatedCheck[]; confirmations: Record<string, ManualConfirmation> } {
+  const live = {
+    heartbeatAgeMs: args.heartbeatAgeMs,
+    armed: args.armed,
+    nowMs: args.nowMs,
+    configFingerprint: args.configFingerprint,
+  };
+  const confirmations = recordInvalidations(args.confirmations, args.identity, live);
+  const manualItems = args.manualItems ?? MANUAL_ITEMS;
+  const automated = args.automatedCheckIds
+    ? args.automated.filter((check) => args.automatedCheckIds!.includes(check.id))
+    : args.automated;
   return {
-    manual: MANUAL_ITEMS.map((item) => ({
+    manual: manualItems.map((item) => ({
       ...item,
-      state: evaluateManualCheck(args.confirmations[item.id], args.identity, {
-        heartbeatAgeMs: args.heartbeatAgeMs,
-        armed: args.armed,
-        nowMs: args.nowMs,
-        configFingerprint: args.configFingerprint,
-      }),
+      state: evaluateManualCheck(confirmations[item.id], args.identity, live),
     })),
-    automated: args.automated,
+    automated,
+    confirmations,
   };
 }

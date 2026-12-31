@@ -357,6 +357,35 @@ export default function CameraPoiPanel({
                     disabled={busy || !online || !id}
                     onClick={() =>
                       run(async () => {
+                        const res = await apiFetch<{ paramId: string; paramValue: string; paramType: number }>(
+                          '/api/camera/params/read',
+                          {
+                            method: 'POST',
+                            body: JSON.stringify({
+                              vehicleKey: id,
+                              targetCompId: cameraTarget,
+                              paramId: p.name,
+                            }),
+                          },
+                        );
+                        setLiveCamParams((prev) => {
+                          const exists = prev.some((lp) => lp.paramId === res.paramId);
+                          return exists
+                            ? prev.map((lp) => (lp.paramId === res.paramId ? res : lp))
+                            : [...prev, res];
+                        });
+                        setCameraXmlValues((old) => ({ ...old, [res.paramId]: res.paramValue }));
+                        return `Read ${res.paramId}=${res.paramValue}.`;
+                      })
+                    }
+                  >
+                    Read
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || !online || !id}
+                    onClick={() =>
+                      run(async () => {
                         const val = cameraXmlValues[p.name] ?? '';
                         if (!confirm(`Write camera param ${p.name}=${val} to component ${cameraTarget} on ${id}?`))
                           return;

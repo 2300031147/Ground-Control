@@ -15,9 +15,12 @@ import {
   type OperatorWatchHandle,
 } from '../planning/followMe.ts';
 import {
+  DEFAULT_CHECKLIST_CONFIG,
   evaluateChecklist,
   automatedChecks,
   computeConfigFingerprint,
+  normalizeChecklistConfig,
+  type ChecklistConfig,
   type ManualConfirmation,
 } from '../planning/preflightChecklist.ts';
 import { vehicleSessionKey } from '../planning/vehicleSession.ts';
@@ -37,6 +40,15 @@ import CameraPoiPanel from './flight/CameraPoiPanel.tsx';
 import OrbitControlPanel from './flight/OrbitControlPanel.tsx';
 
 const WARNING_RULES_KEY = 'aerovhyn.warningRules.v1';
+const checklistSettingsStorageName = 'aerovhyn.checklistConfig.v1';
+function loadChecklistConfig(): ChecklistConfig {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(checklistSettingsStorageName) ?? 'null');
+    return normalizeChecklistConfig(raw);
+  } catch {
+    return DEFAULT_CHECKLIST_CONFIG;
+  }
+}
 function loadWarningRules(): WarningRule[] {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(WARNING_RULES_KEY) ?? '[]');
@@ -162,6 +174,7 @@ export default function FlightPanel({ flightCommands, controller, snap, online, 
   const [warningSamples, setWarningSamples] = useState<TelemetrySample[]>([]);
   const lastWarningSampleAt = React.useRef<number | null>(null);
   const [confirmations, setConfirmations] = useState<Record<string, ManualConfirmation>>({});
+  const [checklistConfig, setChecklistConfig] = useState<ChecklistConfig>(loadChecklistConfig);
   const [wmMetric, setWmMetric] = useState('battery.voltageV');
   const [wmComparator, setWmComparator] = useState<WarningComparator>('<');
   const [wmThreshold, setWmThreshold] = useState('');
@@ -365,10 +378,26 @@ export default function FlightPanel({ flightCommands, controller, snap, online, 
     rcChannels: snap?.rcChannels,
     parameters: snap?.parameters,
     firmwareFamily: controller?.identity.firmwareFamily,
+    mavType: controller?.identity.mavType,
   });
   const checklistIdentity = controller
     ? { vehicleKey: controller.identity.vehicleKey, firstSeenAtMs: controller.firstSeenAtMs }
     : null;
+  const allAutomated = automatedChecks({
+    ready: !!ready,
+    readiness,
+    gps: gps ?? null,
+    battery: bat ?? null,
+    evidenceAtMs: snap?.capturedAtMs ?? null,
+    systemHealth: snap?.systemHealth,
+    estimator: snap?.estimator,
+    rcChannels: snap?.rcChannels,
+    parameters: snap?.parameters,
+    recentStatusTexts: snap?.recentStatusTexts ?? [],
+    nowMs: snap?.capturedAtMs ?? Date.now(),
+    firmwareFamily: controller?.identity.firmwareFamily,
+    mavType: controller?.identity.mavType,
+  });
   const checklist = evaluateChecklist({
     identity: checklistIdentity,
     confirmations,
@@ -376,21 +405,22 @@ export default function FlightPanel({ flightCommands, controller, snap, online, 
     armed,
     nowMs: Date.now(),
     configFingerprint,
-    automated: automatedChecks({
-      ready: !!ready,
-      readiness,
-      gps: gps ?? null,
-      battery: bat ?? null,
-      evidenceAtMs: snap?.capturedAtMs ?? null,
-      systemHealth: snap?.systemHealth,
-      estimator: snap?.estimator,
-      rcChannels: snap?.rcChannels,
-      parameters: snap?.parameters,
-      recentStatusTexts: snap?.recentStatusTexts ?? [],
-      nowMs: snap?.capturedAtMs ?? Date.now(),
-      firmwareFamily: controller?.identity.firmwareFamily,
-    }),
+    automated: allAutomated,
+    manualItems: checklistConfig.manualItems,
+    automatedCheckIds: checklistConfig.automatedCheckIds,
   });
+  React.useEffect(() => {
+    if (checklist.confirmations !== confirmations) setConfirmations(checklist.confirmations);
+  }, [checklist.confirmations, confirmations]);
+  const updateChecklistConfig = (next: ChecklistConfig) => {
+    const normalized = normalizeChecklistConfig(next);
+    setChecklistConfig(normalized);
+    try {
+      localStorage.setItem(checklistSettingsStorageName, JSON.stringify(normalized));
+    } catch {
+      /* storage unavailable; configuration remains for this session */
+    }
+  };
   const toggleCheck = (itemId: string, checked: boolean) => {
     setConfirmations((old) => {
       const next = { ...old };
@@ -576,6 +606,50 @@ export default function FlightPanel({ flightCommands, controller, snap, online, 
             </span>
           </label>
         ))}
+        <details>
+          <summary>Configure checklist</summary>
+          {allAutomated.map((c) => (
+            <label key={'cfg-auto-' + c.id}>
+              <span>
+                <input
+                  type="checkbox"
+                  checked={checklistConfig.automatedCheckIds.includes(c.id)}
+                  onChange={(e) =>
+                    updateChecklistConfig({
+                      ...checklistConfig,
+                      automatedCheckIds: e.target.checked
+                        ? [...checklistConfig.automatedCheckIds, c.id]
+                        : checklistConfig.automatedCheckIds.filter((id) => id !== c.id),
+                    })
+                  }
+                />{' '}
+                {c.label}
+              </span>
+            </label>
+          ))}
+          {DEFAULT_CHECKLIST_CONFIG.manualItems.map((item) => (
+            <label key={'cfg-manual-' + item.id}>
+              <span>
+                <input
+                  type="checkbox"
+                  checked={checklistConfig.manualItems.some((m) => m.id === item.id)}
+                  onChange={(e) =>
+                    updateChecklistConfig({
+                      ...checklistConfig,
+                      manualItems: e.target.checked
+                        ? [...checklistConfig.manualItems, item]
+                        : checklistConfig.manualItems.filter((m) => m.id !== item.id),
+                    })
+                  }
+                />{' '}
+                {item.label}
+              </span>
+            </label>
+          ))}
+          <button type="button" onClick={() => updateChecklistConfig(DEFAULT_CHECKLIST_CONFIG)}>
+            Reset checklist
+          </button>
+        </details>
       </details>
       {flightCommands !== true && <p role="status">{flightCommands === false
         ? 'Flight commands are disabled by station policy.'

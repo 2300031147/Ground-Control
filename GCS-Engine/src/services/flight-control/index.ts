@@ -107,6 +107,7 @@ export class FlightControlService implements ManagedService {
     motorApproved = false,
     signal?: AbortSignal,
     operationId?: string,
+    commandOptions?: { useInt?: boolean; frame?: number },
   ): Promise<FlightControlResult> {
     this.assertFlightControlAllowed(vehicleKey, action, auth, motorApproved && (command === 209 || command === 310));
     const session = this.vehicles.getSession(vehicleKey);
@@ -154,6 +155,8 @@ export class FlightControlService implements ManagedService {
         targetComponent: session.identity.componentId,
         command,
         params,
+        ...(commandOptions?.useInt ? { useInt: true } : {}),
+        ...(commandOptions?.frame !== undefined ? { frame: commandOptions.frame } : {}),
         idempotent: false,
         signal,
       });
@@ -529,12 +532,21 @@ export class FlightControlService implements ManagedService {
     if (!parsed.success) {
       throw new GcsError('VALIDATION_ERROR', `Invalid goto coordinates: ${parsed.error.message}`);
     }
+    // Send DO_REPOSITION as COMMAND_INT with an explicit coordinate frame:
+    // MAV_FRAME_GLOBAL_RELATIVE_ALT_INT (6) means x/y are lat/lon * 1e7 and
+    // z is metres above home, matching the relativeAltM telemetry used to
+    // confirm arrival at the orbit centre.
+    const MAV_FRAME_GLOBAL_RELATIVE_ALT_INT = 6;
     return this.runFlightCommand(
       vehicleKey,
       'flight:goto',
       192, // MAV_CMD_DO_REPOSITION
-      [-1, 1, 0, Number.NaN, latDeg, lonDeg, altM],
+      [-1, 1, 0, Number.NaN, Math.round(latDeg * 1e7), Math.round(lonDeg * 1e7), altM],
       auth,
+      false,
+      undefined,
+      undefined,
+      { useInt: true, frame: MAV_FRAME_GLOBAL_RELATIVE_ALT_INT },
     );
   }
 

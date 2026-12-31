@@ -932,6 +932,28 @@ function UdpServices({ id }: { id: string }) {
   );
 }
 
+function SecurityEvents() {
+  const { data, error } = useRead('security/events', 4000);
+  const events: Fields[] = data?.events ?? [];
+  return (
+    <Section title="Security events">
+      {error ? (
+        <p>Security event log unavailable: {error}</p>
+      ) : events.length ? (
+        <ul>
+          {events.slice(0, 20).map((ev, i) => (
+            <li key={`${String(ev.timestampMs)}-${String(ev.category)}-${i}`}>
+              [{String(ev.category)}] {String(ev.message)} ({String(ev.source)})
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p>No security events recorded.</p>
+      )}
+    </Section>
+  );
+}
+
 function ForwardingPanel() {
   const { data, error } = useRead('mavlink-forwarding', 4000),
     links = useRead('links/redundant', 4000),
@@ -974,11 +996,27 @@ function ForwardingPanel() {
       </Section>
       <Section title="Redundant links">
         <p>Per-vehicle link health and preferred-link selection from the live transport. Failover decisions are management-plane: selecting a link records the preferred active link; vehicle sessions remain bound to their physical link (vehicleKey is link-scoped), so no session is silently merged.</p>
-        {links.error ? <p>{links.error}</p> : <pre>{JSON.stringify(links.data ?? {}, null, 2)}</pre>}
+        {links.error ? <p>{links.error}</p> : (
+          <>
+            {(links.data?.physicalControllers ?? []).length > 0 && (
+              <ul>
+                {(links.data?.physicalControllers ?? []).map((pc: Fields) => (
+                  <li key={String(pc.controllerIdentity)}>
+                    Controller {String(pc.controllerIdentity)}: {Array.isArray(pc.links) ? pc.links.length : 0} link(s)
+                  </li>
+                ))}
+              </ul>
+            )}
+            <pre>{JSON.stringify(links.data ?? {}, null, 2)}</pre>
+          </>
+        )}
         {(links.data?.vehicles ?? []).map((v: Fields) => (
           <span key={String(v.vehicleKey)}>
             {String(v.vehicleKey)}{' '}
             {v.decision ? `${String(v.decision.outcome)}: ${String(v.decision.reason)} ` : ''}
+            {Array.isArray(v.failoverCandidates) && v.failoverCandidates.length > 0
+              ? `(failover candidates: ${v.failoverCandidates.map((c: Fields) => String(c.linkId)).join(', ')}) `
+              : ''}
             <button onClick={() => run(() => station('links/redundant/action', { vehicleKey: v.vehicleKey, action: 'evaluate' }))}>Evaluate failover</button>
             {v.preferred?.linkId && (
               <button onClick={() => run(async () => {
@@ -1117,6 +1155,7 @@ export default function Station({
             {id && tab === 'remoteId' && <Identity id={id} remoteIdPrefs={settings} />}
             {tab === 'remoteId' && <RemoteIdLifecycle id={id} />}
             {tab === 'remoteId' && <Signing />}
+            {tab === 'remoteId' && <SecurityEvents />}
             {tab === 'links' && <ForwardingPanel />}
             {id && tab === 'rtk' && <Ntrip id={id} settings={settings} />}
             {id && tab === 'rtk' && <UdpServices id={id} />}

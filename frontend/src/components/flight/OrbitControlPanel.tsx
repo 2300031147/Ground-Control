@@ -10,6 +10,7 @@ import {
   validateOrbitPlan,
   circleRateForDirection,
   circleRadiusRawFromMeters,
+  orbitLimitsFor,
   circleStartsAtCenter,
   evaluateOrbitArrival,
   orbitExecutionEligible,
@@ -20,8 +21,6 @@ import {
   type OrbitCenterSource,
   type OrbitDirection,
 } from '../../planning/orbitPlan.ts';
-
-const ORBIT_LIMITS = { minRadiusM: 1, maxRadiusM: 5000, minAltitudeM: 0, maxAltitudeM: 10000 };
 
 /** How long the Start-orbit flow waits for the aircraft to reach the centre. */
 const ARRIVAL_TIMEOUT_MS = 90_000;
@@ -120,29 +119,49 @@ export default function OrbitControlPanel({
     error: '',
     note: '',
   });
-  const transitCancelRef = React.useRef<(() => void) | null>(null);
+  // Each Start run owns a monotonically increasing operation id; stale async
+  // completions from an earlier run can never overwrite newer transit state.
+  const transitOpRef = React.useRef<{ id: number; cancelled: boolean; enteredGuided: boolean } | null>(null);
+  const opSeqRef = React.useRef(0);
+  const invalidateTransitOp = () => {
+    opSeqRef.current += 1;
+    if (transitOpRef.current) transitOpRef.current.cancelled = true;
+    transitOpRef.current = null;
+  };
 
   const prevSessionKeyRef = React.useRef<string | null>(sessionKey);
   React.useEffect(() => {
     if (prevSessionKeyRef.current !== sessionKey) {
       prevSessionKeyRef.current = sessionKey;
-      transitCancelRef.current?.();
+      invalidateTransitOp();
       setTransit({ phase: 'idle', error: '', note: '' });
       setOrbit({ radiusM: 30, altitudeM: 25, direction: 'cw' });
       setOrbitCenterSource('aircraft');
       setOrbitCenterManual({ latDeg: NaN, lonDeg: NaN });
     }
   }, [sessionKey]);
-  React.useEffect(() => () => transitCancelRef.current?.(), []);
+  React.useEffect(() => () => invalidateTransitOp(), []);
   React.useEffect(() => {
     if (transit.phase === 'idle' || !liveModeName) return;
-    if (liveModeName !== 'GUIDED' && liveModeName !== 'CIRCLE') {
-      transitCancelRef.current?.();
-      setTransit({
-        phase: 'idle',
-        error: '',
-        note: `Orbit start stopped: mode changed to ${liveModeName} before CIRCLE was requested. Flight controls remain with the operator.`,
-      });
+    const op = transitOpRef.current;
+    if (!op) return;
+    if (liveModeName === 'GUIDED') {
+      op.enteredGuided = true;
+      return;
+    }
+    if (liveModeName === 'CIRCLE') return;
+    // A start from LOITER (or another mode) may show that mode until the Go
+    // To is accepted and GUIDED engages; only a mode change after GUIDED was
+    // observed is an operator/failsafe override that cancels the sequence.
+    if (op.enteredGuided) {
+      op.cancelled = true;
+      if (opSeqRef.current === op.id) {
+        setTransit({
+          phase: 'idle',
+          error: '',
+          note: `Orbit start stopped: mode changed to ${liveModeName} after entering GUIDED, before CIRCLE was requested. The aircraft is under ${liveModeName}; flight controls remain with the operator.`,
+        });
+      }
     }
   }, [liveModeName, transit.phase]);
 
@@ -157,8 +176,6 @@ export default function OrbitControlPanel({
           : { latDeg: NaN, lonDeg: NaN }
         : { latDeg: orbitCenterManual.latDeg, lonDeg: orbitCenterManual.lonDeg };
   const plan = { center, radiusM: orbit.radiusM, altitudeM: orbit.altitudeM, direction: orbit.direction };
-  const validation = validateOrbitPlan(plan, ORBIT_LIMITS);
-  const preview = describeOrbitPreview(plan, ORBIT_LIMITS);
   const orbitModes = flightModeOptions({
     firmwareFamily: controller?.identity.firmwareFamily,
     mavType: controller?.identity.mavType,
@@ -170,6 +187,11 @@ export default function OrbitControlPanel({
   const configuredRadius = orbitConditions.radiusM;
   const configuredRate = orbitConditions.rate;
   const configuredRadiusParam = orbitConditions.radiusParam;
+  // Radius limits come from the firmware radius parameter's metadata
+  // (ArduCopter 4.7.3 caps CIRCLE_RADIUS_M at 2000 m), not a UI constant.
+  const orbitLimits = orbitLimitsFor(configuredRadiusParam);
+  const validation = validateOrbitPlan(plan, orbitLimits);
+  const preview = describeOrbitPreview(plan, orbitLimits);
   const circleOptions =
     typeof syncedOrbit.CIRCLE_OPTIONS === 'number' && Number.isFinite(syncedOrbit.CIRCLE_OPTIONS)
       ? syncedOrbit.CIRCLE_OPTIONS
@@ -199,24 +221,40 @@ export default function OrbitControlPanel({
     await verifyFreshController();
   };
 
+  const actualModeName = async (): Promise<string | null> => {
+    try {
+      const snapshot = await gcsApi.telemetry(id!);
+      const mode = snapshot?.flight?.modeName;
+      return typeof mode === 'string' && mode ? mode : null;
+    } catch {
+      return null;
+    }
+  };
+
   const startOrbit = async () => {
     if (transit.phase !== 'idle') return;
     if (
       !confirm(
-        `Start orbit · ${id}\nCentre (${orbitCenterSource}): ${plan.center.latDeg.toFixed(6)}, ${plan.center.lonDeg.toFixed(6)}\nTarget altitude ${orbit.altitudeM} m (controller ${configuredRadiusParam}=${configuredRadius ?? 'unknown'}, CIRCLE_RATE=${configuredRate ?? 'unknown'})\nSend Go To to the centre, wait for arrival, then request CIRCLE mode?`,
+        `Start orbit · ${id}\nCentre (${orbitCenterSource}): ${plan.center.latDeg.toFixed(6)}, ${plan.center.lonDeg.toFixed(6)}\nTarget altitude ${orbit.altitudeM} m above home (controller ${configuredRadiusParam}=${configuredRadius ?? 'unknown'}, CIRCLE_RATE=${configuredRate ?? 'unknown'})\nSend Go To to the centre, wait for arrival, then request CIRCLE mode?`,
       )
     )
       return;
-    let cancelled = false;
-    transitCancelRef.current = () => {
-      cancelled = true;
+    const op = { id: ++opSeqRef.current, cancelled: false, enteredGuided: liveModeName === 'GUIDED' };
+    transitOpRef.current = op;
+    const isCurrent = () => opSeqRef.current === op.id;
+    const alive = () => isCurrent() && !op.cancelled;
+    const setCurrent = (next: { phase: 'sending' | 'waiting' | 'activating'; note: string }) => {
+      if (isCurrent()) setTransit({ ...next, error: '' });
     };
-    const stop = (note: string) => setTransit({ phase: 'idle', error: '', note });
-    const fail = (error: string) => setTransit({ phase: 'idle', error, note: '' });
+    const finish = (note: string, error = '') => {
+      if (!isCurrent()) return;
+      if (transitOpRef.current === op) transitOpRef.current = null;
+      setTransit({ phase: 'idle', error, note });
+    };
     try {
-      setTransit({ phase: 'sending', error: '', note: 'Verifying controller and sending Go To to the orbit centre…' });
+      setCurrent({ phase: 'sending', note: 'Verifying controller and sending Go To to the orbit centre…' });
       await verifyControllerFresh();
-      if (cancelled) return stop('Orbit start cancelled before Go To was sent; CIRCLE was not requested.');
+      if (!alive()) return;
       const gotoResult: unknown = await vehicle(id, 'flight/goto', {
         latDeg: plan.center.latDeg,
         lonDeg: plan.center.lonDeg,
@@ -227,36 +265,37 @@ export default function OrbitControlPanel({
         const reason =
           ('message' in gotoResult && gotoResult.message ? String(gotoResult.message) : '') ||
           ('resultName' in gotoResult && gotoResult.resultName ? String(gotoResult.resultName) : 'unknown reason');
-        throw Error(`Go To to the orbit centre was rejected (${reason}); CIRCLE was not requested.`);
+        if (isCurrent()) finish('', `Go To to the orbit centre was rejected (${reason}); CIRCLE was not requested.`);
+        return;
       }
-      if (cancelled) return stop('Orbit start cancelled after Go To; CIRCLE was not requested.');
-      setTransit({
+      if (!alive()) return;
+      setCurrent({
         phase: 'waiting',
-        error: '',
-        note: `Waiting for the aircraft to reach the orbit centre (horizontal and altitude within tolerance, up to ${ARRIVAL_TIMEOUT_MS / 1000} s). Flight controls stay available; use Cancel transit to stop.`,
+        note: `Waiting for the aircraft to reach the orbit centre (horizontal and altitude within tolerance, up to ${ARRIVAL_TIMEOUT_MS / 1000} s). Flight controls stay available. "Cancel orbit start" stops waiting and leaves the aircraft in GUIDED at the Go To target; "Stop movement" leaves GUIDED for LOITER.`,
       });
       const outcome = await waitForOrbitArrival({
         id: id!,
         center: plan.center,
         altitudeM: orbit.altitudeM,
         radiusM: orbit.radiusM,
-        cancelled: () => cancelled,
+        cancelled: () => !alive(),
       });
-      if (outcome.status === 'cancelled') {
-        return stop('Orbit start cancelled; CIRCLE was not requested. Aircraft remains in GUIDED at the Go To target.');
-      }
+      if (!isCurrent()) return;
+      if (outcome.status === 'cancelled') return;
       if (outcome.status === 'timeout') {
         const detail = outcome.check
           ? ` Last position: ${outcome.check.horizontalM.toFixed(0)} m from centre${outcome.check.verticalM !== null ? `, ${outcome.check.verticalM.toFixed(0)} m off altitude` : ', altitude unknown'}.`
           : ' No fresh position telemetry.';
+        const actual = await actualModeName();
         throw Error(
-          `Aircraft did not reach the orbit centre within ${ARRIVAL_TIMEOUT_MS / 1000} s; CIRCLE mode was not requested. Aircraft remains in GUIDED at the Go To target.${detail}`,
+          `Aircraft did not reach the orbit centre within ${ARRIVAL_TIMEOUT_MS / 1000} s; CIRCLE mode was not requested. Aircraft remains in ${actual ?? 'its current mode'} at the Go To target.${detail}`,
         );
       }
-      if (cancelled) {
-        return stop('Orbit start cancelled on arrival; CIRCLE was not requested.');
-      }
-      setTransit({ phase: 'activating', error: '', note: 'Aircraft arrived. Revalidating controller, orbit parameters and requesting CIRCLE…' });
+      if (!alive()) return;
+      setCurrent({
+        phase: 'activating',
+        note: 'Aircraft arrived. Revalidating controller and orbit parameters, then requesting CIRCLE. The CIRCLE request cannot be cancelled once sent.',
+      });
       // Revalidate the controller identity and synced orbit parameters after arrival.
       await verifyControllerFresh();
       const freshSnapshot = await gcsApi.telemetry(id!);
@@ -265,35 +304,72 @@ export default function OrbitControlPanel({
         plan,
       );
       if (freshBlockers.length) {
-        throw Error(`Orbit parameters changed during transit; CIRCLE was not requested. ${freshBlockers.join(' ')}`);
+        if (isCurrent()) finish('', `Orbit parameters changed during transit; CIRCLE was not requested. ${freshBlockers.join(' ')}`);
+        return;
       }
-      if (cancelled) {
-        return stop('Orbit start cancelled on arrival; CIRCLE was not requested.');
-      }
+      if (!alive()) return;
+      // The CIRCLE command is now transmitted: no cancellation is offered.
+      // Reconcile the aircraft's actual mode afterwards instead of trusting
+      // the command acknowledgement alone.
       let modeResult: string;
       try {
         modeResult = await requestModeChange('CIRCLE');
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        throw Error(
-          `Aircraft reached the orbit centre, but CIRCLE mode could not be set (${msg}). Set CIRCLE mode manually once positioned.`,
-        );
+        const actual = await actualModeName();
+        if (isCurrent())
+          finish(
+            '',
+            `Aircraft reached the orbit centre, but CIRCLE mode could not be set (${msg}). Actual mode: ${actual ?? 'unknown'}. Set CIRCLE mode manually once positioned.`,
+          );
+        return;
       }
-      stop(typeof modeResult === 'string' && modeResult ? modeResult : 'CIRCLE mode requested.');
+      const actual = await actualModeName();
+      finish(
+        `${typeof modeResult === 'string' && modeResult ? modeResult + ' ' : ''}Reconciled aircraft mode: ${actual ?? 'not yet reported'}.`,
+      );
     } catch (err) {
-      fail(err instanceof Error ? err.message : String(err));
+      if (isCurrent()) finish('', err instanceof Error ? err.message : String(err));
     } finally {
-      transitCancelRef.current = null;
+      if (transitOpRef.current === op) transitOpRef.current = null;
     }
   };
 
+  const canCancelTransit = transit.phase === 'sending' || transit.phase === 'waiting';
+
   const cancelTransit = () => {
-    transitCancelRef.current?.();
+    if (!canCancelTransit) return;
+    invalidateTransitOp();
     setTransit({
       phase: 'idle',
       error: '',
-      note: 'Cancelling orbit start; CIRCLE will not be requested. Aircraft remains in GUIDED at the Go To target.',
+      note: 'Orbit start cancelled while in transit: CIRCLE will not be requested, and no stop command was sent. The aircraft remains in GUIDED toward the Go To target; use Stop movement or the flight controls to change that.',
     });
+  };
+
+  const stopMovement = async () => {
+    if (!canCancelTransit) return;
+    if (!confirm(`Stop movement · ${id}\nCancel the orbit start and request LOITER mode?`)) return;
+    invalidateTransitOp();
+    setTransit({ phase: 'idle', error: '', note: 'Orbit start cancelled. Requesting LOITER to stop the aircraft…' });
+    try {
+      await verifyControllerFresh();
+      const result = await requestModeChange('LOITER');
+      const actual = await actualModeName();
+      setTransit({
+        phase: 'idle',
+        error: '',
+        note: `${typeof result === 'string' && result ? result + ' ' : ''}Reconciled aircraft mode: ${actual ?? 'not yet reported'}.`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const actual = await actualModeName();
+      setTransit({
+        phase: 'idle',
+        error: `Orbit start cancelled, but LOITER mode request failed (${msg}). Actual mode: ${actual ?? 'unknown'}; use the flight controls.`,
+        note: '',
+      });
+    }
   };
 
   return (
@@ -433,10 +509,11 @@ export default function OrbitControlPanel({
       <button disabled={!ready || busy || flightCommands !== true || !canOrbit || transit.phase !== 'idle'} onClick={startOrbit}>
         Start orbit (ArduPilot)
       </button>
-      {transit.phase !== 'idle' && (
-        <button disabled={transit.phase !== 'waiting' && transit.phase !== 'sending' && transit.phase !== 'activating'} onClick={cancelTransit}>
-          Cancel transit
-        </button>
+      {canCancelTransit && (
+        <button onClick={cancelTransit}>Cancel orbit start (leave aircraft in GUIDED)</button>
+      )}
+      {canCancelTransit && (
+        <button onClick={stopMovement}>Stop movement (LOITER)</button>
       )}
       <button
         disabled={!ready || busy || flightCommands !== true || liveModeName !== 'CIRCLE'}

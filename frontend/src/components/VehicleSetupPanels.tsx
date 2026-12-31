@@ -10,7 +10,7 @@ import { evaluateFixedWingSurfaces } from '../planning/fixedWingSurfaces';
 import { evaluateVtolSetup } from '../planning/vtolSetup';
 import { OsdEditorPanel } from './OsdEditorPanel';
 import { LuaScriptsPanel } from './LuaScriptsPanel';
-import { apiFetch } from '../api/gcsClient';
+import { apiFetch, getActiveActor } from '../api/gcsClient';
 import type { OsdGridSize, OsdPositionCodec } from '../planning/osdLayout';
 
 type Params = Readonly<Record<string, number | undefined>>;
@@ -293,7 +293,7 @@ export function VehicleSetupPanels({ params, onSave, vehicleKey, filesDisabled, 
   osdDecodedPositions?: Readonly<Record<string, { x: number; y: number }>>;
   osdGrid?: OsdGridSize;
 }) {
-  const geometry = useMemo(() => deriveMotorGeometry(params), [params]);
+  const geometry = useMemo(() => deriveMotorGeometry(params, { kmDirectionConvention: 'km-positive-ccw' }), [params]);
   const reversibleInfo = useMemo(() => reversibleMotorGuidance(params), [params]);
   const reversible = reversibleInfo.support;
   const servoOutputs = useMemo(() => parseServoOutputs(params), [params]);
@@ -611,10 +611,21 @@ export function VehicleSetupPanels({ params, onSave, vehicleKey, filesDisabled, 
 function PeripheralTransportPanel() {
   const [port, setPort] = useState('');
   const [nodeIds, setNodeIds] = useState('1, 10, 11, 12');
+  const [canNodeId, setCanNodeId] = useState(1);
+  const [canParamName, setCanParamName] = useState('');
+  const [canParamIndex, setCanParamIndex] = useState('');
+  const [canValueType, setCanValueType] = useState<'integer' | 'real' | 'boolean' | 'string'>('integer');
+  const [canValueText, setCanValueText] = useState('');
   const [baud, setBaud] = useState(57600);
+  const [sikCurrent, setSikCurrent] = useState<Record<string, unknown> | null>(null);
+  const [sikNextText, setSikNextText] = useState('');
+  const [sikReboot, setSikReboot] = useState(false);
+  const [sikConfirmed, setSikConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [result, setResult] = useState<unknown>(null);
+
+  const authPayload = () => ({ authorized: true as const, actor: getActiveActor() });
 
   async function discoverDroneCan() {
     setBusy(true);
@@ -639,20 +650,145 @@ function PeripheralTransportPanel() {
     }
   }
 
+  function droneCanTarget() {
+    if (!port.trim()) throw Error('Enter a DroneCAN SLCAN serial port.');
+    if (!Number.isInteger(canNodeId) || canNodeId < 1 || canNodeId > 127) {
+      throw Error('DroneCAN node ID must be an integer between 1 and 127.');
+    }
+    const name = canParamName.trim();
+    const indexText = canParamIndex.trim();
+    if (!name && !indexText) throw Error('Provide a DroneCAN parameter name or index.');
+    const index = indexText ? Number(indexText) : undefined;
+    if (index !== undefined && (!Number.isInteger(index) || index < 0 || index > 8191)) {
+      throw Error('DroneCAN parameter index must be an integer from 0 to 8191.');
+    }
+    return {
+      port: port.trim(),
+      nodeId: canNodeId,
+      ...(name ? { name } : {}),
+      ...(index !== undefined ? { index } : {}),
+    };
+  }
+
+  async function readDroneCanParam() {
+    setBusy(true);
+    setStatus('');
+    setResult(null);
+    try {
+      const res = await apiFetch('/api/dronecan/slcan/param-read', {
+        method: 'POST',
+        body: JSON.stringify(droneCanTarget()),
+      });
+      setResult(res);
+      setStatus('DroneCAN parameter read finished.');
+    } catch (err) {
+      setStatus('DroneCAN read error: ' + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function writeDroneCanParam() {
+    setBusy(true);
+    setStatus('');
+    setResult(null);
+    try {
+      const target = droneCanTarget();
+      let value:
+        | { type: 'integer'; value: number }
+        | { type: 'real'; value: number }
+        | { type: 'boolean'; value: boolean }
+        | { type: 'string'; value: string };
+      if (canValueType === 'integer') {
+        const n = Number(canValueText.trim());
+        if (!canValueText.trim() || !Number.isInteger(n)) throw Error('Enter an integer value.');
+        value = { type: 'integer', value: n };
+      } else if (canValueType === 'real') {
+        const n = Number(canValueText.trim());
+        if (!canValueText.trim() || !Number.isFinite(n)) throw Error('Enter a finite numeric value.');
+        value = { type: 'real', value: n };
+      } else if (canValueType === 'boolean') {
+        const lower = canValueText.trim().toLowerCase();
+        if (lower !== 'true' && lower !== 'false' && lower !== '1' && lower !== '0') {
+          throw Error('Enter true/false or 1/0 for boolean value.');
+        }
+        value = { type: 'boolean', value: lower === 'true' || lower === '1' };
+      } else {
+        value = { type: 'string', value: canValueText };
+      }
+      const label = target.name ?? `#${target.index}`;
+      if (!confirm(`Write DroneCAN node ${target.nodeId} parameter ${label} = ${String(value.value)} (${value.type})?`)) {
+        setStatus('DroneCAN write cancelled.');
+        return;
+      }
+      const res = await apiFetch('/api/dronecan/slcan/param-write', {
+        method: 'POST',
+        body: JSON.stringify({ ...target, value, auth: authPayload() }),
+      });
+      setResult(res);
+      setStatus('DroneCAN parameter write completed with readback.');
+    } catch (err) {
+      setStatus('DroneCAN write error: ' + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function readSik() {
     setBusy(true);
     setStatus('');
     setResult(null);
     try {
       if (!port.trim()) throw Error('Enter the SiK radio serial port.');
-      const res = await apiFetch('/api/sik/radio/read', {
+      const res = await apiFetch<{ settings?: Record<string, unknown> }>('/api/sik/radio/read', {
         method: 'POST',
         body: JSON.stringify({ port: port.trim(), baudRate: baud }),
       });
       setResult(res);
+      if (res.settings && typeof res.settings === 'object') {
+        setSikCurrent(res.settings);
+        setSikNextText(JSON.stringify(res.settings, null, 2));
+        setSikConfirmed(false);
+      }
       setStatus('SiK radio configuration read.');
     } catch (err) {
       setStatus('SiK error: ' + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function applySik() {
+    setBusy(true);
+    setStatus('');
+    setResult(null);
+    try {
+      if (!port.trim()) throw Error('Enter the SiK radio serial port.');
+      if (!sikCurrent) throw Error('Read the SiK radio configuration before applying changes.');
+      if (!sikConfirmed) throw Error('Confirm you verified both local and remote radio settings.');
+      const next = JSON.parse(sikNextText) as Record<string, unknown>;
+      if (!confirm(`Apply SiK AT configuration to ${port.trim()}? Matching remote settings will be validated before saving.`)) {
+        setStatus('SiK apply cancelled.');
+        return;
+      }
+      const res = await apiFetch('/api/sik/radio/apply', {
+        method: 'POST',
+        body: JSON.stringify({
+          port: port.trim(),
+          baudRate: baud,
+          current: sikCurrent,
+          next,
+          remote: next,
+          operatorConfirmed: true,
+          rebootAfterSave: sikReboot,
+          auth: authPayload(),
+        }),
+      });
+      setResult(res);
+      setSikConfirmed(false);
+      setStatus('SiK radio configuration applied and read back.');
+    } catch (err) {
+      setStatus('SiK apply error: ' + (err instanceof Error ? err.message : String(err)));
     } finally {
       setBusy(false);
     }
@@ -699,6 +835,98 @@ function PeripheralTransportPanel() {
             Read SiK radio (AT)
           </button>
         </div>
+        <div className="flex flex-wrap items-center gap-2 border-t border-slate-700/60 pt-1.5">
+          <label>
+            Node ID{' '}
+            <input
+              type="number"
+              min={1}
+              max={127}
+              value={canNodeId}
+              onChange={(e) => setCanNodeId(Number(e.target.value) || 1)}
+            />
+          </label>
+          <label>
+            Param name{' '}
+            <input
+              type="text"
+              placeholder="e.g. UAVCAN_NODE_ID"
+              value={canParamName}
+              onChange={(e) => setCanParamName(e.target.value)}
+            />
+          </label>
+          <label>
+            Index{' '}
+            <input
+              type="text"
+              placeholder="optional"
+              value={canParamIndex}
+              onChange={(e) => setCanParamIndex(e.target.value)}
+            />
+          </label>
+          <label>
+            Type{' '}
+            <select
+              value={canValueType}
+              onChange={(e) => setCanValueType(e.target.value as 'integer' | 'real' | 'boolean' | 'string')}
+            >
+              <option value="integer">integer</option>
+              <option value="real">real</option>
+              <option value="boolean">boolean</option>
+              <option value="string">string</option>
+            </select>
+          </label>
+          <label>
+            Value{' '}
+            <input
+              type="text"
+              placeholder="write value"
+              value={canValueText}
+              onChange={(e) => setCanValueText(e.target.value)}
+            />
+          </label>
+          <button type="button" disabled={busy} onClick={() => void readDroneCanParam()}>
+            Read DroneCAN param
+          </button>
+          <button type="button" disabled={busy} onClick={() => void writeDroneCanParam()}>
+            Write DroneCAN param
+          </button>
+        </div>
+        {sikCurrent && (
+          <div className="space-y-1 border-t border-slate-700/60 pt-1.5">
+            <label className="block">
+              Next SiK settings JSON (read first; applied only after exact readback match)
+              <textarea
+                aria-label="Next SiK settings JSON"
+                rows={4}
+                className="mt-1 w-full rounded bg-slate-950/60 p-1.5 font-mono text-[10px]"
+                value={sikNextText}
+                onChange={(e) => setSikNextText(e.target.value)}
+              />
+            </label>
+            <div className="flex flex-wrap items-center gap-3">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={sikReboot}
+                  onChange={(e) => setSikReboot(e.target.checked)}
+                />{' '}
+                Reboot radio after save
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={sikConfirmed}
+                  onChange={(e) => setSikConfirmed(e.target.checked)}
+                />{' '}
+                Confirmed local &amp; remote compatibility
+              </label>
+              <button type="button" disabled={busy || !sikConfirmed} onClick={() => void applySik()}>
+                Apply SiK config (AT&amp;W)
+              </button>
+            </div>
+          </div>
+        )}
         {status && <p role="status">{status}</p>}
         {result !== null && (
           <pre className="max-h-40 overflow-auto rounded bg-slate-950/60 p-1.5 text-[10px]">
@@ -706,7 +934,7 @@ function PeripheralTransportPanel() {
           </pre>
         )}
         <p className="text-slate-400">
-          Direct adapter endpoints: <code>/api/dronecan/slcan/discover|param-read|param-write</code> and{' '}
+          Connected endpoints: <code>/api/dronecan/slcan/discover|param-read|param-write</code> and{' '}
           <code>/api/sik/radio/read|apply</code>. Physical hardware testing remains pending.
         </p>
       </div>

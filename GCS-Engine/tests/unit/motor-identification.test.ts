@@ -71,3 +71,25 @@ it.each([
   expect(rows.map((r) => (r.direction === 'CW' ? '+' : '-')).join('')).toBe(spin);
   expect(new Set(rows.map((r) => r.position)).size).toBe(slots.length);
 });
+it('supports Y6 A/B/F, tri and coax layouts; missing Y6 FRAME_TYPE is rejected', () => {
+  const y6 = (type: number) => ({ FRAME_CLASS: 5, FRAME_TYPE: type, SERVO1_FUNCTION: 33, SERVO2_FUNCTION: 34, SERVO3_FUNCTION: 35, SERVO4_FUNCTION: 36, SERVO5_FUNCTION: 37, SERVO6_FUNCTION: 38 });
+  expect(motorLayout(false, y6(0)).map((r) => r.test)).toEqual([2, 5, 6, 4, 1, 3]);
+  expect(motorLayout(false, y6(0)).map((r) => r.direction)).toEqual(['CCW', 'CW', 'CCW', 'CW', 'CW', 'CCW']);
+  expect(motorLayout(false, y6(10)).map((r) => r.test)).toEqual([1, 2, 3, 4, 5, 6]);
+  expect(motorLayout(false, y6(10)).map((r) => r.direction)).toEqual(['CW', 'CCW', 'CW', 'CCW', 'CW', 'CCW']);
+  expect(motorLayout(false, y6(11)).map((r) => r.test)).toEqual([1, 3, 5, 2, 4, 6]);
+  expect(motorLayout(false, y6(11)).map((r) => r.direction)).toEqual(['CCW', 'CCW', 'CCW', 'CW', 'CW', 'CW']);
+  expect(() => motorLayout(false, { ...y6(0), FRAME_TYPE: undefined as unknown as number })).toThrow();
+
+  const tri = { FRAME_CLASS: 7, FRAME_TYPE: 0, SERVO1_FUNCTION: 33, SERVO2_FUNCTION: 34, SERVO4_FUNCTION: 36 };
+  const triRows = motorLayout(false, tri);
+  expect(triRows.map((r) => [r.motor, r.test, r.direction])).toEqual([[1, 1, null], [2, 4, null], [4, 2, null]]);
+  expect(new Set(triRows.map((r) => r.position)).size).toBe(3);
+  expect(() => motorLayout(false, { ...tri, FRAME_TYPE: 6 })).toThrow();
+
+  const coax = { FRAME_CLASS: 9, SERVO5_FUNCTION: 37, SERVO6_FUNCTION: 38 };
+  const coaxRows = motorLayout(false, coax);
+  expect(coaxRows.map((r) => [r.motor, r.channel, r.test, r.direction])).toEqual([[5, 5, 5, 'CCW'], [6, 6, 6, 'CW']]);
+  expect(() => motorLayout(false, { ...coax, SERVO1_FUNCTION: 33 })).toThrow();
+  expect(() => motorLayout(false, { FRAME_CLASS: 9, SERVO5_FUNCTION: 37 })).toThrow();
+});

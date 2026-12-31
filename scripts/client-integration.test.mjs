@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isolatedBackend } from './test-server.mjs';
-import { connectGcsEvents, gcsApi, saveGcsConfig } from '../frontend/src/api/gcsClient.ts';
+import { apiFetch, connectGcsEvents, gcsApi, saveGcsConfig } from '../frontend/src/api/gcsClient.ts';
 import { subscribeWithRetry } from '../frontend/src/api/connection.ts';
 
 test('frontend reconnects to a restarted local backend without hardware', { timeout: 15000 }, async (t) => {
