@@ -55,13 +55,30 @@ const PX4_AUTO_SUB_MODES: Record<number, string> = {
   5: 'AUTO.RTL', 6: 'AUTO.LAND', 7: 'AUTO.RTGS', 8: 'AUTO.FOLLOW_TARGET', 9: 'AUTO.PRECLAND',
 };
 
-function ardupilotTable(mavType: number | undefined): Record<number, string> | null {
+export type ArduPilotModeClass = 'copter' | 'plane' | 'rover' | 'sub';
+
+export function ardupilotModeClass(mavType: number | undefined): ArduPilotModeClass | null {
   if (mavType === undefined) return null;
-  if ([1, 16, 19, 20, 21, 22, 23].includes(mavType)) return PLANE_MODES;
-  if (mavType === 10 || mavType === 11) return ROVER_MODES;
-  if (mavType === 12) return SUB_MODES;
-  if (mavType === 2 || mavType === 13 || mavType === 14) return COPTER_MODES;
+  if ([1, 16, 19, 20, 21, 22, 23].includes(mavType)) return 'plane';
+  if (mavType === 10 || mavType === 11) return 'rover';
+  if (mavType === 12) return 'sub';
+  if (mavType === 2 || mavType === 13 || mavType === 14) return 'copter';
   return null;
+}
+
+function ardupilotTable(mavType: number | undefined): Record<number, string> | null {
+  switch (ardupilotModeClass(mavType)) {
+    case 'plane':
+      return PLANE_MODES;
+    case 'rover':
+      return ROVER_MODES;
+    case 'sub':
+      return SUB_MODES;
+    case 'copter':
+      return COPTER_MODES;
+    default:
+      return null;
+  }
 }
 
 /**

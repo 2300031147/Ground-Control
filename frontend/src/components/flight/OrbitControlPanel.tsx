@@ -9,9 +9,14 @@ import {
   describeOrbitPreview,
   validateOrbitPlan,
   circleRateForDirection,
-  circleRadiusMetersFromParam,
-  circleRadiusParamFromMeters,
-  orbitArrivalToleranceM,
+  circleRadiusRawFromMeters,
+  circleStartsAtCenter,
+  evaluateOrbitArrival,
+  orbitExecutionEligible,
+  readOrbitParamConditions,
+  orbitParamBlockers,
+  CIRCLE_OPTIONS_INIT_AT_CENTER,
+  type OrbitArrivalCheck,
   type OrbitCenterSource,
   type OrbitDirection,
 } from '../../planning/orbitPlan.ts';
@@ -22,30 +27,47 @@ const ORBIT_LIMITS = { minRadiusM: 1, maxRadiusM: 5000, minAltitudeM: 0, maxAlti
 const ARRIVAL_TIMEOUT_MS = 90_000;
 const ARRIVAL_POLL_MS = 1_000;
 
-async function waitForArrival(
-  id: string,
-  center: { latDeg: number; lonDeg: number },
-  toleranceM: number,
-  timeoutMs = ARRIVAL_TIMEOUT_MS,
-): Promise<number | null> {
-  const deadline = Date.now() + timeoutMs;
+type OrbitArrivalOutcome =
+  | { status: 'arrived'; check: OrbitArrivalCheck }
+  | { status: 'timeout'; check: OrbitArrivalCheck | null }
+  | { status: 'cancelled' };
+
+async function waitForOrbitArrival(opts: {
+  id: string;
+  center: { latDeg: number; lonDeg: number };
+  altitudeM: number;
+  radiusM: number;
+  cancelled: () => boolean;
+  timeoutMs?: number;
+}): Promise<OrbitArrivalOutcome> {
+  const deadline = Date.now() + (opts.timeoutMs ?? ARRIVAL_TIMEOUT_MS);
+  let last: OrbitArrivalCheck | null = null;
   for (;;) {
-    let pos: { latDeg: number; lonDeg: number } | null = null;
+    if (opts.cancelled()) return { status: 'cancelled' };
     try {
-      const snapshot = await gcsApi.telemetry(id);
+      const snapshot = await gcsApi.telemetry(opts.id);
       const value = current(snapshot?.flight?.globalPosition);
       if (value && Number.isFinite(value.latDeg) && Number.isFinite(value.lonDeg)) {
-        pos = { latDeg: value.latDeg, lonDeg: value.lonDeg };
+        const relativeAltM =
+          typeof value.relativeAltM === 'number' && Number.isFinite(value.relativeAltM) ? value.relativeAltM : null;
+        last = evaluateOrbitArrival(
+          { latDeg: value.latDeg, lonDeg: value.lonDeg, relativeAltM },
+          opts.center,
+          opts.altitudeM,
+          opts.radiusM,
+          distance,
+        );
+        if (last.reached) return { status: 'arrived', check: last };
       }
     } catch {
-      pos = null;
+      // Telemetry gaps are retried until the deadline.
     }
-    if (pos) {
-      const distM = distance(pos, center);
-      if (distM <= toleranceM) return distM;
+    if (Date.now() >= deadline) return { status: 'timeout', check: last };
+    const until = Date.now() + ARRIVAL_POLL_MS;
+    while (Date.now() < until) {
+      if (opts.cancelled()) return { status: 'cancelled' };
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    if (Date.now() >= deadline) return null;
-    await new Promise((resolve) => setTimeout(resolve, ARRIVAL_POLL_MS));
   }
 }
 
@@ -91,16 +113,38 @@ export default function OrbitControlPanel({
   });
   const [orbitCenterSource, setOrbitCenterSource] = useState<OrbitCenterSource>('aircraft');
   const [orbitCenterManual, setOrbitCenterManual] = useState({ latDeg: NaN, lonDeg: NaN });
+  // The arrival wait runs outside the shared `run`/`busy` lock so RTL, Land
+  // and Pause stay usable while the aircraft is in transit.
+  const [transit, setTransit] = useState<{ phase: 'idle' | 'sending' | 'waiting' | 'activating'; error: string; note: string }>({
+    phase: 'idle',
+    error: '',
+    note: '',
+  });
+  const transitCancelRef = React.useRef<(() => void) | null>(null);
 
   const prevSessionKeyRef = React.useRef<string | null>(sessionKey);
   React.useEffect(() => {
     if (prevSessionKeyRef.current !== sessionKey) {
       prevSessionKeyRef.current = sessionKey;
+      transitCancelRef.current?.();
+      setTransit({ phase: 'idle', error: '', note: '' });
       setOrbit({ radiusM: 30, altitudeM: 25, direction: 'cw' });
       setOrbitCenterSource('aircraft');
       setOrbitCenterManual({ latDeg: NaN, lonDeg: NaN });
     }
   }, [sessionKey]);
+  React.useEffect(() => () => transitCancelRef.current?.(), []);
+  React.useEffect(() => {
+    if (transit.phase === 'idle' || !liveModeName) return;
+    if (liveModeName !== 'GUIDED' && liveModeName !== 'CIRCLE') {
+      transitCancelRef.current?.();
+      setTransit({
+        phase: 'idle',
+        error: '',
+        note: `Orbit start stopped: mode changed to ${liveModeName} before CIRCLE was requested. Flight controls remain with the operator.`,
+      });
+    }
+  }, [liveModeName, transit.phase]);
 
   const center =
     orbitCenterSource === 'aircraft'
@@ -120,25 +164,137 @@ export default function OrbitControlPanel({
     mavType: controller?.identity.mavType,
     currentMode: liveModeName,
   }).map((o) => o.name);
+  const syncedOrbit = (snap?.parameters ?? {}) as Fields;
+  // ArduPilot 4.7 uses CIRCLE_RADIUS_M (metres); older firmware CIRCLE_RADIUS (cm).
+  const orbitConditions = readOrbitParamConditions(syncedOrbit);
+  const configuredRadius = orbitConditions.radiusM;
+  const configuredRate = orbitConditions.rate;
+  const configuredRadiusParam = orbitConditions.radiusParam;
+  const circleOptions =
+    typeof syncedOrbit.CIRCLE_OPTIONS === 'number' && Number.isFinite(syncedOrbit.CIRCLE_OPTIONS)
+      ? syncedOrbit.CIRCLE_OPTIONS
+      : null;
+  const eligibility = orbitExecutionEligible(controller?.identity.firmwareFamily, controller?.identity.mavType);
+  const paramBlockers = eligibility.eligible ? orbitParamBlockers(orbitConditions, plan) : [];
+  const arenaModeBlockers = [
+    ...(eligibility.eligible ? [] : [eligibility.reason ?? 'Orbit execution is not supported for this vehicle.']),
+    ...(!orbitModes.includes('CIRCLE') || !orbitModes.includes('GUIDED')
+      ? ['The modes list for this firmware does not include both GUIDED and CIRCLE.']
+      : []),
+  ];
+  const executionBlockers = [...arenaModeBlockers, ...paramBlockers];
   const canOrbit =
     validation.valid &&
-    controller?.identity.firmwareFamily === 'ardupilot' &&
-    orbitModes.includes('CIRCLE') &&
-    orbitModes.includes('GUIDED') &&
     armed === true &&
     !!fix &&
     Number.isFinite(center.latDeg) &&
-    Number.isFinite(center.lonDeg);
-  const syncedOrbit = (snap?.parameters ?? {}) as Fields;
-  // CIRCLE_RADIUS is stored in centimetres; display and compare in metres.
-  const configuredRadius = circleRadiusMetersFromParam(syncedOrbit.CIRCLE_RADIUS);
-  const configuredRate = typeof syncedOrbit.CIRCLE_RATE === 'number' ? syncedOrbit.CIRCLE_RATE : null;
-  const radiusMismatch =
-    configuredRadius !== null && Math.abs(configuredRadius - orbit.radiusM) > 0.5 ? configuredRadius : null;
+    Number.isFinite(center.lonDeg) &&
+    executionBlockers.length === 0;
   const aircraftDistFromCenter =
     aircraftPos && Number.isFinite(center.latDeg) && Number.isFinite(center.lonDeg)
       ? distance(aircraftPos, center)
       : null;
+
+  const verifyControllerFresh = async () => {
+    await verifyFreshController();
+  };
+
+  const startOrbit = async () => {
+    if (transit.phase !== 'idle') return;
+    if (
+      !confirm(
+        `Start orbit · ${id}\nCentre (${orbitCenterSource}): ${plan.center.latDeg.toFixed(6)}, ${plan.center.lonDeg.toFixed(6)}\nTarget altitude ${orbit.altitudeM} m (controller ${configuredRadiusParam}=${configuredRadius ?? 'unknown'}, CIRCLE_RATE=${configuredRate ?? 'unknown'})\nSend Go To to the centre, wait for arrival, then request CIRCLE mode?`,
+      )
+    )
+      return;
+    let cancelled = false;
+    transitCancelRef.current = () => {
+      cancelled = true;
+    };
+    const stop = (note: string) => setTransit({ phase: 'idle', error: '', note });
+    const fail = (error: string) => setTransit({ phase: 'idle', error, note: '' });
+    try {
+      setTransit({ phase: 'sending', error: '', note: 'Verifying controller and sending Go To to the orbit centre…' });
+      await verifyControllerFresh();
+      if (cancelled) return stop('Orbit start cancelled before Go To was sent; CIRCLE was not requested.');
+      const gotoResult: unknown = await vehicle(id, 'flight/goto', {
+        latDeg: plan.center.latDeg,
+        lonDeg: plan.center.lonDeg,
+        altM: orbit.altitudeM,
+        auth,
+      });
+      if (gotoResult && typeof gotoResult === 'object' && 'accepted' in gotoResult && gotoResult.accepted === false) {
+        const reason =
+          ('message' in gotoResult && gotoResult.message ? String(gotoResult.message) : '') ||
+          ('resultName' in gotoResult && gotoResult.resultName ? String(gotoResult.resultName) : 'unknown reason');
+        throw Error(`Go To to the orbit centre was rejected (${reason}); CIRCLE was not requested.`);
+      }
+      if (cancelled) return stop('Orbit start cancelled after Go To; CIRCLE was not requested.');
+      setTransit({
+        phase: 'waiting',
+        error: '',
+        note: `Waiting for the aircraft to reach the orbit centre (horizontal and altitude within tolerance, up to ${ARRIVAL_TIMEOUT_MS / 1000} s). Flight controls stay available; use Cancel transit to stop.`,
+      });
+      const outcome = await waitForOrbitArrival({
+        id: id!,
+        center: plan.center,
+        altitudeM: orbit.altitudeM,
+        radiusM: orbit.radiusM,
+        cancelled: () => cancelled,
+      });
+      if (outcome.status === 'cancelled') {
+        return stop('Orbit start cancelled; CIRCLE was not requested. Aircraft remains in GUIDED at the Go To target.');
+      }
+      if (outcome.status === 'timeout') {
+        const detail = outcome.check
+          ? ` Last position: ${outcome.check.horizontalM.toFixed(0)} m from centre${outcome.check.verticalM !== null ? `, ${outcome.check.verticalM.toFixed(0)} m off altitude` : ', altitude unknown'}.`
+          : ' No fresh position telemetry.';
+        throw Error(
+          `Aircraft did not reach the orbit centre within ${ARRIVAL_TIMEOUT_MS / 1000} s; CIRCLE mode was not requested. Aircraft remains in GUIDED at the Go To target.${detail}`,
+        );
+      }
+      if (cancelled) {
+        return stop('Orbit start cancelled on arrival; CIRCLE was not requested.');
+      }
+      setTransit({ phase: 'activating', error: '', note: 'Aircraft arrived. Revalidating controller, orbit parameters and requesting CIRCLE…' });
+      // Revalidate the controller identity and synced orbit parameters after arrival.
+      await verifyControllerFresh();
+      const freshSnapshot = await gcsApi.telemetry(id!);
+      const freshBlockers = orbitParamBlockers(
+        readOrbitParamConditions((freshSnapshot?.parameters ?? {}) as Fields),
+        plan,
+      );
+      if (freshBlockers.length) {
+        throw Error(`Orbit parameters changed during transit; CIRCLE was not requested. ${freshBlockers.join(' ')}`);
+      }
+      if (cancelled) {
+        return stop('Orbit start cancelled on arrival; CIRCLE was not requested.');
+      }
+      let modeResult: string;
+      try {
+        modeResult = await requestModeChange('CIRCLE');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw Error(
+          `Aircraft reached the orbit centre, but CIRCLE mode could not be set (${msg}). Set CIRCLE mode manually once positioned.`,
+        );
+      }
+      stop(typeof modeResult === 'string' && modeResult ? modeResult : 'CIRCLE mode requested.');
+    } catch (err) {
+      fail(err instanceof Error ? err.message : String(err));
+    } finally {
+      transitCancelRef.current = null;
+    }
+  };
+
+  const cancelTransit = () => {
+    transitCancelRef.current?.();
+    setTransit({
+      phase: 'idle',
+      error: '',
+      note: 'Cancelling orbit start; CIRCLE will not be requested. Aircraft remains in GUIDED at the Go To target.',
+    });
+  };
 
   return (
     <>
@@ -218,32 +374,52 @@ export default function OrbitControlPanel({
       </p>
       {controller?.identity.firmwareFamily === 'ardupilot' && (
         <p>
-          Synced orbit params: CIRCLE_RADIUS {configuredRadius !== null ? `${configuredRadius.toFixed(1)} m` : '—'} ·
-          CIRCLE_RATE {configuredRate ?? '—'}
+          Synced orbit params: {configuredRadiusParam ?? 'CIRCLE_RADIUS_M/CIRCLE_RADIUS'}{' '}
+          {configuredRadius !== null ? `${configuredRadius.toFixed(1)} m` : '—'} · CIRCLE_RATE {configuredRate ?? '—'} ·
+          CIRCLE_OPTIONS {circleOptions ?? '—'}
           {armed === true && ' (disarm to change parameters)'}
         </p>
       )}
-      {controller?.identity.firmwareFamily === 'ardupilot' && radiusMismatch !== null && (
-        <p className="warning">
-          Controller CIRCLE_RADIUS is {radiusMismatch.toFixed(1)} m but the plan is {orbit.radiusM} m; apply orbit
-          parameters while disarmed before starting.
-        </p>
+      {controller?.identity.firmwareFamily === 'ardupilot' && executionBlockers.length > 0 && (
+        <ul className="warning">
+          {executionBlockers.map((b) => (
+            <li key={b}>{b}</li>
+          ))}
+        </ul>
       )}
+      {transit.note && <p role="status">{transit.note}</p>}
+      {transit.error && <p role="alert">{transit.error}</p>}
       {controller?.identity.firmwareFamily === 'ardupilot' && (
         <button
-          disabled={!ready || busy || armed !== false || !validation.valid || (configuredRadius === null && configuredRate === null)}
+          disabled={
+            !ready ||
+            busy ||
+            armed !== false ||
+            transit.phase !== 'idle' ||
+            !validation.valid ||
+            (configuredRadius === null && configuredRate === null && circleOptions === null)
+          }
           onClick={() =>
             run(async () => {
               const rate = circleRateForDirection(configuredRate, orbit.direction);
               const changed: string[] = [];
-              if (configuredRadius !== null) {
-                const radiusCm = circleRadiusParamFromMeters(orbit.radiusM);
-                await gcsApi.setParameter(id!, 'CIRCLE_RADIUS', radiusCm);
-                changed.push(`CIRCLE_RADIUS=${radiusCm} cm (${orbit.radiusM} m)`);
+              if (configuredRadiusParam !== null && configuredRadius !== null) {
+                const raw = circleRadiusRawFromMeters(configuredRadiusParam, orbit.radiusM);
+                await gcsApi.setParameter(id!, configuredRadiusParam, raw);
+                changed.push(
+                  configuredRadiusParam === 'CIRCLE_RADIUS_M'
+                    ? `CIRCLE_RADIUS_M=${raw} m`
+                    : `CIRCLE_RADIUS=${raw} cm (${orbit.radiusM} m)`,
+                );
               }
               if (rate !== null) {
                 await gcsApi.setParameter(id!, 'CIRCLE_RATE', rate);
                 changed.push(`CIRCLE_RATE=${rate}`);
+              }
+              if (circleOptions !== null && !circleStartsAtCenter(circleOptions)) {
+                const next = (Math.trunc(circleOptions) | CIRCLE_OPTIONS_INIT_AT_CENTER) >>> 0;
+                await gcsApi.setParameter(id!, 'CIRCLE_OPTIONS', next);
+                changed.push(`CIRCLE_OPTIONS=${next} (bit 2 set: start at centre)`);
               }
               return changed.length
                 ? `Orbit parameters saved while disarmed: ${changed.join(', ')}`
@@ -254,46 +430,14 @@ export default function OrbitControlPanel({
           Apply orbit parameters (disarmed)
         </button>
       )}
-      <button
-        disabled={!ready || busy || flightCommands !== true || !canOrbit}
-        onClick={() =>
-          run(async () => {
-            if (
-              !confirm(
-                `Start orbit · ${id}\nCentre (${orbitCenterSource}): ${plan.center.latDeg.toFixed(6)}, ${plan.center.lonDeg.toFixed(6)}\nTarget altitude ${orbit.altitudeM} m (using controller CIRCLE_RADIUS=${configuredRadius ?? 'unknown'}, CIRCLE_RATE=${configuredRate ?? 'unknown'})\nSend Go To + CIRCLE mode to this vehicle?`,
-              )
-            )
-              return;
-            await verifyFreshController();
-            await vehicle(id, 'flight/goto', {
-              latDeg: plan.center.latDeg,
-              lonDeg: plan.center.lonDeg,
-              altM: orbit.altitudeM,
-              auth,
-            });
-            // Wait until the aircraft actually reaches the selected centre
-            // before requesting CIRCLE: Circle mode circles the aircraft's
-            // current position, so entering it during the transit would orbit
-            // the wrong centre.
-            const toleranceM = orbitArrivalToleranceM(orbit.radiusM);
-            const arrivalDistM = await waitForArrival(id!, plan.center, toleranceM);
-            if (arrivalDistM === null) {
-              throw Error(
-                `Aircraft did not reach the orbit centre within ${ARRIVAL_TIMEOUT_MS / 1000} s; CIRCLE mode was not requested. Aircraft remains in GUIDED at the Go To target.`,
-              );
-            }
-            try {
-              return await requestModeChange('CIRCLE');
-            } catch {
-              throw Error(
-                'Aircraft sent to orbit centre, but CIRCLE mode could not be set. Set CIRCLE mode manually once positioned.',
-              );
-            }
-          })
-        }
-      >
+      <button disabled={!ready || busy || flightCommands !== true || !canOrbit || transit.phase !== 'idle'} onClick={startOrbit}>
         Start orbit (ArduPilot)
       </button>
+      {transit.phase !== 'idle' && (
+        <button disabled={transit.phase !== 'waiting' && transit.phase !== 'sending' && transit.phase !== 'activating'} onClick={cancelTransit}>
+          Cancel transit
+        </button>
+      )}
       <button
         disabled={!ready || busy || flightCommands !== true || liveModeName !== 'CIRCLE'}
         onClick={() =>

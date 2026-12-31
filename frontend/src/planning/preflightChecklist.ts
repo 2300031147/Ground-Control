@@ -29,6 +29,10 @@ export interface ManualConfirmation {
   evidenceAtMs: number;
   /** Optional FNV-1a fingerprint of synced vehicle parameters at confirmation time. */
   configFingerprint?: string | null;
+  /** Once observed, invalidation is permanent: stale telemetry recovering or
+   * parameters returning to their old values never re-confirms the item. */
+  invalidatedReason?: InvalidationReason;
+  invalidatedAtMs?: number;
 }
 
 export type InvalidationReason =
@@ -83,6 +87,8 @@ export function evaluateManualCheck(
   },
 ): ManualCheckState {
   if (!record) return { status: 'unconfirmed' };
+  if (record.invalidatedReason)
+    return { status: 'invalidated', reason: record.invalidatedReason, confirmedAtMs: record.confirmedAtMs };
   if (
     !identity ||
     record.identity.vehicleKey !== identity.vehicleKey ||

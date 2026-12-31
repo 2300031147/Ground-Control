@@ -2,6 +2,7 @@
 // limits (firmware-specific bounds stay with the caller), a preview circle,
 // and a capability gate. No mission is created here.
 import { CMD, commandAvailability, type FirmwareFamily, type VehicleKind } from './missionCommands.ts';
+import { ardupilotModeClass } from './flightModeOptions.ts';
 
 export type OrbitDirection = 'cw' | 'ccw';
 export type OrbitCenterSource = 'aircraft' | 'map' | 'manual';
@@ -125,10 +126,161 @@ export function circleRadiusParamFromMeters(radiusM: number): number {
   return Math.round(radiusM * CIRCLE_RADIUS_CM_PER_M);
 }
 
+/**
+ * ArduPilot 4.7 replaced CIRCLE_RADIUS (centimetres) with CIRCLE_RADIUS_M
+ * (metres). A synced parameter set carries whichever the firmware exposes;
+ * prefer the metre parameter when both are present.
+ */
+export type CircleRadiusParamName = 'CIRCLE_RADIUS_M' | 'CIRCLE_RADIUS';
+
+export interface SyncedCircleRadius {
+  meters: number | null;
+  param: CircleRadiusParamName | null;
+  raw: number | null;
+}
+
+export function syncedCircleRadius(params: Record<string, unknown> | null | undefined): SyncedCircleRadius {
+  const p = params ?? {};
+  const metres = p.CIRCLE_RADIUS_M;
+  if (typeof metres === 'number' && Number.isFinite(metres) && metres >= 0) {
+    return { meters: metres, param: 'CIRCLE_RADIUS_M', raw: metres };
+  }
+  const cm = p.CIRCLE_RADIUS;
+  if (typeof cm === 'number' && Number.isFinite(cm) && cm >= 0) {
+    return { meters: cm / CIRCLE_RADIUS_CM_PER_M, param: 'CIRCLE_RADIUS', raw: cm };
+  }
+  return { meters: null, param: null, raw: null };
+}
+
+export function circleRadiusRawFromMeters(param: CircleRadiusParamName, radiusM: number): number {
+  if (!Number.isFinite(radiusM) || radiusM <= 0) throw new Error('Orbit radius must be > 0 m.');
+  return param === 'CIRCLE_RADIUS_M'
+    ? Math.round(radiusM * 10) / 10
+    : Math.round(radiusM * CIRCLE_RADIUS_CM_PER_M);
+}
+
+/**
+ * CIRCLE_OPTIONS bit 2 (value 4): "Start at center rather than on perimeter"
+ * (ArduCopter circle-mode documentation). With the bit set, entering CIRCLE
+ * orbits the vehicle's current position; with it clear, the centre is
+ * projected CIRCLE_RADIUS ahead of the vehicle, so arriving at the selected
+ * centre first would orbit the wrong point.
+ */
+export const CIRCLE_OPTIONS_INIT_AT_CENTER = 1 << 2;
+
+export function circleStartsAtCenter(options: number | null | undefined): boolean | null {
+  if (typeof options !== 'number' || !Number.isFinite(options)) return null;
+  return (Math.trunc(options) & CIRCLE_OPTIONS_INIT_AT_CENTER) !== 0;
+}
+
 /** Distance to the selected centre at which the aircraft counts as arrived. */
 export function orbitArrivalToleranceM(radiusM: number): number {
   const base = Number.isFinite(radiusM) && radiusM > 0 ? radiusM * 0.1 : 5;
   return Math.min(Math.max(base, 5), 25);
+}
+
+export function orbitArrivalAltitudeToleranceM(altitudeM: number): number {
+  const base = Number.isFinite(altitudeM) && altitudeM > 0 ? altitudeM * 0.1 : 5;
+  return Math.min(Math.max(base, 5), 25);
+}
+
+export interface OrbitParamConditions {
+  radiusM: number | null;
+  radiusParam: CircleRadiusParamName | null;
+  rate: number | null;
+  startsAtCenter: boolean | null;
+}
+
+export function readOrbitParamConditions(params: Record<string, unknown> | null | undefined): OrbitParamConditions {
+  const p = params ?? {};
+  const radius = syncedCircleRadius(p);
+  const rate = typeof p.CIRCLE_RATE === 'number' && Number.isFinite(p.CIRCLE_RATE) ? p.CIRCLE_RATE : null;
+  const options = typeof p.CIRCLE_OPTIONS === 'number' && Number.isFinite(p.CIRCLE_OPTIONS) ? p.CIRCLE_OPTIONS : null;
+  return { radiusM: radius.meters, radiusParam: radius.param, rate, startsAtCenter: circleStartsAtCenter(options) };
+}
+
+/**
+ * Reasons the controller's synced orbit parameters cannot fly the plan.
+ * Any entry blocks execution until parameters are applied while disarmed.
+ */
+export function orbitParamBlockers(
+  conditions: OrbitParamConditions,
+  plan: { radiusM: number; direction: OrbitDirection },
+): string[] {
+  const blockers: string[] = [];
+  if (conditions.radiusM === null || conditions.radiusParam === null) {
+    blockers.push('CIRCLE radius parameter is not synced; sync parameters so the controller radius matches the plan.');
+  } else if (Math.abs(conditions.radiusM - plan.radiusM) > 0.5) {
+    blockers.push(
+      `Controller ${conditions.radiusParam} is ${conditions.radiusM.toFixed(1)} m but the plan is ${plan.radiusM} m; apply orbit parameters while disarmed first.`,
+    );
+  }
+  if (conditions.rate === null || conditions.rate === 0) {
+    blockers.push('CIRCLE_RATE is not synced or zero; the orbit direction cannot be confirmed.');
+  } else if ((conditions.rate > 0) !== (plan.direction === 'cw')) {
+    blockers.push(
+      `Controller CIRCLE_RATE sign is ${conditions.rate > 0 ? 'clockwise' : 'counter-clockwise'} but the plan is ${plan.direction.toUpperCase()}; apply orbit parameters while disarmed first.`,
+    );
+  }
+  if (conditions.startsAtCenter === null) {
+    blockers.push('CIRCLE_OPTIONS is not synced; cannot confirm Circle starts at the current position (bit 2). Sync parameters first.');
+  } else if (!conditions.startsAtCenter) {
+    blockers.push(
+      'CIRCLE_OPTIONS bit 2 (start at centre) is clear: Circle projects its centre one radius ahead, so it would not orbit the selected centre. Apply orbit parameters while disarmed to set the bit.',
+    );
+  }
+  return blockers;
+}
+
+export interface OrbitArrivalPosition {
+  latDeg: number;
+  lonDeg: number;
+  /** Altitude above home (DO_REPOSITION uses the relative-altitude frame). */
+  relativeAltM: number | null;
+}
+
+export interface OrbitArrivalCheck {
+  reached: boolean;
+  horizontalM: number;
+  verticalM: number | null;
+}
+
+export function evaluateOrbitArrival(
+  position: OrbitArrivalPosition,
+  center: { latDeg: number; lonDeg: number },
+  altitudeM: number,
+  radiusM: number,
+  horizontalDistance: (a: { latDeg: number; lonDeg: number }, b: { latDeg: number; lonDeg: number }) => number,
+): OrbitArrivalCheck {
+  const horizontalM = horizontalDistance(position, center);
+  const verticalM =
+    position.relativeAltM === null || !Number.isFinite(position.relativeAltM)
+      ? null
+      : Math.abs(position.relativeAltM - altitudeM);
+  const reached =
+    Number.isFinite(horizontalM) &&
+    horizontalM <= orbitArrivalToleranceM(radiusM) &&
+    verticalM !== null &&
+    verticalM <= orbitArrivalAltitudeToleranceM(altitudeM);
+  return { reached, horizontalM, verticalM };
+}
+
+/** ArduCopter CIRCLE orbits the selected centre; ArduPlane CIRCLE does not. */
+export function orbitExecutionEligible(firmwareFamily: string | undefined, mavType: number | undefined): {
+  eligible: boolean;
+  reason: string | null;
+} {
+  if (firmwareFamily !== 'ardupilot')
+    return { eligible: false, reason: 'Orbit execution here is ArduCopter-only; PX4 uses mission loiter items.' };
+  const modeClass = ardupilotModeClass(mavType);
+  if (modeClass === 'copter') return { eligible: true, reason: null };
+  if (modeClass === 'plane')
+    return {
+      eligible: false,
+      reason:
+        'ArduPlane CIRCLE is a failsafe loiter with no selectable centre or radius; it does not fly the planned orbit.',
+    };
+  return { eligible: false, reason: 'Orbit execution requires an ArduCopter multirotor.' };
 }
 
 /** Preview circle points (not mission items): the closed orbit path. */

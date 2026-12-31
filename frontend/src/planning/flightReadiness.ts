@@ -132,19 +132,34 @@ export function evaluateFailsafeStatus(args: {
       ? (['COM_ARM_CHK', 'NAV_RCL_ACT', 'COM_LOW_BAT_ACT'] as const)
       : (['ARMING_CHECK', 'FS_THR_ENABLE', 'BATT_FS_LOW_ACT'] as const);
   const present = checks.filter((k) => typeof params[k] === 'number' && Number.isFinite(params[k]));
+  const missing = checks.filter((k) => !present.includes(k));
   if (present.length === 0) {
     return { state: 'unknown', detail: 'Key failsafe parameters not synced yet.' };
   }
-  const disabled = present.filter((k) => params[k] === 0);
+  // PX4 COM_LOW_BAT_ACT=0 is "Warning" mode, not disabled; the other safety
+  // parameters use 0 for disabled/off.
+  const disabled = present.filter((k) => k !== 'COM_LOW_BAT_ACT' && params[k] === 0);
   if (disabled.length > 0) {
     return {
       state: 'fail',
       detail: 'Disabled safety/failsafe parameter(s): ' + disabled.map((k) => `${k}=0`).join(', '),
     };
   }
+  if (missing.length > 0) {
+    return {
+      state: 'unknown',
+      detail:
+        'Failsafe parameters not synced yet: ' +
+        missing.join(', ') +
+        '. Checked ' +
+        present.map((k) => `${k}=${params[k]}`).join(', ') +
+        '.',
+    };
+  }
+  const warningOnly = args.firmwareFamily === 'px4' && params['COM_LOW_BAT_ACT'] === 0 ? '; COM_LOW_BAT_ACT=0 is warning mode only' : '';
   return {
     state: 'pass',
-    detail: 'Checked ' + present.map((k) => `${k}=${params[k]}`).join(', '),
+    detail: 'Checked ' + present.map((k) => `${k}=${params[k]}`).join(', ') + warningOnly,
   };
 }
 

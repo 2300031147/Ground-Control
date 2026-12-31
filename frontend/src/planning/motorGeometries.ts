@@ -71,9 +71,20 @@ const HEXA_PLUS: Array<[string, RotorDirection]> = [
 const COAX: Array<[string, RotorDirection]> = [
   ['front-left-lower', 'CW'], ['front-left-upper', 'CCW'], ['rear-right-lower', 'CCW'], ['rear-right-upper', 'CW'],
 ];
-const Y6: Array<[string, RotorDirection]> = [
-  ['front-left-lower', 'CW'], ['front-left-upper', 'CCW'], ['rear-right-lower', 'CCW'],
-  ['rear-right-upper', 'CW'], ['front-right', 'CCW'], ['rear-left', 'CW'],
+// Y6 layouts verified against AP_MotorsMatrix.cpp setup_y6_matrix and the
+// ArduCopter Y6 A/B/F motor-order diagrams (FRAME_TYPE 0 = A/default,
+// 10 = Y6B, 11 = Y6F).
+const Y6_A: Array<[string, RotorDirection]> = [
+  ['front-right-bottom', 'CCW'], ['front-left-top', 'CW'], ['front-left-bottom', 'CCW'],
+  ['rear-bottom', 'CW'], ['front-right-top', 'CW'], ['rear-top', 'CCW'],
+];
+const Y6_B: Array<[string, RotorDirection]> = [
+  ['front-right-top', 'CW'], ['front-right-bottom', 'CCW'], ['rear-top', 'CW'],
+  ['rear-bottom', 'CCW'], ['front-left-top', 'CW'], ['front-left-bottom', 'CCW'],
+];
+const Y6_F: Array<[string, RotorDirection]> = [
+  ['rear-top', 'CCW'], ['front-right-top', 'CCW'], ['front-left-top', 'CCW'],
+  ['rear-bottom', 'CW'], ['front-right-bottom', 'CW'], ['front-left-bottom', 'CW'],
 ];
 const TRI: Array<[string, RotorDirection]> = [
   ['front-left', 'CCW'], ['front-right', 'CW'], ['rear', 'CCW'],
@@ -94,7 +105,11 @@ function layoutFor(frameClass: number, frameType: number | null): { id: string; 
       if (frameType === 1) return { id: 'hexa-x', rows: HEXA_X };
       return null;
     case 9: return { id: 'coaxcopter-x', rows: COAX };
-    case 5: return { id: 'y6', rows: Y6 };
+    case 5:
+      if (frameType === 10) return { id: 'y6b', rows: Y6_B };
+      if (frameType === 11) return { id: 'y6f', rows: Y6_F };
+      // AP_MotorsMatrix uses the Y6 A layout for every other FRAME_TYPE value.
+      return { id: 'y6', rows: Y6_A };
     case 7: return { id: 'tricopter', rows: TRI };
     default: return null;
   }
