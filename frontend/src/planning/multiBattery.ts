@@ -19,12 +19,20 @@ export interface BatteryMonitor {
   missingCalibrationFields: string[];
 }
 
-const FIELDS = [
+const AP_FIELDS = [
   { key: 'capacityMah', suffix: 'CAPACITY', label: 'capacity' },
   { key: 'lowVoltage', suffix: 'LOW_VOLT', label: 'low voltage' },
   { key: 'criticalVoltage', suffix: 'CRT_VOLT', label: 'critical voltage' },
   { key: 'lowFailsafeAction', suffix: 'FS_LOW_ACT', label: 'low failsafe action' },
   { key: 'criticalFailsafeAction', suffix: 'FS_CRT_ACT', label: 'critical failsafe action' },
+] as const;
+
+// PX4 stores per-battery calibration on BATn_* and global thresholds on BAT_* / COM_LOW_BAT_ACT.
+const PX4_FIELDS = [
+  { key: 'capacityMah', suffix: 'CAPACITY', label: 'capacity' },
+  { key: 'emptyVoltage', suffix: 'V_EMPTY', label: 'empty cell voltage' },
+  { key: 'chargedVoltage', suffix: 'V_CHARGED', label: 'charged cell voltage' },
+  { key: 'cellCount', suffix: 'N_CELLS', label: 'cell count' },
 ] as const;
 
 function prefixFor(family: 'ardupilot' | 'px4', index: number): string {
@@ -38,16 +46,30 @@ export function listBatteryMonitors(params: ParamValues): BatteryMonitor[] {
 
   const collect = (family: 'ardupilot' | 'px4', index: number) => {
     const prefix = prefixFor(family, index);
-    const monitorName = family === 'ardupilot' ? `${prefix}MONITOR` : `${prefix}MONITOR`;
+    const monitorName = family === 'ardupilot' ? `${prefix}MONITOR` : `${prefix}SOURCE`;
     const present = Object.keys(params).filter((n) => n.startsWith(prefix) && params[n] !== undefined).sort();
     if (!present.length) return;
     const missing: string[] = [];
     const values: Record<string, number | null> = {};
-    for (const f of FIELDS) {
-      const suffix = family === 'px4' && f.suffix === 'CAPACITY' ? 'CAPACITY' : f.suffix;
-      const name = `${prefix}${suffix}`;
-      values[f.key] = read(name);
-      if (values[f.key] === null) missing.push(name);
+    if (family === 'px4') {
+      for (const f of PX4_FIELDS) {
+        const name = `${prefix}${f.suffix}`;
+        values[f.key] = read(name);
+        if (values[f.key] === null) missing.push(name);
+      }
+      values['lowVoltage'] = read('BAT_LOW_THR');
+      if (values['lowVoltage'] === null) missing.push('BAT_LOW_THR');
+      values['criticalVoltage'] = read('BAT_CRIT_THR');
+      if (values['criticalVoltage'] === null) missing.push('BAT_CRIT_THR');
+      values['lowFailsafeAction'] = read('COM_LOW_BAT_ACT');
+      if (values['lowFailsafeAction'] === null) missing.push('COM_LOW_BAT_ACT');
+      values['criticalFailsafeAction'] = read('COM_LOW_BAT_ACT');
+    } else {
+      for (const f of AP_FIELDS) {
+        const name = `${prefix}${f.suffix}`;
+        values[f.key] = read(name);
+        if (values[f.key] === null) missing.push(name);
+      }
     }
     monitors.push({
       index, family,

@@ -17,6 +17,7 @@ export interface DataFlashSummary {
   messageCount: number;
   formats: DataFlashFormatDef[];
   records?: DataFlashRecord[];
+  units?: Record<string, Record<string, string>>;
 }
 
 export interface ULogFormatDef {
@@ -91,6 +92,8 @@ function decodeDfField(dv: DataView, buf: Uint8Array, offset: number, fmtChar: s
  */
 export function parseDataFlashSummary(data: Uint8Array, options?: { includeRecords?: boolean; maxRecords?: number }): DataFlashSummary {
   const formatMap = new Map<number, DataFlashFormatDef>();
+  const unitLabels = new Map<number, string>();
+  const unitsByMsg: Record<string, Record<string, string>> = {};
   const records: DataFlashRecord[] = [];
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const includeRecords = options?.includeRecords ?? false;
@@ -125,7 +128,8 @@ export function parseDataFlashSummary(data: Uint8Array, options?: { includeRecor
     const def = formatMap.get(msgType);
     if (def && def.length >= 3 && pos + def.length <= data.length) {
       messageCount++;
-      if (includeRecords && records.length < maxRecords) {
+      const needsDecode = (includeRecords && records.length < maxRecords) || def.name === 'UNIT' || def.name === 'FMTU';
+      if (needsDecode) {
         const fields: Record<string, number | string> = {};
         let fOffset = pos + 3;
         for (let i = 0; i < def.format.length && fOffset < pos + def.length; i++) {
@@ -135,7 +139,23 @@ export function parseDataFlashSummary(data: Uint8Array, options?: { includeRecor
           fields[colName] = value;
           fOffset += size;
         }
-        records.push({ name: def.name, typeId: def.typeId, fields });
+        if (def.name === 'UNIT' && typeof fields.Id === 'number' && typeof fields.Label === 'string') {
+          unitLabels.set(fields.Id, fields.Label);
+        } else if (def.name === 'FMTU' && typeof fields.FmtType === 'number' && typeof fields.UnitIds === 'string') {
+          const targetDef = formatMap.get(fields.FmtType);
+          if (targetDef) {
+            const perField: Record<string, string> = {};
+            for (let i = 0; i < fields.UnitIds.length && i < targetDef.columns.length; i++) {
+              const code = fields.UnitIds.charCodeAt(i);
+              const label = unitLabels.get(code);
+              if (label && label !== '-') perField[targetDef.columns[i]!] = label;
+            }
+            if (Object.keys(perField).length > 0) unitsByMsg[targetDef.name] = perField;
+          }
+        }
+        if (includeRecords && records.length < maxRecords) {
+          records.push({ name: def.name, typeId: def.typeId, fields });
+        }
       }
       pos += def.length;
     } else {
@@ -148,6 +168,7 @@ export function parseDataFlashSummary(data: Uint8Array, options?: { includeRecor
     messageCount,
     formats: [...formatMap.values()],
     records: includeRecords ? records : undefined,
+    ...(Object.keys(unitsByMsg).length > 0 ? { units: unitsByMsg } : {}),
   };
 }
 

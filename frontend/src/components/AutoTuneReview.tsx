@@ -28,6 +28,23 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
   const [changes, setChanges] = useState<Fields | null>(null);
   const [candidate, record] = useState<Fields | null>(null);
   const { data: live, error } = useRead(endpoint(id, 'telemetry'), 1000);
+  // Hydrate persisted backend AutoTune session on mount/reconnect so runs
+  // survive browser storage clears and tab reloads (#044).
+  React.useEffect(() => {
+    let active = true;
+    void vehicle(id, 'tuning/status')
+      .then((res: Fields) => {
+        if (!active || !res?.run || res.run.session !== firstSeen) return;
+        setBaseline((prev: any) => {
+          if (prev?.session?.runId === res.run.runId) return prev;
+          const next = { ...(prev ?? { firstSeen, requested: true }), session: res.run };
+          saveAutoTuneSnapshot(id, firstSeen, next);
+          return next;
+        });
+      })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [id, firstSeen]);
   const flight = live?.flight;
   const start = useTask();
   const ack = live?.autoTuneAck;

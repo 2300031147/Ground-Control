@@ -30,7 +30,7 @@ export interface UsbDeviceObservation {
 
 export type UsbTransitionDecision =
   | { outcome: 'same-device'; serialNumber: string; reason: 'serial-match' | 'verified-alias' }
-  | { outcome: 'blocked'; reason: 'ambiguous-candidates' | 'no-board-evidence' | 'different-board' | 'not-recorded' };
+  | { outcome: 'blocked'; reason: 'ambiguous-candidates' | 'no-board-evidence' | 'confirmation-required' | 'different-board' | 'not-recorded' };
 
 export interface UsbIdentityRecord {
   sessionId: string;
@@ -120,7 +120,7 @@ export class UsbIdentityTransitionService {
     if (!boardEvidence) return { outcome: 'blocked', reason: 'no-board-evidence' };
     if (allCandidates.length !== 1)
       return { outcome: 'blocked', reason: 'ambiguous-candidates' };
-    if (!opts.operatorConfirmedReplacement) return { outcome: 'blocked', reason: 'no-board-evidence' };
+    if (!opts.operatorConfirmedReplacement) return { outcome: 'blocked', reason: 'confirmation-required' };
     record.serialAliases.push(serial);
     record.observations.push(candidate);
     return { outcome: 'same-device', serialNumber: serial, reason: 'verified-alias' };

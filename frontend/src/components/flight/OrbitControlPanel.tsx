@@ -25,10 +25,12 @@ import {
 /** How long the Start-orbit flow waits for the aircraft to reach the centre. */
 const ARRIVAL_TIMEOUT_MS = 90_000;
 const ARRIVAL_POLL_MS = 1_000;
+const ABORT_MODES = new Set(['RTL', 'SMART_RTL', 'LAND', 'QLAND', 'QRTL', 'AUTO_RTL', 'AUTO_LAND']);
 
 type OrbitArrivalOutcome =
-  | { status: 'arrived'; check: OrbitArrivalCheck }
+  | { status: 'arrived'; check: OrbitArrivalCheck; modeName: string | null }
   | { status: 'timeout'; check: OrbitArrivalCheck | null }
+  | { status: 'mode-abort'; modeName: string }
   | { status: 'cancelled' };
 
 async function waitForOrbitArrival(opts: {
@@ -36,6 +38,8 @@ async function waitForOrbitArrival(opts: {
   center: { latDeg: number; lonDeg: number };
   altitudeM: number;
   radiusM: number;
+  onMode: (modeName: string) => void;
+  hasEnteredGuided: () => boolean;
   cancelled: () => boolean;
   timeoutMs?: number;
 }): Promise<OrbitArrivalOutcome> {
@@ -45,6 +49,16 @@ async function waitForOrbitArrival(opts: {
     if (opts.cancelled()) return { status: 'cancelled' };
     try {
       const snapshot = await gcsApi.telemetry(opts.id);
+      const modeName = typeof snapshot?.flight?.modeName === 'string' && snapshot.flight.modeName
+        ? snapshot.flight.modeName
+        : null;
+      if (modeName) {
+        opts.onMode(modeName);
+        if (ABORT_MODES.has(modeName)) return { status: 'mode-abort', modeName };
+        if (opts.hasEnteredGuided() && modeName !== 'GUIDED' && modeName !== 'CIRCLE') {
+          return { status: 'mode-abort', modeName };
+        }
+      }
       const value = current(snapshot?.flight?.globalPosition);
       if (value && Number.isFinite(value.latDeg) && Number.isFinite(value.lonDeg)) {
         const relativeAltM =
@@ -56,7 +70,7 @@ async function waitForOrbitArrival(opts: {
           opts.radiusM,
           distance,
         );
-        if (last.reached) return { status: 'arrived', check: last };
+        if (last.reached) return { status: 'arrived', check: last, modeName };
       }
     } catch {
       // Telemetry gaps are retried until the deadline.
@@ -114,7 +128,7 @@ export default function OrbitControlPanel({
   const [orbitCenterManual, setOrbitCenterManual] = useState({ latDeg: NaN, lonDeg: NaN });
   // The arrival wait runs outside the shared `run`/`busy` lock so RTL, Land
   // and Pause stay usable while the aircraft is in transit.
-  const [transit, setTransit] = useState<{ phase: 'idle' | 'sending' | 'waiting' | 'activating'; error: string; note: string }>({
+  const [transit, setTransit] = useState<{ phase: 'idle' | 'sending' | 'waiting' | 'activating' | 'stopping'; error: string; note: string }>({
     phase: 'idle',
     error: '',
     note: '',
@@ -142,7 +156,7 @@ export default function OrbitControlPanel({
   }, [sessionKey]);
   React.useEffect(() => () => invalidateTransitOp(), []);
   React.useEffect(() => {
-    if (transit.phase === 'idle' || !liveModeName) return;
+    if (transit.phase === 'idle' || transit.phase === 'stopping' || !liveModeName) return;
     const op = transitOpRef.current;
     if (!op) return;
     if (liveModeName === 'GUIDED') {
@@ -150,16 +164,18 @@ export default function OrbitControlPanel({
       return;
     }
     if (liveModeName === 'CIRCLE') return;
-    // A start from LOITER (or another mode) may show that mode until the Go
-    // To is accepted and GUIDED engages; only a mode change after GUIDED was
-    // observed is an operator/failsafe override that cancels the sequence.
-    if (op.enteredGuided) {
+    // Always abort on failsafe/return/land transitions even before GUIDED is
+    // confirmed, and on any mode change away from GUIDED after it was entered.
+    if (ABORT_MODES.has(liveModeName) || op.enteredGuided) {
       op.cancelled = true;
+      const reason = op.enteredGuided
+        ? `mode changed to ${liveModeName} after entering GUIDED`
+        : `aircraft entered ${liveModeName} before GUIDED was confirmed`;
       if (opSeqRef.current === op.id) {
         setTransit({
           phase: 'idle',
           error: '',
-          note: `Orbit start stopped: mode changed to ${liveModeName} after entering GUIDED, before CIRCLE was requested. The aircraft is under ${liveModeName}; flight controls remain with the operator.`,
+          note: `Orbit start stopped: ${reason}, before CIRCLE was requested. The aircraft is under ${liveModeName}; flight controls remain with the operator.`,
         });
       }
     }
@@ -278,10 +294,20 @@ export default function OrbitControlPanel({
         center: plan.center,
         altitudeM: orbit.altitudeM,
         radiusM: orbit.radiusM,
+        onMode: (modeName) => {
+          if (modeName === 'GUIDED') op.enteredGuided = true;
+        },
+        hasEnteredGuided: () => op.enteredGuided,
         cancelled: () => !alive(),
       });
       if (!isCurrent()) return;
       if (outcome.status === 'cancelled') return;
+      if (outcome.status === 'mode-abort') {
+        finish(
+          `Orbit start stopped: aircraft transitioned to ${outcome.modeName} before CIRCLE was requested. Flight controls remain with the operator.`,
+        );
+        return;
+      }
       if (outcome.status === 'timeout') {
         const detail = outcome.check
           ? ` Last position: ${outcome.check.horizontalM.toFixed(0)} m from centre${outcome.check.verticalM !== null ? `, ${outcome.check.verticalM.toFixed(0)} m off altitude` : ', altitude unknown'}.`
@@ -294,11 +320,24 @@ export default function OrbitControlPanel({
       if (!alive()) return;
       setCurrent({
         phase: 'activating',
-        note: 'Aircraft arrived. Revalidating controller and orbit parameters, then requesting CIRCLE. The CIRCLE request cannot be cancelled once sent.',
+        note: 'Aircraft arrived. Revalidating controller, GUIDED mode, and orbit parameters before requesting CIRCLE.',
       });
-      // Revalidate the controller identity and synced orbit parameters after arrival.
+      // Revalidate the controller identity, live GUIDED mode, and synced orbit parameters after arrival.
       await verifyControllerFresh();
       const freshSnapshot = await gcsApi.telemetry(id!);
+      const freshMode =
+        typeof freshSnapshot?.flight?.modeName === 'string' && freshSnapshot.flight.modeName
+          ? freshSnapshot.flight.modeName
+          : null;
+      if (freshMode === 'GUIDED') op.enteredGuided = true;
+      if (!op.enteredGuided || freshMode !== 'GUIDED') {
+        if (isCurrent())
+          finish(
+            '',
+            `GUIDED mode was not confirmed before CIRCLE transition (actual mode: ${freshMode ?? 'unknown'}); CIRCLE was not requested.`,
+          );
+        return;
+      }
       const freshBlockers = orbitParamBlockers(
         readOrbitParamConditions((freshSnapshot?.parameters ?? {}) as Fields),
         plan,
@@ -351,24 +390,30 @@ export default function OrbitControlPanel({
     if (!canCancelTransit) return;
     if (!confirm(`Stop movement · ${id}\nCancel the orbit start and request LOITER mode?`)) return;
     invalidateTransitOp();
-    setTransit({ phase: 'idle', error: '', note: 'Orbit start cancelled. Requesting LOITER to stop the aircraft…' });
+    const stopOpId = ++opSeqRef.current;
+    const isCurrentStop = () => opSeqRef.current === stopOpId;
+    setTransit({ phase: 'stopping', error: '', note: 'Orbit start cancelled. Waiting for LOITER confirmation…' });
     try {
       await verifyControllerFresh();
       const result = await requestModeChange('LOITER');
       const actual = await actualModeName();
-      setTransit({
-        phase: 'idle',
-        error: '',
-        note: `${typeof result === 'string' && result ? result + ' ' : ''}Reconciled aircraft mode: ${actual ?? 'not yet reported'}.`,
-      });
+      if (isCurrentStop()) {
+        setTransit({
+          phase: 'idle',
+          error: '',
+          note: `${typeof result === 'string' && result ? result + ' ' : ''}Reconciled aircraft mode: ${actual ?? 'not yet reported'}.`,
+        });
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const actual = await actualModeName();
-      setTransit({
-        phase: 'idle',
-        error: `Orbit start cancelled, but LOITER mode request failed (${msg}). Actual mode: ${actual ?? 'unknown'}; use the flight controls.`,
-        note: '',
-      });
+      if (isCurrentStop()) {
+        setTransit({
+          phase: 'idle',
+          error: `Orbit start cancelled, but LOITER mode request failed (${msg}). Actual mode: ${actual ?? 'unknown'}; use the flight controls.`,
+          note: '',
+        });
+      }
     }
   };
 

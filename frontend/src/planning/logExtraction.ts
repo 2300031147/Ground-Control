@@ -61,23 +61,58 @@ function num(fields: Record<string, FieldValue>, key: string, fallback = 0): num
 export function extractMissionItems(messages: readonly RecordedMessage[]): ExtractedMissionItem[] {
   const out: ExtractedMissionItem[] = [];
   messages.forEach((m, messageIndex) => {
-    if (m.name !== 'MISSION_ITEM_INT') return;
     const f = m.fields;
-    out.push({
-      seq: Math.round(num(f, 'seq')),
-      command: Math.round(num(f, 'command')),
-      frame: Math.round(num(f, 'frame')),
-      latDeg: num(f, 'x') / 1e7,
-      lonDeg: num(f, 'y') / 1e7,
-      altM: num(f, 'z'),
-      param1: num(f, 'param1'),
-      param2: num(f, 'param2'),
-      param3: num(f, 'param3'),
-      param4: num(f, 'param4'),
-      autocontinue: num(f, 'autocontinue') !== 0,
-      current: num(f, 'current') !== 0,
-      messageIndex,
-    });
+    if (m.name === 'MISSION_ITEM_INT') {
+      out.push({
+        seq: Math.round(num(f, 'seq')),
+        command: Math.round(num(f, 'command')),
+        frame: Math.round(num(f, 'frame')),
+        latDeg: num(f, 'x') / 1e7,
+        lonDeg: num(f, 'y') / 1e7,
+        altM: num(f, 'z'),
+        param1: num(f, 'param1'),
+        param2: num(f, 'param2'),
+        param3: num(f, 'param3'),
+        param4: num(f, 'param4'),
+        autocontinue: num(f, 'autocontinue') !== 0,
+        current: num(f, 'current') !== 0,
+        messageIndex,
+      });
+    } else if (m.name === 'MISSION_ITEM') {
+      out.push({
+        seq: Math.round(num(f, 'seq')),
+        command: Math.round(num(f, 'command')),
+        frame: Math.round(num(f, 'frame')),
+        latDeg: num(f, 'x'),
+        lonDeg: num(f, 'y'),
+        altM: num(f, 'z'),
+        param1: num(f, 'param1'),
+        param2: num(f, 'param2'),
+        param3: num(f, 'param3'),
+        param4: num(f, 'param4'),
+        autocontinue: num(f, 'autocontinue') !== 0,
+        current: num(f, 'current') !== 0,
+        messageIndex,
+      });
+    } else if (m.name === 'CMD') {
+      const latRaw = num(f, 'Lat');
+      const lonRaw = num(f, 'Lng');
+      out.push({
+        seq: Math.round(num(f, 'CNum')),
+        command: Math.round(num(f, 'CId')),
+        frame: Math.round(num(f, 'Frame')),
+        latDeg: Math.abs(latRaw) > 90 ? latRaw / 1e7 : latRaw,
+        lonDeg: Math.abs(lonRaw) > 180 ? lonRaw / 1e7 : lonRaw,
+        altM: num(f, 'Alt'),
+        param1: num(f, 'Prm1'),
+        param2: num(f, 'Prm2'),
+        param3: num(f, 'Prm3'),
+        param4: num(f, 'Prm4'),
+        autocontinue: true,
+        current: false,
+        messageIndex,
+      });
+    }
   });
   return out.sort((a, b) => a.seq - b.seq || a.messageIndex - b.messageIndex);
 }
@@ -85,25 +120,37 @@ export function extractMissionItems(messages: readonly RecordedMessage[]): Extra
 export function extractParameters(messages: readonly RecordedMessage[]): ParameterSnapshot[] {
   const out: ParameterSnapshot[] = [];
   messages.forEach((m, messageIndex) => {
-    if (m.name !== 'PARAM_VALUE') return;
-    const id = m.fields['param_id'];
-    if (typeof id !== 'string' || !id.trim()) return;
-    const value = m.fields['param_value'];
-    if (typeof value !== 'number' || !Number.isFinite(value)) return;
-    const rawCount = m.fields['param_count'];
-    const rawIndex = m.fields['param_index'];
-    const paramCount =
-      typeof rawCount === 'number' && Number.isInteger(rawCount) && rawCount > 0 ? rawCount : undefined;
-    const paramIndex =
-      typeof rawIndex === 'number' && Number.isInteger(rawIndex) && rawIndex >= 0 ? rawIndex : undefined;
-    out.push({
-      paramId: id,
-      value,
-      capturedAtMs: m.tMs,
-      messageIndex,
-      ...(paramCount !== undefined ? { paramCount } : {}),
-      ...(paramIndex !== undefined ? { paramIndex } : {}),
-    });
+    if (m.name === 'PARAM_VALUE') {
+      const id = m.fields['param_id'];
+      if (typeof id !== 'string' || !id.trim()) return;
+      const value = m.fields['param_value'];
+      if (typeof value !== 'number' || !Number.isFinite(value)) return;
+      const rawCount = m.fields['param_count'];
+      const rawIndex = m.fields['param_index'];
+      const paramCount =
+        typeof rawCount === 'number' && Number.isInteger(rawCount) && rawCount > 0 ? rawCount : undefined;
+      const paramIndex =
+        typeof rawIndex === 'number' && Number.isInteger(rawIndex) && rawIndex >= 0 ? rawIndex : undefined;
+      out.push({
+        paramId: id,
+        value,
+        capturedAtMs: m.tMs,
+        messageIndex,
+        ...(paramCount !== undefined ? { paramCount } : {}),
+        ...(paramIndex !== undefined ? { paramIndex } : {}),
+      });
+    } else if (m.name === 'PARM') {
+      const id = m.fields['Name'];
+      if (typeof id !== 'string' || !id.trim()) return;
+      const value = m.fields['Value'];
+      if (typeof value !== 'number' || !Number.isFinite(value)) return;
+      out.push({
+        paramId: id,
+        value,
+        capturedAtMs: m.tMs,
+        messageIndex,
+      });
+    }
   });
   return out;
 }

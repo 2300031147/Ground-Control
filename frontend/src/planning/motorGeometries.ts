@@ -89,8 +89,11 @@ const Y6_F: Array<[string, RotorDirection]> = [
   ['rear-top', 'CCW'], ['front-right-top', 'CCW'], ['front-left-top', 'CCW'],
   ['rear-bottom', 'CW'], ['front-right-bottom', 'CW'], ['front-left-bottom', 'CW'],
 ];
-const TRI: Array<[string, RotorDirection]> = [
-  ['front-left', 'CCW'], ['front-right', 'CW'], ['rear', 'CCW'],
+// AP_MotorsTri.cpp: outputs 1 (Front right), 2 (Front left), and 4 (Rear);
+// output 3 is unused (tail yaw servo is a servo function, not a motor).
+// Spin directions are not fixed by the frame definition.
+const TRI: Array<[string, RotorDirection | null]> = [
+  ['front-right', null], ['front-left', null], ['rear', null],
 ];
 
 type LayoutFor = { id: string; rows: Array<[string, RotorDirection | null]>; motors?: number[] };
@@ -120,7 +123,7 @@ function layoutFor(frameClass: number, frameType: number | null): LayoutFor | nu
       return { id: 'y6', rows: Y6_A };
     case 7:
       if (frameType === 6) return null;
-      return { id: 'tricopter', rows: TRI };
+      return { id: 'tricopter', rows: TRI, motors: [1, 2, 4] };
     default: return null;
   }
 }

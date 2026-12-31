@@ -822,6 +822,9 @@ export class ParameterService implements ManagedService {
       block('Controller identity cannot be independently established for this post-firmware restoration (no backup serial, no presented serial, and no backend-resolved live serial).');
     }
     const recVersion = canonicalFirmwareVersion(rec!.firmwareVersion);
+    if (recVersion && !liveVersion) {
+      block(`Verified installation session firmware '${rec!.firmwareVersion}' cannot be confirmed because the running firmware version is unavailable.`);
+    }
     if (recVersion && liveVersion &&
         !firmwareVersionCompatibleWithLimitedEvidence(rec!.firmwareVersion, session.identity.firmwareVersion?.formatted)) {
       block(`Verified installation session firmware '${rec!.firmwareVersion}' does not match the running firmware.`);

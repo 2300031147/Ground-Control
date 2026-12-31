@@ -321,6 +321,7 @@ export function MspStartupCheck({ expected, restart, onOutcome }: {
             matchMethod: match.matchMethod,
           });
           setPort(match.device.path);
+          portRef.current = match.device.path;
           setAutoState('probing');
           setStatusNote(
             `Detected ${match.device.path}${match.portChanged ? ' (port number changed after DFU)' : ''}. Reading MSP identity…`,

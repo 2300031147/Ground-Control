@@ -38,7 +38,13 @@ test('hexa, coax, Y6, tri derive; unknown class is manual review', () => {
     [5, 'output-5-ccw', 'CCW'],
     [6, 'output-6-cw', 'CW'],
   ]);
-  assert.equal(deriveMotorGeometry({ FRAME_CLASS: 7 }).geometry?.id, 'tricopter');
+  const tri = deriveMotorGeometry({ FRAME_CLASS: 7 });
+  assert.equal(tri.geometry?.id, 'tricopter');
+  assert.deepEqual(tri.geometry?.rotors.map((r) => [r.index, r.positionLabel, r.direction]), [
+    [1, 'front-right', null],
+    [2, 'front-left', null],
+    [4, 'rear', null],
+  ]);
   assert.equal(deriveMotorGeometry({ FRAME_CLASS: 7, FRAME_TYPE: 6 }).outcome, 'manual-review-required');
   assert.equal(deriveMotorGeometry({ FRAME_CLASS: 3 }).outcome, 'manual-review-required');
   assert.equal(deriveMotorGeometry({ FRAME_CLASS: 0 }).outcome, 'unsupported');

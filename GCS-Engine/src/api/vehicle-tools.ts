@@ -86,7 +86,15 @@ export async function vehicleTools(g: GcsBackendApi, k: VehicleKey, method: stri
     case 'GET remote-id': {
       const { identity } = v.getVehicle(k);
       const messages = g.inspector.snapshot(k,Date.now(),true).filter(m => m.name.startsWith('OPEN_DRONE_ID_'));
-      return { systemId:identity.systemId, componentId:identity.componentId, messages };
+      const armMsg = messages.find((m) => m.name === 'OPEN_DRONE_ID_ARM_STATUS');
+      const moduleHealth = armMsg
+        ? {
+            status: armMsg.fields.status ?? null,
+            error: typeof armMsg.fields.error === 'string' ? armMsg.fields.error : null,
+            ageMs: armMsg.ageMs,
+          }
+        : null;
+      return { systemId:identity.systemId, componentId:identity.componentId, messages, moduleHealth };
     }
     case 'POST rtcm': {
       const b = z.strictObject({auth, base64:z.base64().max(960)}).parse(await readBody());
@@ -205,9 +213,12 @@ export async function vehicleTools(g: GcsBackendApi, k: VehicleKey, method: stri
       return { sent: true, confirmed: true, wireSequence: b.seq };
     }
     case 'POST flight/mission/select': {
-      const b = z.strictObject({ auth, action: seq, firstSeen: z.number(), items: z.array(z.unknown()).min(1) }).parse(await readBody());
+      const b = z.strictObject({ auth, action: seq, firstSeen: z.number(), items: z.array(z.unknown()).min(1), hardwareUid: z.string().min(1).optional() }).parse(await readBody());
       const plan = await g.missions.downloadMission(k);
       const vehicle = g.vehicles.getVehicle(k);
+      const liveUid = g.vehicles.getHardwareIds(k).join(':') || null;
+      if (b.hardwareUid && liveUid && b.hardwareUid !== liveUid)
+        throw new GcsError('CONFLICT', 'Physical controller UID does not match the saved mission recovery snapshot.');
       if (vehicle.firstSeenAtMs !== b.firstSeen || !plan.items[b.action] ||
           JSON.stringify(plan.items) !== JSON.stringify(b.items))
         throw new GcsError('CONFLICT', 'Mission or controller changed. Refresh the action list.');

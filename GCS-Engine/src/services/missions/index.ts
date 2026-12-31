@@ -148,6 +148,10 @@ export class MissionDataService implements ManagedService {
     if (plan.type === 'rally' && caps && !caps.missionRally && session.adapter.family !== 'ardupilot') {
       throw new GcsError('UNSUPPORTED', 'Vehicle does not advertise rally point capability');
     }
+    const usesTerrainFrame = plan.items.some((it) => it.frame === 10 || it.frame === 11);
+    if (usesTerrainFrame && caps && !caps.terrain) {
+      throw new GcsError('UNSUPPORTED', 'Vehicle does not advertise terrain-relative mission frame capability');
+    }
 
     const mType = planTypeToMav(plan.type);
     const mavItems: MavMissionItem[] = plan.items.map((it) => ({

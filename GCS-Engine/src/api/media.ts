@@ -25,8 +25,19 @@ export async function media(g: GcsBackendApi, route: string, body: unknown) {
     case 'POST video/snapshot':
       return video.snapshot(source.parse(body).uri);
     case 'POST video/start': {
-      const b = source.extend({ format: z.enum(['mkv', 'mov', 'mp4']) }).parse(body);
-      return video.record(b.uri, b.format);
+      const b = source
+        .extend({
+          format: z.enum(['mkv', 'mov', 'mp4']),
+          vehicleKey: z.string().min(1).max(256).optional(),
+          componentId: z.number().int().min(1).max(255).optional(),
+          streamId: z.number().int().min(0).max(255).optional(),
+        })
+        .parse(body);
+      return video.record(b.uri, b.format, {
+        ...(b.vehicleKey ? { vehicleKey: b.vehicleKey } : {}),
+        ...(b.componentId !== undefined ? { componentId: b.componentId } : {}),
+        ...(b.streamId !== undefined ? { streamId: b.streamId } : {}),
+      });
     }
     case 'POST video/stop':
       return video.stopStreamRecording(z.object({ id: z.uuid() }).parse(body).id);
@@ -59,14 +70,21 @@ export async function media(g: GcsBackendApi, route: string, body: unknown) {
         : { missing: true };
     }
     case 'POST maps/import': {
+      const parsedBody = Array.isArray(body)
+        ? { tiles: body, replace: false }
+        : z.object({ tiles: z.array(z.unknown()), replace: z.boolean().optional() }).parse(body);
       const tiles = z
         .array(tile.safeExtend({ base64: z.base64().max(1400000) }))
         .min(1)
         .max(512)
-        .parse(Array.isArray(body)?body:z.object({tiles:z.array(z.unknown())}).parse(body).tiles);
+        .parse(parsedBody.tiles);
       const insert = db.prepare('INSERT OR REPLACE INTO offline_tiles VALUES(?,?,?,?,?,?)');
+      const removePack = db.prepare('DELETE FROM offline_tiles WHERE pack=?');
       db.exec('BEGIN IMMEDIATE');
       try {
+        if (parsedBody.replace) {
+          for (const p of new Set(tiles.map((t) => t.pack))) removePack.run(p);
+        }
         for (const t of tiles) {
           const bytes = Buffer.from(t.base64, 'base64');
           const magic = bytes.subarray(0, 8).toString('hex');
@@ -86,7 +104,7 @@ export async function media(g: GcsBackendApi, route: string, body: unknown) {
         db.exec('ROLLBACK');
         throw e;
       }
-      return { imported: tiles.length };
+      return { imported: tiles.length, replaced: Boolean(parsedBody.replace) };
     }
     case 'POST maps/delete':
       return {

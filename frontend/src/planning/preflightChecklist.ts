@@ -184,6 +184,23 @@ export interface AutomatedCheck {
 
 export const BATTERY_MIN_REMAINING_PCT = 20;
 export const BATTERY_MIN_CELL_V = 3.3;
+const MAX_SINGLE_CELL_V = 4.5;
+
+const MAV_BATTERY_FAULTS: Array<[number, string]> = [
+  [1, 'deep discharge'],
+  [2, 'voltage spikes'],
+  [4, 'cell fail'],
+  [8, 'over-current'],
+  [16, 'over-temperature'],
+  [32, 'under-temperature'],
+  [64, 'incompatible voltage'],
+  [128, 'incompatible firmware'],
+  [256, 'incompatible cell configuration'],
+];
+
+function decodeBatteryFaults(bitmask: number): string[] {
+  return MAV_BATTERY_FAULTS.filter(([bit]) => (bitmask & bit) !== 0).map(([, name]) => name);
+}
 
 function evaluateBatteryCheck(args: {
   battery: Fields | null;
@@ -194,6 +211,19 @@ function evaluateBatteryCheck(args: {
   const { battery, evidenceAtMs } = args;
   if (!battery) {
     return { id: 'battery', label: 'Battery telemetry', state: 'unknown', detail: 'No fresh battery evidence', evidenceAtMs: null };
+  }
+  const faultBitmask =
+    typeof battery.faultBitmask === 'number' && Number.isFinite(battery.faultBitmask) ? battery.faultBitmask : 0;
+  if (faultBitmask !== 0) {
+    const names = decodeBatteryFaults(faultBitmask);
+    const label = names.length > 0 ? names.join(', ') : `bitmask ${faultBitmask}`;
+    return {
+      id: 'battery',
+      label: 'Battery telemetry',
+      state: 'fail',
+      detail: `Battery fault reported: ${label}`,
+      evidenceAtMs,
+    };
   }
   const voltage =
     typeof battery.voltageV === 'number' && Number.isFinite(battery.voltageV) ? battery.voltageV : null;
@@ -214,11 +244,15 @@ function evaluateBatteryCheck(args: {
   const minRemainingPct = px4LowPct ?? BATTERY_MIN_REMAINING_PCT;
   const remainingPct =
     typeof battery.remainingPct === 'number' && Number.isFinite(battery.remainingPct) ? battery.remainingPct : null;
-  const cells = Array.isArray(battery.cellVoltagesV)
+  const rawCells = Array.isArray(battery.cellVoltagesV)
     ? (battery.cellVoltagesV as unknown[]).filter(
         (v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0,
       )
     : [];
+  // MAVLink BATTERY_STATUS allows some autopilots to report whole-pack voltage
+  // in voltages[0] alone; never interpret a >4.5 V single entry as one cell.
+  const packVoltageOnly = rawCells.length === 1 && rawCells[0]! > MAX_SINGLE_CELL_V;
+  const cells = packVoltageOnly || rawCells.some((v) => v > MAX_SINGLE_CELL_V) ? [] : rawCells;
   const arduLowVolt =
     params &&
     args.firmwareFamily !== 'px4' &&
@@ -246,6 +280,17 @@ function evaluateBatteryCheck(args: {
       label: 'Battery telemetry',
       state: 'fail',
       detail: 'Battery low: ' + issues.join('; '),
+      evidenceAtMs,
+    };
+  }
+  // Pack voltage alone without remaining %, valid per-cell voltages, or a
+  // configured low-voltage threshold cannot prove the battery is flight-ready.
+  if (remainingPct === null && cells.length === 0 && arduLowVolt === null) {
+    return {
+      id: 'battery',
+      label: 'Battery telemetry',
+      state: 'unknown',
+      detail: `${voltage.toFixed(1)} V reported, but no remaining %, per-cell voltages, or BATT_LOW_VOLT threshold available`,
       evidenceAtMs,
     };
   }

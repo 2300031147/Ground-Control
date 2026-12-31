@@ -65,8 +65,12 @@ export function kmlAltitudeMode(altRef: AltRef): 'absolute' | 'relativeToGround'
   return 'clampToGround';
 }
 
+// Earliest plausible Unix epoch timestamp for real flight logs (2000-01-01 UTC).
+// Boot-relative timestamps (e.g. DataFlash TimeUS / ULog timestamp) fall near 1970 and must not be emitted as UTC.
+const MIN_REAL_EPOCH_MS = Date.UTC(2000, 0, 1);
+
 function safeIso(tMs: number): string | null {
-  if (!Number.isFinite(tMs)) return null;
+  if (!Number.isFinite(tMs) || tMs < MIN_REAL_EPOCH_MS) return null;
   const d = new Date(tMs);
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }

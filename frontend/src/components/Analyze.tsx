@@ -579,7 +579,16 @@ function UnifiedLogs({ id }: { id: string }) {
       if (!byName.has(name)) byName.set(name, seriesFor(name));
     }
     let best: ReturnType<typeof analyzeVibration> | null = null;
-    for (const series of byName.values()) {
+    for (const rawSeries of byName.values()) {
+      const windowed = graphWindow
+        ? rawSeries.filter((p) => p.tMs >= graphWindow.startMs && p.tMs <= graphWindow.endMs)
+        : rawSeries;
+      // Sort by timestamp and deduplicate equal timestamps before FFT rate estimation (#101).
+      const sorted = [...windowed].sort((a, b) => a.tMs - b.tMs);
+      const series: typeof sorted = [];
+      for (const pt of sorted) {
+        if (series.length === 0 || pt.tMs > series[series.length - 1]!.tMs) series.push(pt);
+      }
       if (series.length < 16) continue;
       const tMs = series.map((p) => p.tMs);
       const sampleRateHz = sampleRateHzFromTimestamps(tMs);
@@ -630,11 +639,8 @@ function UnifiedLogs({ id }: { id: string }) {
     if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return [];
     const altRaw = m.fields.altitude_msl_m ?? m.fields.altitudeMslM ?? m.fields.Alt ?? m.fields.alt ?? m.fields.altitude;
     const altNum = altRaw == null ? NaN : Number(altRaw);
-    const altM = Number.isFinite(altNum)
-      ? m.name === 'GLOBAL_POSITION_INT' || m.name === 'GPS_RAW_INT'
-        ? altNum / 1000
-        : altNum
-      : 0;
+    if (!Number.isFinite(altNum)) return [];
+    const altM = m.name === 'GLOBAL_POSITION_INT' || m.name === 'GPS_RAW_INT' ? altNum / 1000 : altNum;
     return [{ tMs: m.tMs, lat, lon, altM }];
   });
   const triggerSource = rawFormat.toLowerCase().includes('ulog')

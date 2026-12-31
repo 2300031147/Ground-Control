@@ -125,6 +125,10 @@ export function ardupilotVehicleFamily(mavType: number | null | undefined): Ardu
 
 interface FailsafeParamRule {
   name: string;
+  /** Alternative parameter name for newer firmware (e.g. ARMING_SKIPCHK replaces ARMING_CHECK in AP 4.7+). */
+  altName?: string;
+  /** Bitmask semantics when `name` is an inverted "skip checks" bitmask (bit 0 = skip all). */
+  skipBitmask?: boolean;
   /** Values meaning the failsafe/check is disabled. */
   disabledValues?: number[];
   /** Values that pass but only warn; `warnNote` explains the mode. */
@@ -133,27 +137,36 @@ interface FailsafeParamRule {
 }
 
 // PX4 failsafe parameters per QGC's PX4 failsafe rows and parameter metadata.
+// NAV_DLL_ACT defaults to 0 (Disabled) on PX4, so it warns rather than failing pre-arm.
 const PX4_FAILSAFE_RULES: FailsafeParamRule[] = [
   { name: 'NAV_RCL_ACT', disabledValues: [0] },
-  { name: 'NAV_DLL_ACT', disabledValues: [0] },
+  { name: 'NAV_DLL_ACT', warnValues: [0], warnNote: 'NAV_DLL_ACT=0 (default: data link loss failsafe disabled)' },
   { name: 'GF_ACTION', disabledValues: [0] },
   { name: 'COM_LOW_BAT_ACT', warnValues: [0], warnNote: 'COM_LOW_BAT_ACT=0 is warning mode only' },
   { name: 'COM_ARMABLE', disabledValues: [0] },
 ];
 
 // ArduPilot failsafe parameters per vehicle family (QGC APM failsafe config and
-// Mission Planner parameter metadata). FS_SHORT_ACTN=3 disables the short
-// failsafe; 0 is the automatic CIRCLE/continue behavior.
+// Mission Planner / Copter 4.7.3 parameter metadata). ARMING_SKIPCHK replaces
+// ARMING_CHECK in ArduPilot 4.7+. FS_SHORT_ACTN=3 disables the short failsafe;
+// 0 is the automatic CIRCLE/continue behavior.
+const ARDUPILOT_ARMING_RULE: FailsafeParamRule = {
+  name: 'ARMING_SKIPCHK',
+  altName: 'ARMING_CHECK',
+  skipBitmask: true,
+  disabledValues: [0],
+};
+
 const ARDUPILOT_FAMILY_RULES: Record<Exclude<ArduPilotVehicleFamily, 'unknown'>, FailsafeParamRule[]> = {
   copter: [
-    { name: 'ARMING_CHECK', disabledValues: [0] },
+    ARDUPILOT_ARMING_RULE,
     { name: 'FS_THR_ENABLE', disabledValues: [0] },
     { name: 'FS_GCS_ENABLE', disabledValues: [0] },
     { name: 'FS_CRASH_CHECK', disabledValues: [0] },
     { name: 'BATT_FS_LOW_ACT', disabledValues: [0] },
   ],
   plane: [
-    { name: 'ARMING_CHECK', disabledValues: [0] },
+    ARDUPILOT_ARMING_RULE,
     { name: 'THR_FAILSAFE', disabledValues: [0] },
     { name: 'FS_GCS_ENABL', disabledValues: [0] },
     { name: 'FS_SHORT_ACTN', disabledValues: [3] },
@@ -161,7 +174,7 @@ const ARDUPILOT_FAMILY_RULES: Record<Exclude<ArduPilotVehicleFamily, 'unknown'>,
     { name: 'BATT_FS_LOW_ACT', disabledValues: [0] },
   ],
   rover: [
-    { name: 'ARMING_CHECK', disabledValues: [0] },
+    ARDUPILOT_ARMING_RULE,
     { name: 'FS_THR_ENABLE', disabledValues: [0] },
     { name: 'FS_ACTION', disabledValues: [0] },
     { name: 'FS_GCS_ENABLE', disabledValues: [0] },
@@ -170,7 +183,7 @@ const ARDUPILOT_FAMILY_RULES: Record<Exclude<ArduPilotVehicleFamily, 'unknown'>,
     { name: 'BATT_FS_LOW_ACT', disabledValues: [0] },
   ],
   sub: [
-    { name: 'ARMING_CHECK', disabledValues: [0] },
+    ARDUPILOT_ARMING_RULE,
     { name: 'FS_GCS_ENABLE', disabledValues: [0] },
     { name: 'FS_LEAK_ENABLE', disabledValues: [0] },
     { name: 'FS_PRESS_ENABLE', disabledValues: [0] },
@@ -183,7 +196,7 @@ const ARDUPILOT_FAMILY_RULES: Record<Exclude<ArduPilotVehicleFamily, 'unknown'>,
 };
 
 const ARDUPILOT_COMMON_RULES: FailsafeParamRule[] = [
-  { name: 'ARMING_CHECK', disabledValues: [0] },
+  ARDUPILOT_ARMING_RULE,
   { name: 'BATT_FS_LOW_ACT', disabledValues: [0] },
 ];
 
@@ -222,18 +235,32 @@ export function evaluateFailsafeStatus(args: {
   }
   const rules = failsafeRulesFor(args.firmwareFamily, args.mavType, params);
   const hasValue = (k: string): boolean => typeof params[k] === 'number' && Number.isFinite(params[k]);
-  const present = rules.filter((r) => hasValue(r.name));
-  const missing = rules.filter((r) => !hasValue(r.name));
+  const resolveRuleKey = (r: FailsafeParamRule): string | null =>
+    hasValue(r.name) ? r.name : r.altName && hasValue(r.altName) ? r.altName : null;
+  const resolved = rules.map((r) => ({ rule: r, key: resolveRuleKey(r) }));
+  const present = resolved.filter((e): e is { rule: FailsafeParamRule; key: string } => e.key !== null);
+  const missing = resolved.filter((e) => e.key === null);
   if (present.length === 0) {
     return { state: 'unknown', detail: 'Key failsafe parameters not synced yet.' };
   }
-  const disabled = present.filter((r) => r.disabledValues?.includes(params[r.name] as number));
+  const disabled: string[] = [];
+  const warnings: string[] = [];
+  for (const { rule, key } of present) {
+    const val = params[key] as number;
+    if (rule.skipBitmask && key === rule.name) {
+      // ARMING_SKIPCHK: 0 = no checks skipped; bit 0 (1) = skip all arming checks.
+      if ((val & 1) !== 0) disabled.push(`${key}=${val} (skips all arming checks)`);
+      else if (val !== 0) warnings.push(`${key}=${val} skips specific arming checks`);
+    } else if (rule.disabledValues?.includes(val)) {
+      disabled.push(`${key}=${val}`);
+    } else if (rule.warnValues?.includes(val) && rule.warnNote) {
+      warnings.push(rule.warnNote);
+    }
+  }
   if (disabled.length > 0) {
     return {
       state: 'fail',
-      detail:
-        'Disabled safety/failsafe parameter(s): ' +
-        disabled.map((r) => `${r.name}=${params[r.name]}`).join(', '),
+      detail: 'Disabled safety/failsafe parameter(s): ' + disabled.join(', '),
     };
   }
   if (missing.length > 0) {
@@ -241,20 +268,17 @@ export function evaluateFailsafeStatus(args: {
       state: 'unknown',
       detail:
         'Failsafe parameters not synced yet: ' +
-        missing.map((r) => r.name).join(', ') +
+        missing.map((e) => (e.rule.altName ? `${e.rule.name}/${e.rule.altName}` : e.rule.name)).join(', ') +
         '. Checked ' +
-        present.map((r) => `${r.name}=${params[r.name]}`).join(', ') +
+        present.map((e) => `${e.key}=${params[e.key]}`).join(', ') +
         '.',
     };
   }
-  const warnings = present
-    .filter((r) => r.warnValues?.includes(params[r.name] as number) && r.warnNote)
-    .map((r) => r.warnNote as string);
   return {
     state: 'pass',
     detail:
       'Checked ' +
-      present.map((r) => `${r.name}=${params[r.name]}`).join(', ') +
+      present.map((e) => `${e.key}=${params[e.key]}`).join(', ') +
       (warnings.length > 0 ? '; ' + warnings.join('; ') : ''),
   };
 }

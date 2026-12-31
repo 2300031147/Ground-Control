@@ -94,7 +94,7 @@ test('automated checks derive pass/fail/unknown from fresh evidence only', () =>
     ready: true,
     readiness: readiness('ready'),
     gps: { fixType: 3, satellitesVisible: 14 },
-    battery: { voltageV: 16.8 },
+    battery: { voltageV: 16.8, remainingPct: 85 },
     evidenceAtMs: NOW,
   });
   assert.deepEqual(
@@ -160,7 +160,7 @@ test('extended automatedChecks includes sensors, estimator, RC, and failsafe (ta
     ready: true,
     readiness: readiness('ready'),
     gps: { fixType: 3, satellitesVisible: 12 },
-    battery: { voltageV: 16.5 },
+    battery: { voltageV: 16.5, remainingPct: 80 },
     evidenceAtMs: NOW,
     systemHealth: { freshness: 'current', validity: 'valid', value: { sensorsPresent: CORE, sensorsEnabled: CORE, sensorsHealth: CORE } },
     estimator: { freshness: 'current', validity: 'valid', value: { flags: 1 | 8 | 16 } },
@@ -187,7 +187,7 @@ const failsafeOf = (args: {
     ready: true,
     readiness: readiness('ready'),
     gps: { fixType: 3, satellitesVisible: 12 },
-    battery: { voltageV: 16.5 },
+    battery: { voltageV: 16.5, remainingPct: 80 },
     evidenceAtMs: NOW,
     parameters: args.parameters,
     recentStatusTexts: [],
@@ -217,12 +217,12 @@ test('PX4 failsafe check uses real PX4 parameters, not COM_ARM_CHK (task 057)', 
   assert.equal(legacyOnly.state, 'unknown');
   assert.match(legacyOnly.detail, /NAV_DLL_ACT/);
 
-  const disabledLink = failsafeOf({
+  const defaultDll = failsafeOf({
     parameters: { ...valid, NAV_DLL_ACT: 0 },
     firmwareFamily: 'px4',
   });
-  assert.equal(disabledLink.state, 'fail');
-  assert.match(disabledLink.detail, /NAV_DLL_ACT=0/);
+  assert.equal(defaultDll.state, 'pass');
+  assert.match(defaultDll.detail, /NAV_DLL_ACT=0/);
 
   const rcDisabled = failsafeOf({
     parameters: { ...valid, COM_RC_IN_MODE: 4, NAV_RCL_ACT: 0 },
@@ -284,6 +284,22 @@ test('ArduPilot failsafe check uses vehicle-family parameter sets (task 057)', (
     failsafeOf({ parameters: { ...sub, FS_LEAK_ENABLE: 0 }, firmwareFamily: 'ardupilot', mavType: 12 }).state,
     'fail',
   );
+
+  // ArduPilot 4.7+ uses ARMING_SKIPCHK instead of legacy ARMING_CHECK.
+  const copter47 = {
+    ARMING_SKIPCHK: 0,
+    FS_THR_ENABLE: 1,
+    FS_GCS_ENABLE: 1,
+    FS_CRASH_CHECK: 1,
+    BATT_FS_LOW_ACT: 1,
+  };
+  assert.equal(failsafeOf({ parameters: copter47, firmwareFamily: 'ardupilot', mavType: 2 }).state, 'pass');
+  const skipSome = failsafeOf({ parameters: { ...copter47, ARMING_SKIPCHK: 4 }, firmwareFamily: 'ardupilot', mavType: 2 });
+  assert.equal(skipSome.state, 'pass');
+  assert.match(skipSome.detail, /ARMING_SKIPCHK=4 skips specific arming checks/);
+  const skipAll = failsafeOf({ parameters: { ...copter47, ARMING_SKIPCHK: 1 }, firmwareFamily: 'ardupilot', mavType: 2 });
+  assert.equal(skipAll.state, 'fail');
+  assert.match(skipAll.detail, /skips all arming checks/);
 });
 
 test('battery check rejects low remaining, low cell voltage, and configured thresholds (task 057)', () => {
@@ -302,7 +318,19 @@ test('battery check rejects low remaining, low cell voltage, and configured thre
       firmwareFamily: args.firmwareFamily,
     }).find((c) => c.id === 'battery')!;
 
-  assert.equal(batteryCheck({ battery: { voltageV: 16.8 } }).state, 'pass');
+  assert.equal(batteryCheck({ battery: { voltageV: 16.8 } }).state, 'unknown');
+  assert.equal(batteryCheck({ battery: { voltageV: 16.8, remainingPct: 80 } }).state, 'pass');
+  assert.equal(batteryCheck({ battery: { voltageV: 16.8, cellVoltagesV: [16.8] } }).state, 'unknown');
+  const packWithThreshold = batteryCheck({
+    battery: { voltageV: 16.8, cellVoltagesV: [16.8] },
+    parameters: { BATT_LOW_VOLT: 14.0 },
+    firmwareFamily: 'ardupilot',
+  });
+  assert.equal(packWithThreshold.state, 'pass');
+  assert.doesNotMatch(packWithThreshold.detail, /1 cells/);
+  const faulted = batteryCheck({ battery: { voltageV: 16.8, remainingPct: 90, faultBitmask: 4 } });
+  assert.equal(faulted.state, 'fail');
+  assert.match(faulted.detail, /cell fail/);
   assert.equal(batteryCheck({ battery: { voltageV: 15.2, remainingPct: 12 } }).state, 'fail');
   assert.equal(batteryCheck({ battery: { voltageV: 15.2, remainingPct: BATTERY_MIN_REMAINING_PCT } }).state, 'pass');
   const lowCell = batteryCheck({ battery: { voltageV: 15.2, cellVoltagesV: [3.8, 3.2, 3.8, 3.8] } });

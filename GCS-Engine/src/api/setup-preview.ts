@@ -52,6 +52,15 @@ export function previewSetup(g: GcsBackendApi, key: VehicleKey, body: unknown) {
     case 'servo': {
       if (!ap) throw new GcsError('UNSUPPORTED','Use PX4 actuator function parameters');
       if (b.min >= b.max || b.trim < b.min || b.trim > b.max) throw new GcsError('VALIDATION_ERROR','Invalid servo range');
+      if (b.functionId > 0) {
+        const conflict = g.parameters.listParameters(key).find((p) => {
+          const m = /^SERVO(\d+)_FUNCTION$/.exec(p.name);
+          return m && Number(m[1]) !== b.output && p.value === b.functionId;
+        });
+        if (conflict) {
+          throw new GcsError('CONFLICT', `Servo function ${b.functionId} is already assigned to ${conflict.name.replace('_FUNCTION', '')}`);
+        }
+      }
       const prefix = 'SERVO' + b.output + '_';
       for (const [suffix,v] of Object.entries({MIN:b.min, MAX:b.max, TRIM:b.trim, REVERSED:Number(b.reversed), FUNCTION:b.functionId})) {
         values[prefix+suffix] = v;

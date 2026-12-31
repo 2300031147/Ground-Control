@@ -376,9 +376,14 @@ export function rebootStatus(
   const expected = firmwareVersionIdentity(image.version);
   if (!expected) return unconfirmed('Reconnected · ' + version.formatted + '. This package has no release number to compare.');
   const semver = [version.major, version.minor, version.patch].join('.');
-  if (semver !== expected.series || version.releaseType !== expected.kind)
-    return unconfirmed('Version mismatch. Controller reports ' + version.formatted + ' instead of ' + image.version + '.');
   const reported = firmwareVersionIdentity(version.formatted);
+  if (
+    semver !== expected.series ||
+    version.releaseType !== expected.kind ||
+    (reported?.tagNumber !== undefined && expected.tagNumber !== undefined && reported.tagNumber !== expected.tagNumber) ||
+    (reported?.build !== undefined && expected.build !== undefined && reported.build !== expected.build)
+  )
+    return unconfirmed('Version mismatch. Controller reports ' + version.formatted + ' instead of ' + image.version + '.');
   if (reported?.exact !== expected.exact || image.legacy)
     return { kind: 'series-only', message: 'Release series matches · ' + version.formatted + '. Exact build unconfirmed.' };
   return {

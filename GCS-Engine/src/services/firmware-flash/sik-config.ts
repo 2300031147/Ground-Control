@@ -46,15 +46,15 @@ export function validateSikSettings(settings: Partial<SikSettings>): string[] {
   const problems: string[] = [];
   for (const field of REQUIRED_FIELDS)
     if (settings[field] === undefined) problems.push(`Missing radio setting: ${field}`);
-  if (settings.netId !== undefined && (!Number.isInteger(settings.netId) || settings.netId < 0 || settings.netId > 63))
-    problems.push('netId must be an integer in 0..63');
+  if (settings.netId !== undefined && (!Number.isInteger(settings.netId) || settings.netId < 0 || settings.netId > 499))
+    problems.push('netId must be an integer in 0..499');
   if (settings.airRateBps !== undefined && !(settings.airRateBps > 0))
     problems.push('airRateBps must be positive');
   if (
     settings.dutyCyclePct !== undefined &&
-    (settings.dutyCyclePct < 0 || settings.dutyCyclePct > 100)
+    (settings.dutyCyclePct < 10 || settings.dutyCyclePct > 100)
   )
-    problems.push('dutyCyclePct must be within 0..100');
+    problems.push('dutyCyclePct must be within 10..100');
   if (settings.serialBaud !== undefined && ![9600, 19200, 38400, 57600, 115200].includes(settings.serialBaud))
     problems.push('serialBaud is not a supported SiK serial rate');
   return problems;

@@ -739,7 +739,7 @@ export class FirmwareLibraryService {
     // package; unrecorded (legacy) metadata keeps it eligible, ranked below
     // exact metadata matches.
     const filtered = packages.filter((p) =>
-      (input.manufacturer === undefined || p.manufacturer === input.manufacturer) &&
+      sameLabel(input.manufacturer, p.manufacturer) &&
       (input.boardId === undefined || p.boardId === undefined || p.boardId === input.boardId) &&
       sameLabel(input.hardwareRevision, p.hardwareRevision) &&
       sameLabel(input.vehicleType, p.vehicleType) &&

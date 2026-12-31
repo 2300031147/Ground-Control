@@ -291,6 +291,10 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
           try {
             await postMandatory(() => post('firmware/install-sessions/phase', {
               sessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
+              bootRequested: restart.bootRequested,
+              bootAcknowledged: restart.bootAcknowledged,
+              rebootOutcome: restart.outcome,
+              ...(restart.bootError ? { bootError: restart.bootError } : {}),
             }), { label: 'DFU readback verification (single-region)' });
           } catch (recordError) {
             if (attemptRef.current === attempt) {
@@ -299,6 +303,10 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
                 retry: async () => {
                   await postMandatory(() => post('firmware/install-sessions/phase', {
                     sessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
+                    bootRequested: restart.bootRequested,
+                    bootAcknowledged: restart.bootAcknowledged,
+                    rebootOutcome: restart.outcome,
+                    ...(restart.bootError ? { bootError: restart.bootError } : {}),
                   }), { label: 'DFU readback verification (single-region) retry' });
                   setUnrecordedReadback(undefined);
                   if (attemptRef.current === attempt) { showVerifyState(); showVerified(); }
@@ -498,6 +506,12 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
           try {
             await postMandatory(() => post('firmware/install-sessions/phase', {
               sessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
+              ...(result.restart ? {
+                bootRequested: result.restart.bootRequested,
+                bootAcknowledged: result.restart.bootAcknowledged,
+                rebootOutcome: result.restart.outcome,
+                ...(result.restart.bootError ? { bootError: result.restart.bootError } : {}),
+              } : {}),
             }), { label: 'DFU readback verification (multi-region)' });
           } catch (recordError) {
             if (attemptRef.current === attempt) {
@@ -506,6 +520,12 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
                 retry: async () => {
                   await postMandatory(() => post('firmware/install-sessions/phase', {
                     sessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
+                    ...(result.restart ? {
+                      bootRequested: result.restart.bootRequested,
+                      bootAcknowledged: result.restart.bootAcknowledged,
+                      rebootOutcome: result.restart.outcome,
+                      ...(result.restart.bootError ? { bootError: result.restart.bootError } : {}),
+                    } : {}),
                   }), { label: 'DFU readback verification (multi-region) retry' });
                   setUnrecordedReadback(undefined);
                   if (attemptRef.current === attempt) {

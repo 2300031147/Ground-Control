@@ -49,10 +49,23 @@ test('KML emits explicit altitudeMode, real TimeSpan/TimeStamp, and handles mixe
   assert.equal(kmlAltitudeMode('relative'), 'relativeToGround');
   assert.equal(kmlAltitudeMode('unknown'), 'clampToGround');
 
-  const mslKml = buildKml(points, { includePoints: true });
+  // Boot-relative timestamps (1970-01-01) must be omitted rather than emitted as fake UTC.
+  const bootRelativeKml = buildKml(points, { includePoints: true });
+  assert.match(bootRelativeKml, /<altitudeMode>absolute<\/altitudeMode>/);
+  assert.doesNotMatch(bootRelativeKml, /1970-01-01/);
+  assert.doesNotMatch(bootRelativeKml, /<TimeSpan>|<TimeStamp>/);
+
+  // Real UTC epoch timestamps emit valid TimeSpan/TimeStamp.
+  const t0 = Date.UTC(2026, 5, 1, 12, 0, 1);
+  const t1 = Date.UTC(2026, 5, 1, 12, 0, 4);
+  const realPoints: TrajectoryPoint[] = [
+    { tMs: t0, lat: 47.0, lon: 8.0, altM: 510, altRef: 'msl' },
+    { tMs: t1, lat: 47.002, lon: 8.002, altM: 520, altRef: 'msl' },
+  ];
+  const mslKml = buildKml(realPoints, { includePoints: true });
   assert.match(mslKml, /<altitudeMode>absolute<\/altitudeMode>/);
-  assert.match(mslKml, /<TimeSpan><begin>1970-01-01T00:00:01\.000Z<\/begin><end>1970-01-01T00:00:04\.000Z<\/end><\/TimeSpan>/);
-  assert.match(mslKml, /<TimeStamp><when>1970-01-01T00:00:01\.000Z<\/when><\/TimeStamp>/);
+  assert.match(mslKml, /<TimeSpan><begin>2026-06-01T12:00:01\.000Z<\/begin><end>2026-06-01T12:00:04\.000Z<\/end><\/TimeSpan>/);
+  assert.match(mslKml, /<TimeStamp><when>2026-06-01T12:00:01\.000Z<\/when><\/TimeStamp>/);
 
   const mixed: TrajectoryPoint[] = [
     { tMs: 10_000, lat: 47.0, lon: 8.0, altM: 500, altRef: 'msl' },

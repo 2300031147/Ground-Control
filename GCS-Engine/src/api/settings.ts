@@ -17,7 +17,7 @@ const preferences = z.strictObject({
   gnss: z.strictObject({ serialPath: host, baudRate: rate }),
   rtk: z.strictObject({ host, port, mountpoint: host, surveySeconds: rate, accuracyM: z.number().positive() }),
   px4Logs: z.strictObject({ autoDownload: toggle, retainLocal: toggle }),
-  remoteId: z.strictObject({ region: host, operatorLocationSource: z.enum(['gnss','fixed']) }),
+  remoteId: z.strictObject({ region: z.enum(['us','eu','uk','other']), operatorLocationSource: z.enum(['gnss','fixed']) }),
   telemetry: z.strictObject({ record: toggle, displayHz: z.number().positive().max(100), showLinkStats: toggle }),
   video: z.strictObject({ source: z.enum(['udp','rtsp','disabled']), port, lowLatency: toggle, format: z.enum(['mp4','mkv','mov']) }),
   joystick: z.strictObject({ device: host, deadband: z.number().min(0).max(1) }),

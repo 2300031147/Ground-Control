@@ -27,7 +27,10 @@ const layouts: Record<string, Layout> = {
   '4/1': { motors: [1, 2, 3, 4, 5, 6, 7, 8], testByMotor: [1, 7, 5, 3, 8, 2, 4, 6], positionsByTest: ['Front right upper', 'Front right lower', 'Rear right upper', 'Rear right lower', 'Rear left upper', 'Rear left lower', 'Front left upper', 'Front left lower'], ccw: [2, 4, 6, 8] },
   '5/0': { motors: [1, 2, 3, 4, 5, 6], testByMotor: [2, 5, 6, 4, 1, 3], positionsByTest: ['Front right top', 'Front right bottom', 'Rear top', 'Rear bottom', 'Front left top', 'Front left bottom'], ccw: [1, 3, 6] },
   '5/10': { motors: [1, 2, 3, 4, 5, 6], testByMotor: [1, 2, 3, 4, 5, 6], positionsByTest: ['Front right top', 'Front right bottom', 'Rear top', 'Rear bottom', 'Front left top', 'Front left bottom'], ccw: [2, 4, 6] },
-  '5/11': { motors: [1, 2, 3, 4, 5, 6], testByMotor: [1, 3, 5, 2, 4, 6], positionsByTest: ['Rear top', 'Rear bottom', 'Front right top', 'Front right bottom', 'Front left top', 'Front left bottom'], ccw: [1, 2, 3] },
+  // AP_MotorsMatrix.cpp (Copter-4.6.3) MOTOR_FRAME_TYPE_Y6F:
+  // M1 rear top CCW (test 3), M2 front right top CCW (test 1), M3 front left top CCW (test 5),
+  // M4 rear bottom CW (test 4), M5 front right bottom CW (test 2), M6 front left bottom CW (test 6).
+  '5/11': { motors: [1, 2, 3, 4, 5, 6], testByMotor: [3, 1, 5, 4, 2, 6], positionsByTest: ['Front right top', 'Front right bottom', 'Rear top', 'Rear bottom', 'Front left top', 'Front left bottom'], ccw: [1, 2, 3] },
   '7/0': { motors: [1, 2, 4], testByMotor: [1, 4, 2], positionsByTest: ['Front right', 'Rear', '', 'Front left'], ccw: null },
   '9/0': { motors: [5, 6], testByMotor: [5, 6], positionsByTest: ['', '', '', '', 'Motor 5 (CCW)', 'Motor 6 (CW)'], ccw: [5] },
 };
@@ -136,7 +139,7 @@ export function identificationPlan(g: GcsBackendApi, key: VehicleKey) {
   requireEvidence(!g.calibration.listSessions(key).some((s) => s.endedAtMs === null), 'Finish calibration first');
   const px = v.identity.firmwareFamily === 'px4';
   requireEvidence(
-    (px || v.identity.firmwareFamily === 'ardupilot') && [2, 13, 14, 29, 35].includes(v.identity.mavType),
+    (px || v.identity.firmwareFamily === 'ardupilot') && [2, 3, 13, 14, 15, 29, 35].includes(v.identity.mavType),
     'Select a supported multicopter',
   );
   const params = g.parameters.listParameters(key);

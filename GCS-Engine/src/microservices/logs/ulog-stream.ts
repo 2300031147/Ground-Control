@@ -278,7 +278,11 @@ export class UlogStreamMicroservice implements ManagedService {
     if (packet.msgName === 'LOGGING_DATA_ACKED') {
       session.ackedSeq = wireSeq;
       await this.router
-        .sendMessage(session.linkId, 'LOGGING_ACK', { sequence: wireSeq })
+        .sendMessage(session.linkId, 'LOGGING_ACK', {
+          target_system: session.targetSystem,
+          target_component: session.targetComponent,
+          sequence: wireSeq,
+        })
         .catch(() => undefined);
     }
   }

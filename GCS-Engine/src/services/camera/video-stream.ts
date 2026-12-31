@@ -21,6 +21,9 @@ export interface VideoStreamSession {
   outputPath: string;
   startedAtMs: number;
   active: boolean;
+  vehicleKey?: string;
+  componentId?: number;
+  streamId?: number;
 }
 
 /**
@@ -33,10 +36,14 @@ export class VideoStreamService implements ManagedService {
 
   constructor(private readonly folder='./recordings') {}
   listRecordings(){return [...this.activeRecordings.values()].map(({info})=>({...info}));}
-  async record(uri:string,format:'mp4'|'mov'|'mkv'){
-    await mkdir(this.folder,{recursive:true});
-    if(this.activeRecordings.size>=4)throw new GcsError('CONFLICT','Recording limit reached');
-    return this.startStreamRecording(uri,join(this.folder,crypto.randomUUID()+'.'+format));
+  async record(
+    uri: string,
+    format: 'mp4' | 'mov' | 'mkv',
+    meta?: { vehicleKey?: string; componentId?: number; streamId?: number },
+  ) {
+    await mkdir(this.folder, { recursive: true });
+    if (this.activeRecordings.size >= 4) throw new GcsError('CONFLICT', 'Recording limit reached');
+    return this.startStreamRecording(uri, join(this.folder, crypto.randomUUID() + '.' + format), meta);
   }
   async snapshot(uri:string){
     const {stdout}=await promisify(execFile)('ffmpeg',['-nostdin','-v','error',...this.protocolArgs(uri),
@@ -130,7 +137,11 @@ export class VideoStreamService implements ManagedService {
     return /^(udp|rtsp):/.test(uri)?['-protocol_whitelist','udp,rtp,tcp,rtsp']:[];
   }
 
-  startStreamRecording(uri: string, outputPath: string, opts?: { extraInputArgs?: string[] }): VideoStreamSession {
+  startStreamRecording(
+    uri: string,
+    outputPath: string,
+    opts?: { extraInputArgs?: string[]; vehicleKey?: string; componentId?: number; streamId?: number },
+  ): VideoStreamSession {
     const id = crypto.randomUUID();
     const args = [
       '-n', ...this.protocolArgs(uri),
@@ -148,6 +159,9 @@ export class VideoStreamService implements ManagedService {
       outputPath,
       startedAtMs: Date.now(),
       active: true,
+      ...(opts?.vehicleKey ? { vehicleKey: opts.vehicleKey } : {}),
+      ...(opts?.componentId !== undefined ? { componentId: opts.componentId } : {}),
+      ...(opts?.streamId !== undefined ? { streamId: opts.streamId } : {}),
     };
 
     proc.stderr?.resume();

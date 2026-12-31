@@ -138,6 +138,20 @@ export function InterruptedSessionRecovery({ session: s }: { session: InstallSes
       return `Identity: ${parsed.value.identityStatus}. Recommended: ${parsed.value.action}.`;
     });
 
+  const probeGenRef = React.useRef(0);
+  const probeAbortRef = React.useRef<AbortController | null>(null);
+  React.useEffect(() => {
+    probeGenRef.current += 1;
+    probeAbortRef.current?.abort();
+    probeAbortRef.current = null;
+    setProbeConfirmed(false);
+    setProbeNote('');
+  }, [probePort, presented]);
+  React.useEffect(() => () => {
+    probeGenRef.current += 1;
+    probeAbortRef.current?.abort();
+  }, []);
+
   const probe = () =>
     run(async () => {
       setProbeConfirmed(false);
@@ -147,13 +161,20 @@ export function InterruptedSessionRecovery({ session: s }: { session: InstallSes
         setProbeNote('This session recorded no firmware version/target to compare against. Use telemetry verification or clear the record after inspection below.');
         return 'No expected version/target recorded in this session.';
       }
+      probeAbortRef.current?.abort();
+      const abort = new AbortController();
+      probeAbortRef.current = abort;
+      const gen = ++probeGenRef.current;
+      const targetPort = probePort;
+      const stale = () => gen !== probeGenRef.current || abort.signal.aborted;
       if (s.stack === 'inav') {
         const res = parseInavProbeResponse(await post<unknown>('firmware/fpv/inav-probe', {
-          port: probePort,
+          port: targetPort,
           expectedVersion: s.firmwareVersion,
           expectedTarget: s.target,
           ...(s.boardId ? { expectedBoardId: String(s.boardId) } : {}),
         }));
+        if (stale()) return 'Discarded stale probe result after port or selection change.';
         const outcome = evaluateInavStartupOutcome(res, {
           version: s.firmwareVersion,
           target: s.target,
@@ -167,12 +188,13 @@ export function InterruptedSessionRecovery({ session: s }: { session: InstallSes
         return outcome.firmware.headline;
       }
       const res = parseMspStartupProbeResponse(await post<unknown>('firmware/fpv/msp-probe', {
-        port: probePort,
+        port: targetPort,
         expectedVariant: expectedVariantForStack('betaflight'),
         expectedVersion: s.firmwareVersion,
         expectedTarget: s.target,
         ...(s.boardId ? { expectedBoardId: String(s.boardId) } : {}),
       }));
+      if (stale()) return 'Discarded stale probe result after port or selection change.';
       const outcome = evaluateMspStartupOutcome(res, {
         stack: 'betaflight',
         version: s.firmwareVersion,

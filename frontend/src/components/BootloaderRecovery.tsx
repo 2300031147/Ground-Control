@@ -718,6 +718,10 @@ export default function BootloaderRecovery({
     try {
       await postMandatory(() => post('firmware/install-sessions/phase', {
         sessionId: installSessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
+        bootRequested: restart.bootRequested,
+        bootAcknowledged: restart.bootAcknowledged,
+        rebootOutcome: restart.outcome,
+        ...(restart.bootError ? { bootError: restart.bootError } : {}),
       }), { label: 'Bootloader DFU readback verification' });
     } catch (recordError) {
       setUnrecordedReadback({
@@ -725,6 +729,10 @@ export default function BootloaderRecovery({
         retry: async () => {
           await postMandatory(() => post('firmware/install-sessions/phase', {
             sessionId: installSessionId, phase: 'restart-requested', verificationStatus: 'flash-readback-verified',
+            bootRequested: restart.bootRequested,
+            bootAcknowledged: restart.bootAcknowledged,
+            rebootOutcome: restart.outcome,
+            ...(restart.bootError ? { bootError: restart.bootError } : {}),
           }), { label: 'Bootloader DFU readback verification retry' });
           setUnrecordedReadback(undefined);
           finishRecorded();

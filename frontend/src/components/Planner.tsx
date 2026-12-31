@@ -698,7 +698,8 @@ export default function Planner({
           : shape === 'circular'
             ? (computePatternGrid({
                 shape: 'circular', points, altitudeM: Number(altitudeM) || 50, spacingM: Number(spacingM) || 20,
-                headingDeg: 0, widthM: Number(widthM) || 60, bottomM: 0, turnaroundM: 0, triggerM: 0,
+                headingDeg: Number(headingDeg) || 0, widthM: Number(widthM) || 60, bottomM: 0, turnaroundM: 0,
+                triggerM: Number(advanced.triggerM) || 0,
                 structureOffsetM: 10, crossGrid: false, rotateEntry: 0, direction: circularDirection,
               }) as unknown as Fields)
             : await station('plans/pattern', { kind: shape, ...spec[shape as keyof typeof spec] }),

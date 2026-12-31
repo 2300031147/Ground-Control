@@ -12,8 +12,10 @@ export function normalizePower(session: VehicleSession, pkt: ParsedMavlinkPacket
       const id = Number(f.id ?? 0);
       const rawVolts = Array.isArray(f.voltages) ? (f.voltages as number[]) : [];
       const extra = Array.isArray(f.voltages_ext) ? (f.voltages_ext as number[]) : [];
-      const cells = [...rawVolts,...extra].filter((v) => v > 0 && v < 65535).map((v) => v * 1e-3);
-      const totalV = cells.length > 0 ? cells.reduce((a, b) => a + b, 0) : null;
+      const rawCells = [...rawVolts,...extra].filter((v) => v > 0 && v < 65535).map((v) => v * 1e-3);
+      // Some autopilots send whole-pack voltage in voltages[0] alone; never expose it as one cell.
+      const cells = rawCells.length === 1 && rawCells[0]! > 4.5 ? [] : rawCells;
+      const totalV = rawCells.length > 0 ? rawCells.reduce((a, b) => a + b, 0) : null;
       const curRaw = validOrNull(f.current_battery, -1);
       const consumed = validOrNull(f.current_consumed, -1);
       const rem = validOrNull(f.battery_remaining, -1);

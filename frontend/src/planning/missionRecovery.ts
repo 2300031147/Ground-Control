@@ -32,6 +32,8 @@ export interface MissionRecoverySnapshot {
   executedCommandDetails?: ExecutedMissionCommand[];
   cameraTriggering: 'unknown' | 'off' | 'interval' | 'distance';
   surveyActive: boolean;
+  /** Verified unique physical hardware UID when reported by the controller. */
+  hardwareUid?: string | null;
 }
 
 export interface ReconnectEvidence {
@@ -40,6 +42,8 @@ export interface ReconnectEvidence {
   vehicleKey?: string;
   /** Explicit opt-in for prior-session recovery on the same vehicle key (still requires mission hash + progress reconciliation). */
   allowPriorSessionForVehicle?: boolean;
+  /** Verified unique physical hardware UID of the currently connected controller, when available. */
+  hardwareUid?: string | null;
   missionItemsHash: string | null;
   currentSeq: number | null;
   landedOrDisarmed: boolean;
@@ -147,6 +151,24 @@ export function reconstructCameraState(
       } else {
         cameraTriggering = 'unknown';
       }
+    } else if (cmd === 214) {
+      // MAV_CMD_DO_SET_CAM_TRIGG_INTERVAL: param1 = camera trigger interval (s), 0 stops triggering.
+      if (isIdOnly) {
+        cameraTriggering = 'interval';
+        surveyActive = true;
+      } else if (typeof entry.param1 === 'number' && Number.isFinite(entry.param1)) {
+        if (entry.param1 === 0) {
+          cameraTriggering = 'off';
+          surveyActive = false;
+        } else if (entry.param1 > 0) {
+          cameraTriggering = 'interval';
+          surveyActive = true;
+        } else {
+          cameraTriggering = 'unknown';
+        }
+      } else {
+        cameraTriggering = 'unknown';
+      }
     } else if (cmd === 2000) {
       if (isIdOnly) {
         cameraTriggering = 'interval';
@@ -161,6 +183,8 @@ export function reconstructCameraState(
         } else if (intervalS === 0 && totalImages !== null && totalImages > 1) {
           cameraTriggering = 'interval';
           surveyActive = true;
+        } else if (intervalS === 0 && totalImages === null) {
+          cameraTriggering = 'unknown';
         } else if (intervalS === null || intervalS > 0 || totalImages === 0 || totalImages === -1) {
           cameraTriggering = 'interval';
           surveyActive = true;
@@ -188,6 +212,10 @@ export function assessResume(
     snapshot.vehicleKey === evidence.vehicleKey;
   if (!sameSession && !sameVehiclePriorSession)
     return { outcome: 'blocked', reason: 'Saved progress belongs to a different controller session.' };
+  if (sameVehiclePriorSession && snapshot.hardwareUid && evidence.hardwareUid && snapshot.hardwareUid !== evidence.hardwareUid)
+    return { outcome: 'blocked', reason: 'Physical controller UID does not match the saved snapshot; resume blocked.' };
+  if (sameVehiclePriorSession && snapshot.hardwareUid && !evidence.hardwareUid)
+    return { outcome: 'blocked', reason: 'Physical controller UID unavailable; cannot verify identity against saved snapshot.' };
   if (!evidence.missionItemsHash)
     return { outcome: 'blocked', reason: 'Current onboard mission could not be read; resume is not offered without it.' };
   if (snapshot.missionItemsHash !== evidence.missionItemsHash)

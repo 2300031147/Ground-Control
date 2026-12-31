@@ -59,8 +59,8 @@ test('matching requires a fresh controller on the same USB serial and firmware s
   installed.image.version = '4.7.3-beta1';
   assert.match(status(vehicle)!.message, /mismatch/);
   // Numbered prereleases use the backend's shared normalization: exact
-  // build (with or without dash / with separators) confirms; a different
-  // build number is series-only.
+  // build (with or without dash / with separators) confirms; conflicting
+  // prerelease numbers are mismatches; unnumbered series-only reports are series-only.
   const betaVehicle = (formatted: string) => ({
     ...vehicle,
     identity: { ...vehicle.identity, firmwareVersion: { major: 4, minor: 7, patch: 3, formatted, releaseType: 'beta' } },
@@ -68,7 +68,8 @@ test('matching requires a fresh controller on the same USB serial and firmware s
   assert.match(status(betaVehicle('4.7.3-beta1'))!.message, /Running version confirmed/);
   assert.match(status(betaVehicle('4.7.3beta1'))!.message, /Running version confirmed/);
   assert.match(status(betaVehicle('4.7.3-beta.1'))!.message, /Running version confirmed/);
-  assert.match(status(betaVehicle('4.7.3-beta2'))!.message, /Release series matches/);
+  assert.match(status(betaVehicle('4.7.3-beta2'))!.message, /mismatch/);
+  assert.match(status(betaVehicle('4.7.3-beta'))!.message, /Release series matches/);
   installed.image.version = '4.7.2';
   assert.match(status(vehicle)!.message, /mismatch/);
   const radioLink = { ...installed, image: { ...installed.image, boardId: 3, version: '4.7.3',
@@ -212,14 +213,22 @@ test('rebootStatus kinds distinguish confirmed-exact, series-only and unconfirme
   assert.equal(exact.kind, 'confirmed-exact');
   assert.match(exact.message, /Running version confirmed/);
   const beta = { ...baseInstalled, image: { ...baseInstalled.image, version: '4.7.3-beta1' } };
-  const betaVehicle = {
+  const betaConflictVehicle = {
     ...vehicle,
     identity: {
       ...vehicle.identity,
       firmwareVersion: { major: 4, minor: 7, patch: 3, formatted: '4.7.3-beta2', releaseType: 'beta' },
     },
   };
-  assert.equal(rebootStatus(beta, devices, ports, [betaVehicle])!.kind, 'series-only');
+  assert.equal(rebootStatus(beta, devices, ports, [betaConflictVehicle])!.kind, 'unconfirmed');
+  const betaSeriesOnlyVehicle = {
+    ...vehicle,
+    identity: {
+      ...vehicle.identity,
+      firmwareVersion: { major: 4, minor: 7, patch: 3, formatted: '4.7.3-beta', releaseType: 'beta' },
+    },
+  };
+  assert.equal(rebootStatus(beta, devices, ports, [betaSeriesOnlyVehicle])!.kind, 'series-only');
   const mismatch = { ...baseInstalled, image: { ...baseInstalled.image, version: '4.7.4' } };
   assert.equal(rebootStatus(mismatch, devices, ports, [vehicle])!.kind, 'unconfirmed');
   // Explicit dfu marker (no recoveryKind, no channel prefix) still requires

@@ -22,6 +22,7 @@ import type { EvaluatedMspStartup, PostDfuMspContext } from '../planning/betafli
 import type { InavOutcomeClassification } from '../planning/inavStartup.ts';
 import { Section, station, useRead, useTask } from './Tools.tsx';
 import { post } from './ReleasePicker.tsx';
+import { postMandatory } from '../planning/installSessionPersistence.ts';
 import { CheckStartup, MspStartupCheck } from './firmware/FpvStartupChecks.tsx';
 import { SelectImage, ConfirmImage } from './firmware/FpvImageSelection.tsx';
 
@@ -123,7 +124,9 @@ export default function FpvFirmware({ back }: { back: () => void }) {
           throw Error('Install session creation returned an invalid response: ' + begunParsed.errors.join('; '));
         }
         installSessionId = begunParsed.value.sessionId;
-        await post('firmware/install-sessions/phase', { sessionId: installSessionId, phase: 'programming' });
+        await postMandatory(() => post('firmware/install-sessions/phase', {
+          sessionId: installSessionId, phase: 'programming',
+        }), { label: 'FPV programming phase' });
         const baselineDevices = await station('recovery/devices')
           .then((res) => parseRecoveryDevices(res))
           .catch(() => [] as Device[]);
@@ -138,7 +141,7 @@ export default function FpvFirmware({ back }: { back: () => void }) {
         // confirms the expected firmware running on this controller.
         let persistenceError: string | undefined;
         try {
-          await post('firmware/install-sessions/phase', {
+          await postMandatory(() => post('firmware/install-sessions/phase', {
             sessionId: installSessionId,
             phase: 'restart-requested',
             verificationStatus: 'flash-readback-verified',
@@ -146,7 +149,7 @@ export default function FpvFirmware({ back }: { back: () => void }) {
             bootAcknowledged: restart.bootAcknowledged,
             rebootOutcome: restart.outcome,
             ...(restart.bootError ? { bootError: restart.bootError } : {}),
-          });
+          }), { label: 'FPV readback verification' });
         } catch (persistErr) {
           persistenceError = persistErr instanceof Error ? persistErr.message : String(persistErr);
           setSessionPersistenceWarning(
@@ -190,11 +193,11 @@ export default function FpvFirmware({ back }: { back: () => void }) {
         let persistNote = '';
         if (installSessionId) {
           try {
-            await post('firmware/install-sessions/fail', {
+            await postMandatory(() => post('firmware/install-sessions/fail', {
               sessionId: installSessionId,
               error: err instanceof Error ? err.message : String(err),
               beforeErase: false,
-            });
+            }), { label: 'FPV failure state', attempts: 2 });
           } catch (persistErr) {
             const pMsg = persistErr instanceof Error ? persistErr.message : String(persistErr);
             persistNote = ` (additionally failed to persist failure state on session ${installSessionId}: ${pMsg})`;

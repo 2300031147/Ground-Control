@@ -724,12 +724,16 @@ function Signing() {
   );
 }
 
-function RemoteIdLifecycle({ id }: { id: string | null }) {
+function RemoteIdLifecycle({ id, remoteIdPrefs }: { id: string | null; remoteIdPrefs?: Fields }) {
   const { data, error } = useRead('remote-id/lifecycle', 3000),
     { run, feedback } = useTask();
+  const savedRegion = normalizeRemoteIdRegion(
+    typeof remoteIdPrefs?.remoteId?.region === 'string' ? remoteIdPrefs.remoteId.region : 'us',
+  );
+  const savedSource = remoteIdPrefs?.remoteId?.operatorLocationSource === 'fixed' ? 'fixed' : 'gnss';
   const [form, set] = useState({
-    region: 'us',
-    operatorLocationSource: 'gnss',
+    region: savedRegion,
+    operatorLocationSource: savedSource,
     operatorId: '',
     uasId: '',
     targetComponent: 236,
@@ -1153,7 +1157,7 @@ export default function Station({
             {id && tab === 'telemetry' && <Rates id={id} />}
             {id && tab === 'joystick' && <Stick id={id} settings={settings} />}
             {id && tab === 'remoteId' && <Identity id={id} remoteIdPrefs={settings} />}
-            {tab === 'remoteId' && <RemoteIdLifecycle id={id} />}
+            {tab === 'remoteId' && <RemoteIdLifecycle id={id} remoteIdPrefs={settings} />}
             {tab === 'remoteId' && <Signing />}
             {tab === 'remoteId' && <SecurityEvents />}
             {tab === 'links' && <ForwardingPanel />}

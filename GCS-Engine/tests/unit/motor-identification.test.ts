@@ -77,8 +77,17 @@ it('supports Y6 A/B/F, tri and coax layouts; missing Y6 FRAME_TYPE is rejected',
   expect(motorLayout(false, y6(0)).map((r) => r.direction)).toEqual(['CCW', 'CW', 'CCW', 'CW', 'CW', 'CCW']);
   expect(motorLayout(false, y6(10)).map((r) => r.test)).toEqual([1, 2, 3, 4, 5, 6]);
   expect(motorLayout(false, y6(10)).map((r) => r.direction)).toEqual(['CW', 'CCW', 'CW', 'CCW', 'CW', 'CCW']);
-  expect(motorLayout(false, y6(11)).map((r) => r.test)).toEqual([1, 3, 5, 2, 4, 6]);
-  expect(motorLayout(false, y6(11)).map((r) => r.direction)).toEqual(['CCW', 'CCW', 'CCW', 'CW', 'CW', 'CW']);
+  const y6fRows = motorLayout(false, y6(11));
+  expect(y6fRows.map((r) => r.test)).toEqual([3, 1, 5, 4, 2, 6]);
+  expect(y6fRows.map((r) => r.position)).toEqual([
+    'Rear top',
+    'Front right top',
+    'Front left top',
+    'Rear bottom',
+    'Front right bottom',
+    'Front left bottom',
+  ]);
+  expect(y6fRows.map((r) => r.direction)).toEqual(['CCW', 'CCW', 'CCW', 'CW', 'CW', 'CW']);
   expect(() => motorLayout(false, { ...y6(0), FRAME_TYPE: undefined as unknown as number })).toThrow();
 
   const tri = { FRAME_CLASS: 7, FRAME_TYPE: 0, SERVO1_FUNCTION: 33, SERVO2_FUNCTION: 34, SERVO4_FUNCTION: 36 };

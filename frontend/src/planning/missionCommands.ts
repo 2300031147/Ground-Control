@@ -235,7 +235,7 @@ export const MISSION_COMMANDS: readonly CommandMeta[] = [
     description: 'Set a relay output instance on/off.',
     families: ['ardupilot'], vehicleKinds: AIR,
     params: [
-      { index: 1, name: 'Instance', integer: true, min: 1, max: 16, required: true },
+      { index: 1, name: 'Instance', integer: true, min: 0, max: 15, required: true },
       { index: 2, name: 'Setting', integer: true, min: 0, max: 1, required: true },
     ],
   },
@@ -244,7 +244,7 @@ export const MISSION_COMMANDS: readonly CommandMeta[] = [
     description: 'Toggle a relay N times with a period.',
     families: ['ardupilot'], vehicleKinds: AIR,
     params: [
-      { index: 1, name: 'Instance', integer: true, min: 1, max: 16, required: true },
+      { index: 1, name: 'Instance', integer: true, min: 0, max: 15, required: true },
       { index: 2, name: 'Count', integer: true, min: 1, max: 1000, required: true },
       { index: 3, name: 'Time', unit: 's', min: 0.01, max: 3600, required: true },
     ],
@@ -300,7 +300,7 @@ export const MISSION_COMMANDS: readonly CommandMeta[] = [
     description: 'Trigger camera every N metres.',
     families: BOTH, vehicleKinds: AIR,
     params: [
-      { index: 1, name: 'Distance', unit: 'm', min: 0.1, max: 100000, required: true },
+      { index: 1, name: 'Distance', unit: 'm', min: 0, max: 100000, required: true },
       { index: 2, name: 'Shutter integration', unit: 'ms', min: 0, max: 10000 },
       { index: 3, name: 'Trigger immediately (bool)', integer: true, min: 0, max: 1 },
       { index: 4, name: 'Target camera id', integer: true, min: 0, max: 255 },

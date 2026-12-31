@@ -126,8 +126,20 @@ export default function App() {
       descentMS: 2,
     },
   });
-  const [draft, setDraft] = useState(emptyPlan);
+  const [draftsByVehicle, setDraftsByVehicle] = useState<Record<string, ReturnType<typeof emptyPlan>>>({});
   const id = online ? activeVehicleKey : null;
+  const draftKey = id ?? '__offline__';
+  const draft = draftsByVehicle[draftKey] ?? emptyPlan();
+  const setDraft = useCallback(
+    (next: ReturnType<typeof emptyPlan> | ((prev: ReturnType<typeof emptyPlan>) => ReturnType<typeof emptyPlan>)) => {
+      setDraftsByVehicle((prev) => {
+        const currentDraft = prev[draftKey] ?? emptyPlan();
+        const resolved = typeof next === 'function' ? next(currentDraft) : next;
+        return { ...prev, [draftKey]: resolved };
+      });
+    },
+    [draftKey],
+  );
   const sessionKey = vehicleSessionKey(id, activeVehicle?.firstSeenAtMs);
   const [logFolder, selectLogFolder] = useState<{
     id: string;

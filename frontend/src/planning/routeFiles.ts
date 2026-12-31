@@ -217,16 +217,40 @@ export function routeExport(
     shp.setFloat64(164 + 16 * j, y, true);
     shp.setFloat64(172 + 16 * n + 8 * j, z, true);
   });
-  // DBF III with ID (N) and NAME (C,32) fields so the route name survives
-  // in tools that read the .dbf; other attributes are reported as losses.
+  // DBF III with ID (N), NAME (C,32), and sanitized custom attribute columns (C, up to 254).
+  const extraAttrs = Object.entries(meta?.attributes ?? {}).filter(
+    ([k, v]) => k.toUpperCase() !== 'ID' && k.toUpperCase() !== 'NAME' && v !== undefined && v !== null,
+  );
+  const usedNames = new Set(['ID', 'NAME']);
+  const attrFields = extraAttrs.map(([rawKey, rawVal]) => {
+    const base = rawKey.toUpperCase().replace(/[^A-Z0-9_]/g, '_').slice(0, 10) || 'ATTR';
+    let name = base;
+    let suffix = 1;
+    while (usedNames.has(name)) {
+      const tail = String(suffix++);
+      name = base.slice(0, 10 - tail.length) + tail;
+    }
+    usedNames.add(name);
+    const value = String(rawVal).slice(0, 254);
+    const len = Math.max(1, Math.min(254, value.length));
+    return { name, type: 67, len, value };
+  });
   const dbfFields = [
-    { name: 'ID', type: 78, len: 1 },
-    { name: 'NAME', type: 67, len: 32 },
+    { name: 'ID', type: 78, len: 1, value: '1' },
+    { name: 'NAME', type: 67, len: 32, value: meta?.name ? meta.name.slice(0, 32) : '' },
+    ...attrFields,
   ];
   const dbfHeaderLen = 32 + 32 * dbfFields.length + 1;
   const dbfRecordLen = 1 + dbfFields.reduce((sum, f) => sum + f.len, 0);
   const dbf = new Uint8Array(dbfHeaderLen + dbfRecordLen + 1);
-  dbf.set([3, 100, 1, 1, 1, 0, 0, 0, 65 + dbfHeaderLen, 0, dbfRecordLen, 0]);
+  dbf[0] = 3;
+  dbf[1] = 100;
+  dbf[2] = 1;
+  dbf[3] = 1;
+  dbf[4] = 1;
+  const dbfView = new DataView(dbf.buffer);
+  dbfView.setUint16(8, dbfHeaderLen, true);
+  dbfView.setUint16(10, dbfRecordLen, true);
   dbfFields.forEach((f, fi) => {
     const off = 32 + 32 * fi;
     dbf.set(strToU8(f.name), off);
@@ -234,11 +258,13 @@ export function routeExport(
     dbf[off + 16] = f.len;
   });
   dbf[32 + 32 * dbfFields.length] = 13;
-  const recordOff = dbfHeaderLen;
-  dbf[recordOff] = 32; // not deleted
-  dbf.set(strToU8('1'), recordOff + 1);
-  const routeName = meta?.name ? meta.name.slice(0, 32) : '';
-  dbf.set(strToU8(routeName), recordOff + 2);
+  let recPos = dbfHeaderLen;
+  dbf[recPos++] = 32; // not deleted
+  for (const f of dbfFields) {
+    const bytes = strToU8(f.value.slice(0, f.len));
+    dbf.set(bytes, recPos);
+    recPos += f.len;
+  }
   dbf[dbf.length - 1] = 26;
   const prj =
     'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]';

@@ -102,7 +102,7 @@ export class DroneCanNodeRegistry {
   } = {}): {
     directSlcan: 'available' | 'unavailable';
     autopilotMediated: 'available' | 'unavailable';
-    liveParameterEditing: 'unavailable';
+    liveParameterEditing: 'single-frame-only' | 'unavailable';
     note: string;
   } {
     const direct = opts.directSlcanAvailable ? 'available' : 'unavailable';
@@ -110,11 +110,11 @@ export class DroneCanNodeRegistry {
     return {
       directSlcan: direct,
       autopilotMediated: mediated,
-      liveParameterEditing: 'unavailable',
+      liveParameterEditing: direct === 'available' ? 'single-frame-only' : 'unavailable',
       note:
-        direct === 'unavailable' && mediated === 'unavailable'
-          ? 'Live DroneCAN node discovery and parameter editing routes are not wired in local-server.ts; firmware flashing uses the isolated peripheral update flow only.'
-          : 'Discovery transport active; live CAN parameter editing remains unavailable until backend routes are mounted.',
+        direct === 'available'
+          ? 'SLCAN discovery and single-frame param.GetSet endpoints are mounted (/api/dronecan/slcan/*); multi-frame param.GetSet and physical hardware testing remain pending.'
+          : 'Live DroneCAN SLCAN routes are mounted (/api/dronecan/slcan/*) when an isolated SLCAN adapter is provided; autopilot-mediated editing is unavailable.',
     };
   }
 

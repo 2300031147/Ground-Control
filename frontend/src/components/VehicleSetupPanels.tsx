@@ -619,6 +619,7 @@ function PeripheralTransportPanel() {
   const [baud, setBaud] = useState(57600);
   const [sikCurrent, setSikCurrent] = useState<Record<string, unknown> | null>(null);
   const [sikNextText, setSikNextText] = useState('');
+  const [sikRemoteText, setSikRemoteText] = useState('');
   const [sikReboot, setSikReboot] = useState(false);
   const [sikConfirmed, setSikConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -748,6 +749,7 @@ function PeripheralTransportPanel() {
       if (res.settings && typeof res.settings === 'object') {
         setSikCurrent(res.settings);
         setSikNextText(JSON.stringify(res.settings, null, 2));
+        setSikRemoteText('');
         setSikConfirmed(false);
       }
       setStatus('SiK radio configuration read.');
@@ -765,9 +767,16 @@ function PeripheralTransportPanel() {
     try {
       if (!port.trim()) throw Error('Enter the SiK radio serial port.');
       if (!sikCurrent) throw Error('Read the SiK radio configuration before applying changes.');
+      if (!sikRemoteText.trim()) {
+        throw Error('Enter the actual remote SiK radio settings JSON before applying (never assume remote matches local).');
+      }
       if (!sikConfirmed) throw Error('Confirm you verified both local and remote radio settings.');
       const next = JSON.parse(sikNextText) as Record<string, unknown>;
-      if (!confirm(`Apply SiK AT configuration to ${port.trim()}? Matching remote settings will be validated before saving.`)) {
+      const remote = JSON.parse(sikRemoteText) as Record<string, unknown>;
+      if (!remote || typeof remote !== 'object' || Array.isArray(remote)) {
+        throw Error('Remote SiK settings must be a JSON object.');
+      }
+      if (!confirm(`Apply SiK AT configuration to ${port.trim()}? Supplied remote settings will be validated against next before saving.`)) {
         setStatus('SiK apply cancelled.');
         return;
       }
@@ -778,7 +787,7 @@ function PeripheralTransportPanel() {
           baudRate: baud,
           current: sikCurrent,
           next,
-          remote: next,
+          remote,
           operatorConfirmed: true,
           rebootAfterSave: sikReboot,
           auth: authPayload(),
@@ -904,6 +913,17 @@ function PeripheralTransportPanel() {
                 onChange={(e) => setSikNextText(e.target.value)}
               />
             </label>
+            <label className="block">
+              Remote SiK radio settings JSON (required — read separately from the remote radio)
+              <textarea
+                aria-label="Remote SiK radio settings JSON"
+                rows={3}
+                placeholder='{"netId":25,"airRateBps":64000,...}'
+                className="mt-1 w-full rounded bg-slate-950/60 p-1.5 font-mono text-[10px]"
+                value={sikRemoteText}
+                onChange={(e) => setSikRemoteText(e.target.value)}
+              />
+            </label>
             <div className="flex flex-wrap items-center gap-3">
               <label>
                 <input
@@ -921,7 +941,7 @@ function PeripheralTransportPanel() {
                 />{' '}
                 Confirmed local &amp; remote compatibility
               </label>
-              <button type="button" disabled={busy || !sikConfirmed} onClick={() => void applySik()}>
+              <button type="button" disabled={busy || !sikConfirmed || !sikRemoteText.trim()} onClick={() => void applySik()}>
                 Apply SiK config (AT&amp;W)
               </button>
             </div>

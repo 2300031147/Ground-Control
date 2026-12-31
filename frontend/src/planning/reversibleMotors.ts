@@ -114,8 +114,8 @@ export function reversibleMotorGuidance(params: ParamValues): {
   const neutralPulseUs =
     typeof params['PWM_MAIN_DIS'] === 'number'
       ? params['PWM_MAIN_DIS']
-      : typeof params['MOT_SPIN_ARM'] === 'number'
-        ? undefined
+      : typeof params['MOT_PWM_MIN'] === 'number'
+        ? params['MOT_PWM_MIN']
         : undefined;
 
   const neutral = evaluateNeutralPosition({ minPulseUs, maxPulseUs, neutralPulseUs });

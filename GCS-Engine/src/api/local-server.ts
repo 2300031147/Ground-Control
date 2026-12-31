@@ -1347,7 +1347,7 @@ export class LocalApiServer {
           this.sendJson(res, 200, await transport.applyRadioConfig(body.current, body.next, {
             remote: body.remote,
             operatorConfirmed: true,
-            ...(body.rebootAfterSave !== undefined ? { rebootAfterSave: body.rebootAfterSave } : {}),
+            ...(body.rebootAfterSave !== undefined ? { reboot: body.rebootAfterSave } : {}),
           }));
         } finally {
           await transport.close().catch(() => undefined);
@@ -1510,8 +1510,18 @@ export class LocalApiServer {
       }
       if (method === 'POST' && p === '/api/remote-id/lifecycle/transmit') {
         const body = z.strictObject({ auth: z.unknown() }).parse(await this.readJsonBody(req));
-        const diagVehicleKey = this.remoteIdLifecycle.diagnostics().vehicleKey;
-        if (!diagVehicleKey) throw new GcsError('PRECONDITION_FAILED', 'Remote ID lifecycle is not running');
+        const diag = this.remoteIdLifecycle.diagnostics();
+        if (!diag.vehicleKey) throw new GcsError('PRECONDITION_FAILED', 'Remote ID lifecycle is not running');
+        const diagVehicleKey = diag.vehicleKey;
+        const vehicle = this.gcs.vehicles.listVehicles().find((v) => v.identity.vehicleKey === diagVehicleKey);
+        if (!vehicle) {
+          this.remoteIdLifecycle.stop();
+          throw new GcsError('PRECONDITION_FAILED', 'Remote ID target vehicle disconnected');
+        }
+        const liveSessionKey = `${diagVehicleKey}:${vehicle.firstSeenAtMs}`;
+        if (!this.remoteIdLifecycle.invalidateForSession(diagVehicleKey, liveSessionKey)) {
+          throw new GcsError('CONFLICT', 'Remote ID target controller session changed; restart lifecycle with consent');
+        }
         const result = await this.remoteIdLifecycle.transmit(async (config, position) => {
           await this.gcs.inputs.remoteId(diagVehicleKey, {
             auth: body.auth,
@@ -1527,6 +1537,8 @@ export class LocalApiServer {
             ...(config.idType !== undefined && config.uaType !== undefined
               ? { basic: { idType: config.idType, uaType: config.uaType, uasId: config.uasId } }
               : {}),
+            ...(config.categoryEu !== undefined ? { categoryEu: config.categoryEu } : {}),
+            ...(config.classEu !== undefined ? { classEu: config.classEu } : {}),
           });
         });
         this.sendJson(res, 200, { ...result, diagnostics: this.remoteIdLifecycle.diagnostics() });
@@ -1566,7 +1578,10 @@ export class LocalApiServer {
         const byVehicle = new Map<string, ReturnType<typeof this.redundantLinks.linksFor>>();
         for (const v of vehicles) {
           const key = v.identity.vehicleKey as VehicleKey;
-          const identity = `${v.identity.hardware?.vendorId ?? '?'}:${v.identity.hardware?.productId ?? '?'}:${v.identity.hardware?.boardVersion ?? '?'}:${v.identity.systemId}`;
+          const uidHex = this.gcs.vehicles.getHardwareIds(key).join(':');
+          // Only group links under a verified unique hardware UID; never collide
+          // two identical boards that merely share vendorId/productId/sysId.
+          const identity = uidHex ? `uid:${uidHex}` : `unverified:${key}`;
           for (const l of links.filter((x) => x.linkId === v.identity.linkId)) {
             this.redundantLinks.upsert({
               linkId: l.linkId,
@@ -1809,21 +1824,34 @@ export class LocalApiServer {
         form.append('source', body.source ?? 'aerovhyn-gcs');
         let upstream: Response;
         try {
-          upstream = await fetch(endpoint, { method: 'POST', body: form, signal: AbortSignal.timeout(120_000) });
+          upstream = await fetch(endpoint, { method: 'POST', body: form, redirect: 'manual', signal: AbortSignal.timeout(120_000) });
         } catch (err) {
           throw new GcsError('TRANSPORT_ERROR', `Flight Review upload request failed: ${err instanceof Error ? err.message : String(err)}`);
         }
+        const locationHeader = upstream.headers.get('location');
+        const resolvedLocation = locationHeader ? (() => {
+          try { return new URL(locationHeader, endpoint).toString(); } catch { return null; }
+        })() : null;
         const text = (await upstream.text()).slice(0, 1_000_000);
-        const candidates = [...text.matchAll(/https?:\/\/[^\s"'<>\\)]+/g)].map((m) => m[0].replace(/[.,;]+$/, ''));
+        const candidates = [
+          ...(resolvedLocation ? [resolvedLocation] : []),
+          ...(upstream.url && upstream.url !== endpoint ? [upstream.url] : []),
+          ...[...text.matchAll(/https?:\/\/[^\s"'<>\\)]+/g)].map((m) => m[0].replace(/[.,;]+$/, '')),
+        ];
+        const endpointHost = new URL(endpoint).host;
         const resultUrl =
+          candidates.find((u) => {
+            try { return new URL(u).host === endpointHost && /\/plot_app\b/i.test(u); } catch { return false; }
+          }) ??
           candidates.find((u) => /^https:\/\/(?:review|logs|flightreview)\.px4\.io(?:\/|$)/i.test(u)) ??
           (candidates.length === 1 ? candidates[0]! : null);
+        const isRedirectOk = upstream.status >= 300 && upstream.status < 400 && !!resolvedLocation;
         this.sendJson(res, 200, {
-          state: upstream.ok ? (resultUrl ? 'processing' : 'uploaded') : 'failed',
+          state: upstream.ok || isRedirectOk ? (resultUrl ? 'processing' : 'uploaded') : 'failed',
           httpStatus: upstream.status,
           resultUrl,
           candidateUrls: [...new Set(candidates)].slice(0, 10),
-          endpointHost: new URL(endpoint).host,
+          endpointHost,
         });
         return;
       }

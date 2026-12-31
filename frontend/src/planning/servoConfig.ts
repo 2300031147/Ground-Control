@@ -14,6 +14,8 @@ export interface ServoOutput {
   min: number | null;
   max: number | null;
   trim: number | null;
+  dis?: number | null;
+  fail?: number | null;
   reversed: boolean | null;
   presentParams: string[];
 }
@@ -67,6 +69,8 @@ export function parseServoOutputs(
       if (px[2] === 'FUNC') { out.functionId = v; out.functionName = v !== null ? (opts.functionNames?.[v] ?? null) : null; }
       else if (px[2] === 'MIN') out.min = v;
       else if (px[2] === 'MAX') out.max = v;
+      else if (px[2] === 'DIS') out.dis = v;
+      else if (px[2] === 'FAIL') out.fail = v;
     }
   }
   return [...byKey.values()].sort((a, b) => a.family.localeCompare(b.family) || a.bank.localeCompare(b.bank) || a.channel - b.channel);
@@ -97,6 +101,12 @@ export function validateServoOutputs(outputs: ServoOutput[]): ServoIssue[] {
         issues.push({ code: 'range-invalid', severity: 'error', channel: o.channel, message: `${label}: MIN (${o.min}) must be < MAX (${o.max}).` });
       if (o.family === 'ardupilot' && o.trim !== null && o.min !== null && o.max !== null && (o.trim < o.min || o.trim > o.max))
         issues.push({ code: 'trim-out-of-range', severity: 'error', channel: o.channel, message: `${label}: TRIM (${o.trim}) outside [MIN ${o.min}, MAX ${o.max}].` });
+      if (o.family === 'px4' && o.min !== null && o.max !== null) {
+        if (typeof o.dis === 'number' && (o.dis < o.min || o.dis > o.max) && o.dis !== 0)
+          issues.push({ code: 'dis-out-of-range', severity: 'warning', channel: o.channel, message: `${label}: DIS (${o.dis}) outside [MIN ${o.min}, MAX ${o.max}].` });
+        if (typeof o.fail === 'number' && (o.fail < o.min || o.fail > o.max) && o.fail !== -1)
+          issues.push({ code: 'fail-out-of-range', severity: 'warning', channel: o.channel, message: `${label}: FAIL (${o.fail}) outside [MIN ${o.min}, MAX ${o.max}].` });
+      }
       if (o.reversed !== null && o.family !== 'ardupilot')
         issues.push({ code: 'reversal-unsupported-family', severity: 'warning', channel: o.channel, message: `${label}: reversal flag not modelled for this family.` });
     }

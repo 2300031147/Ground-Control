@@ -130,6 +130,7 @@ export interface ConnectionService {
 export interface VehicleService {
   listVehicles(): VehicleSummary[];
   getVehicle(vehicleKey: VehicleKey): VehicleSummary;
+  getHardwareIds(vehicleKey: VehicleKey): string[];
   getActiveVehicle(): VehicleSummary | null;
   setActiveVehicle(vehicleKey: VehicleKey): VehicleSummary;
   trustVehicle(vehicleKey: VehicleKey, trusted: boolean): void;
@@ -361,8 +362,12 @@ export function createGcsEngine(
     async (detected) => {
       if (detected.family !== 'ardupilot') return null;
       if (!['Copter', 'Plane', 'Rover', 'Sub'].includes(detected.vehicle)) return null;
+      // fetchCatalog requires bare major.minor.patch; only allow official releases (never substitute prereleases).
+      const match = /^(\d{1,2}\.\d{1,2}\.\d{1,2})(?:-official)?$/.exec(detected.version.trim());
+      if (!match) return null;
+      const bareVersion = match[1]!;
       const { xml, source } = await fetchCatalog(
-        detected.version,
+        bareVersion,
         detected.vehicle as 'Copter' | 'Plane' | 'Rover' | 'Sub',
       );
       const parsed = parseParameterXmlCatalog(xml);
@@ -459,6 +464,7 @@ export function createGcsEngine(
       const loss = router.getPacketLossEstimate(s.identity.linkId, s.identity.systemId, s.identity.componentId);
       return s.summary({ received: loss.received, lossPct: loss.lossPct });
     },
+    getHardwareIds: (key) => [...vehicles.getSession(key).hardwareIds.values()].filter(Boolean).sort(),
     getActiveVehicle: () => vehicles.getActiveVehicle(),
     setActiveVehicle: (key) => vehicles.setActiveVehicle(key),
     trustVehicle: (key, trusted) => vehicles.setVehicleTrust(key, trusted),

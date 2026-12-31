@@ -103,7 +103,7 @@ export interface InavProbeResult {
 export const inavProbeSchema = z.strictObject({
   port: z.string().min(1).max(256),
   baudRate: z.number().int().min(9600).max(921600).default(115200),
-  expectedVersion: z.string().regex(/^\d+\.\d+\.\d+$/).optional(),
+  expectedVersion: z.string().regex(/^\d+\.\d+\.\d+(?:\.\d+|[-+][0-9A-Za-z.-]+)?$/).optional(),
   expectedTarget: z.string().regex(/^[A-Z0-9][A-Z0-9_-]{2,63}$/i).optional(),
   expectedBoardId: z.string().regex(/^[A-Z0-9]{4}$/i).optional(),
   // INAV MSP_BOARD_INFO does not report a manufacturer string; this is accepted as
