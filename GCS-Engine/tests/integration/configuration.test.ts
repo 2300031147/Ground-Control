@@ -77,6 +77,43 @@ describe('Vehicle configuration', () => {
     });
   });
 
+  it('gates CompassMot behind motor authorization, records COMPASSMOT_STATUS and requires samples to complete', async () => {
+    const sim = createArduPilotSimulator({ sysId: 1, params: [{ name: 'COMPASSMOT_ENABLE', value: 1, type: 2 }] });
+    await run(sim, async gcs => {
+      gcs.vehicles.trustVehicle(key, true);
+      await expect(gcs.calibration.startCalibration(key, 'compassmot', auth)).rejects.toThrow(/motor authorization/);
+      await expect(gcs.calibration.startCalibration(key, 'compassmot', auth, { motorsAuthorized: true })).rejects.toThrow(/motor authorization/);
+      const session = await gcs.calibration.startCalibration(key, 'compassmot', auth,
+        { motorsAuthorized: true, propellersRemoved: true });
+      expect(session.state).toBe('WaitingForOperatorConfirmation');
+      expect(session.pendingOperatorAction).toBe('confirm_compassmot_running');
+      expect(sim.receivedCommands).toHaveLength(0);
+      await gcs.calibration.confirmOperatorAction(session.sessionId, 'confirm_compassmot_running');
+      expect(gcs.calibration.getCalibrationSession(session.sessionId).pendingOperatorAction)
+        .toBe('confirm_compassmot_complete');
+      await expect(gcs.calibration.confirmOperatorAction(session.sessionId, 'confirm_compassmot_complete'))
+        .rejects.toThrow(/COMPASSMOT_STATUS/);
+      sim.sendMessage('COMPASSMOT_STATUS', {
+        current: 3.5, CompensationX: 10, CompensationY: -4, CompensationZ: 2, throttle: 400, interference: 12,
+      });
+      await pause(70);
+      // Task 027: a single sample is insufficient to confirm completion.
+      await expect(gcs.calibration.confirmOperatorAction(session.sessionId, 'confirm_compassmot_complete'))
+        .rejects.toThrow(/1\/5 minimum/);
+      for (let i = 0; i < 4; i++) {
+        sim.sendMessage('COMPASSMOT_STATUS', {
+          current: 3.5, CompensationX: 10, CompensationY: -4, CompensationZ: 2, throttle: 400, interference: 12,
+        });
+      }
+      await pause(120);
+      const view = gcs.calibration.getCalibrationSession(session.sessionId);
+      expect(view.compassMotSamples).toBe(5);
+      expect(view.compassMotLatest).toMatchObject({ current: 3.5, throttle: 400, interference: 12 });
+      const done = await gcs.calibration.confirmOperatorAction(session.sessionId, 'confirm_compassmot_complete');
+      expect(done.state).toBe('Completed');
+    }, true);
+  });
+
   it('requires matching PX4 completion text after command acceptance', async () => {
     const sim = createPx4Simulator({ sysId: 1 });
     await run(sim, async ({ calibration }) => {

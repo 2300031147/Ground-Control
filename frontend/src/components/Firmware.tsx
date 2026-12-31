@@ -1,13 +1,12 @@
 import {PeripheralFirmware} from './PeripheralFirmware.tsx';
+import { ApiError } from '../api/http.ts';
 import React, { useState, useRef, useEffect } from 'react';
 import type { Vehicle } from '../contracts.ts';
-import { detectTarget, firmwareRestriction, vehicleFamily } from '../planning/firmwareTargets.ts';
+import { detectTarget, vehicleFamily } from '../planning/firmwareTargets.ts';
 import { directUsb } from '../planning/firmwareReview.ts';
 import {
   FIRMWARE_VERIFICATION_LABELS,
-  isStartupConfirmedStatus,
   parseFirmwareVerificationResponse,
-  radioLinkMatches,
   type FirmwareVerificationOutcome,
   restartNotice,
   rebootStatus,
@@ -18,7 +17,6 @@ import {
   type Review,
   type Probe,
   type Installed,
-  type Stack,
 } from '../planning/firmwareUpdate.ts';
 import { ControllerBackup } from './FirmwareSteps.tsx';
 import {
@@ -26,6 +24,10 @@ import {
   matchController,
 } from '../planning/controllerIdentity.ts';
 import type { Restart } from '../planning/dfuse.ts';
+import {
+  parseParameterBackups, parseRecoveryDevice, parseRecoveryDevices, parseRestorationReport, parseRestorePlan,
+  type ParameterBackupSummary, type RestorationReport, type RestorePlan,
+} from '../planning/firmwareContracts.ts';
 import { Section, auth, useRead, useTask, station, vehicle } from './Tools.tsx';
 import ManualFirmware from './ManualFirmware.tsx';
 import FpvFirmware from './FpvFirmware.tsx';
@@ -35,25 +37,13 @@ import BootloaderRecovery, { type RestoredBootloaderHandoff } from './Bootloader
 import { ReleasePicker, post } from './ReleasePicker.tsx';
 import { RadioLinkPicker } from './RadioLinkPicker.tsx';
 import './firmware.css';
+import {
+  FIRMWARE_STEPS, assertInstallResult, blockedReason, deviceKey, duplicatedSerialNumbers,
+  errorMessage, needsFamilyChangeConfirm, restoreAliasSerials, serialConfirmCandidates,
+  type Session, type Stage,
+} from './firmware/guidedFirmwareLogic.ts';
 
-interface Session {
-  id: string;
-  device: Device;
-  reported?: number;
-  stack: Stack;
-  family: string;
-  currentVersion?: string;
-  radioLink: boolean;
-  autoReboot?: AutoRebootInfo;
-  startedAt: number;
-  /** Engine backup captured automatically before bootloader entry, when a running vehicle was connected. */
-  preUpdateBackupId?: string;
-  /** Vehicle key the pre-update backup was captured under (for session binding after execute). */
-  backupVehicleKey?: string;
-}
-type Stage = { image: Package; review: Review; action: 'offer' | 'reinstall' | 'update' };
-const steps = ['Connect', 'Choose', 'Review', 'Install'];
-const message = (e: unknown) => (e instanceof Error ? e.message : 'Operation failed');
+const message = errorMessage;
 const cancel = (session: string) => post('recovery/cancel', { session });
 export default function Firmware({ controller }: { controller: Vehicle | null | undefined }) {
   const [mode, setMode] = useState<'guided' | 'manual' | 'fpv' | 'bootloader' | 'dfu-recovery'>('guided');
@@ -127,10 +117,10 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
   const [ambiguousIdentity, setAmbiguousIdentity] = useState<{ candidates: Device[]; reason: string } | null>(null);
   const [backupFailed, setBackupFailed] = useState('');
   const [backupAck, setBackupAck] = useState(false);
-  const [restorePlan, setRestorePlan] = useState<any>(null);
+  const [restorePlan, setRestorePlan] = useState<RestorePlan | null>(null);
   const [restoreSelected, setRestoreSelected] = useState<string[]>([]);
   const [restoreConfirmed, setRestoreConfirmed] = useState(false);
-  const [restoreReport, setRestoreReport] = useState<any>(null);
+  const [restoreReport, setRestoreReport] = useState<RestorationReport | null>(null);
   const [restoreBlank, setRestoreBlank] = useState(false);
   const [chosenPort, setChosenPort] = useState('');
   const [identityConfirmed, setIdentityConfirmed] = useState(false);
@@ -140,8 +130,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
   const [approved, approve] = useState(false);
   const [changeAccepted, acceptChange] = useState(false);
   const currentFamily = session?.family || probe?.radioLink?.installed?.family;
-  const familyChange = stage && currentFamily && stage.image.stack === 'ardupilot' &&
-    stage.image.family !== 'Custom' && currentFamily !== stage.image.family;
+  const familyChange = needsFamilyChangeConfirm(stage, currentFamily);
   const confirmChange = familyChange && !changeAccepted;
   const [work, working] = useState('');
   const [error, warn] = useState('');
@@ -151,7 +140,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
   const active = useRef('');
   const executing = useRef(false);
   const ports: Device[] = (devices.data?.devices ?? []).filter(directUsb);
-  const keyOf = (d: Device) => JSON.stringify([d.path, d.vendorId, d.productId, d.serialNumber]);
+  const keyOf = deviceKey;
   useEffect(() => {
     if (!restored) return;
     select(keyOf(restored.device));
@@ -161,9 +150,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
   const device =
     ports.find((d) => keyOf(d) === selected) ?? (!selected && ports.length === 1 ? ports[0] : undefined);
   // Identical controllers can share a USB serial; never auto-select between them.
-  const duplicatedSerials = new Set(
-    ports.filter((d) => ports.some((o) => o !== d && o.serialNumber === d.serialNumber)).map((d) => d.serialNumber),
-  );
+  const duplicatedSerials = duplicatedSerialNumbers(ports);
   const linkedPath = discovery.data?.ports.find(
     (p: { linkId: string }) => p.linkId === controller?.identity.linkId,
   )?.path;
@@ -204,12 +191,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
     ? ports.find((d) => d.serialNumber === session.device.serialNumber && d.path === probe?.port)
     : undefined;
   const connected = !!probe && !!current && keyOf(current) === confirmed;
-  const blocked = probe?.radioLink
-    ? (probe.boardId !== 3 || current?.firmwareModel === 'mini-pix' || current?.firmwareModel === 'conflict' ||
-        !radioLinkMatches(current?.firmwareModel, probe.radioLink.model)
-      ? 'RadioLink identity changed. Identify the controller again.' : null)
-    : session?.radioLink ? 'RadioLink verification unavailable. Update the GCS or use RadioLink recovery.'
-      : firmwareRestriction(probe?.boardId, current);
+  const blocked = blockedReason({ probe, current, sessionRadioLink: session?.radioLink });
   const expired = stage && now >= stage.review.expires;
   const timedOut = session && !installed && status.data?.state === 'session expired' && !busy;
   const reboot =
@@ -269,7 +251,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
           if (res.confirmedSerials?.length) {
             const confirmed = res.confirmedSerials;
             finish((cur) => cur && cur.installSessionId === sessionId
-              ? { ...cur, serialAliases: [...new Set([cur.serial, ...(cur.serialAliases ?? []), ...confirmed].filter(Boolean))] as string[] }
+              ? { ...cur, serialAliases: [...new Set([cur.serial, ...(cur.serialAliases ?? []), ...confirmed].filter((x): x is string => typeof x === 'string' && x.length > 0))] }
               : cur);
           }
         } else {
@@ -290,7 +272,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
   };
   useEffect(() => {
     const sessionId = installed?.installSessionId;
-    if (!sessionId || !isStartupConfirmedStatus(reboot) || completedSessions.current.has(sessionId)) return;
+    if (!sessionId || reboot?.kind !== 'confirmed-exact' || completedSessions.current.has(sessionId)) return;
     void verifyWithBackend(sessionId).catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [installed, reboot]);
@@ -364,7 +346,8 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
           label: 'before-update',
           deviceSerial: device.serialNumber,
         });
-        preUpdateBackupId = backup.backupId as string;
+        if (typeof backup.backupId !== 'string' || !backup.backupId) throw Error('Backup response missing backupId.');
+        preUpdateBackupId = backup.backupId;
         setBackupFailed('');
       } catch (e) {
         if (!backupAck) {
@@ -463,9 +446,9 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
         if (isAuto && Date.now() >= fallbackAt) {
           setFallbackMode(true);
         }
-        const result = (await station('recovery/devices')) as { devices: Device[] };
+        const resultDevices = parseRecoveryDevices(await station('recovery/devices'));
         if (done) return;
-        const eligible = result.devices.filter(directUsb);
+        const eligible = resultDevices.filter(directUsb);
         const match = matchController(eligible, s.device, {
           mode: 're-enumeration',
           allowNewDevice: isAuto && !!s.reported,
@@ -474,7 +457,10 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
         if (match.state === 'ambiguous') {
           // Identical controllers: stop auto-probing and ask the operator to confirm
           // the exact physical port. Another identical board is never selected silently.
-          setAmbiguousIdentity({ candidates: match.candidates as Device[], reason: match.reason });
+          setAmbiguousIdentity({
+            candidates: match.candidates.flatMap((c) => { const d = parseRecoveryDevice(c); return d ? [d] : []; }),
+            reason: match.reason,
+          });
           return;
         }
         if (match.state === 'not-found') {
@@ -489,7 +475,15 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
           timer = setTimeout(() => void poll(s), 500);
           return;
         }
-        const d = match.device as Device;
+        const d = parseRecoveryDevice(match.device);
+        if (!d) {
+          if (Date.now() >= end) {
+            setFallbackMode(true);
+            throw Error('Matched controller reported no usable USB identity. Select that port directly.');
+          }
+          timer = setTimeout(() => void poll(s), 500);
+          return;
+        }
         if (match.method === 'serial' && isAuto && !detached && d.path === s.autoReboot?.initialPort && Date.now() - s.startedAt < 900) {
           // Give USB CDC a brief window to detach after the reboot command before probing the port.
           timer = setTimeout(() => void poll(s), 450);
@@ -502,7 +496,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
         return;
       } catch (e) {
         if (done) return;
-        if (message(e).includes('RadioLink recovery')) {
+        if (e instanceof ApiError && e.details?.recoveryRequired === 'radiolink') {
           warn(message(e));
           return;
         }
@@ -602,12 +596,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
         ...(stage.action === 'reinstall' && { confirmReinstall: true }),
         auth,
       });
-      if (
-        !result.crcVerified ||
-        result.boardId !== probe.boardId ||
-        (!!stage.review.externalSize && result.externalVerified !== true)
-      )
-        throw Error('Complete internal and external flash verification was not confirmed.');
+      assertInstallResult(result, stage, probe.boardId);
       active.current = '';
       const { base64, ...image } = stage.image;
       finish({ serial: probe.serial,
@@ -674,7 +663,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
         )}
       </header>
       <ol>
-        {steps.map((s, i) => (
+        {FIRMWARE_STEPS.map((s, i) => (
           <li key={s} aria-current={i === step ? 'step' : undefined}>
             {i + 1} · {s}
           </li>
@@ -1069,11 +1058,11 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
             {restartNotice(installed.restart)}
           </p>}
           <p role={restartOverdue ? 'alert' : 'status'}>
-            {reboot ??
+            {reboot?.message ??
               (restartOverdue
                 ? 'No confirmed startup. Do not fly or repeat the flash. Check the USB connection and manufacturer recovery instructions.'
                 : 'Write checksum matched. Waiting for the same controller to report its firmware version…')}
-            {isStartupConfirmedStatus(reboot) && !(backendVerified && backendVerified.sessionId === installed.installSessionId) &&
+            {reboot?.kind === 'confirmed-exact' && !(backendVerified && backendVerified.sessionId === installed.installSessionId) &&
               ' Frontend telemetry check only — awaiting backend startup confirmation before this installation is reported successful.'}
           </p>
           {!reboot && discovery.data?.enabled === false && (
@@ -1099,10 +1088,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
                   other detected serial; the backend still requires fresh
                   version/board evidence on that exact identity. */}
               {(() => {
-                const recorded = [installed.serial, ...(installed.serialAliases ?? [])].map((s) => s.toLowerCase());
-                const candidates = ports.filter(
-                  (d) => d.serialNumber && !recorded.includes(d.serialNumber.toLowerCase()),
-                );
+                const candidates = serialConfirmCandidates(ports, installed);
                 return candidates.map((c) => (
                   <button
                     key={c.path}
@@ -1117,7 +1103,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
           {(reboot || restartOverdue) && <div><button onClick={reset}>Close</button></div>}
         </Section>
       )}
-      {installed && isStartupConfirmedStatus(reboot) && backendVerified?.sessionId === installed.installSessionId && session && (
+      {installed && reboot?.kind === 'confirmed-exact' && backendVerified?.sessionId === installed.installSessionId && session && (
         <Section title="Configuration restoration">
           {restoreReport ? (
             <p role={restoreReport.complete ? 'status' : 'alert'}>
@@ -1125,7 +1111,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
               {restoreReport.counts?.restored ?? 0} · failed {restoreReport.counts?.failed ?? 0} · excluded{' '}
               {restoreReport.counts?.skippedExcluded ?? 0} · missing {restoreReport.counts?.skippedMissing ?? 0}.
               Safety backup {restoreReport.safetyBackupId}.
-              {((restoreReport.entries ?? []).filter((e: any) => e.status === 'failed') as any[]).map((e: any) => (
+              {restoreReport.entries.filter((e) => e.status === 'failed').map((e) => (
                 <span key={e.name}> Failed: {e.name} — {e.error}.</span>
               ))}
             </p>
@@ -1144,16 +1130,16 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
                 Restorable: {restorePlan.counts?.restorable ?? 0} · Unchanged: {restorePlan.counts?.unchanged ?? 0} · Excluded:{' '}
                 {restorePlan.counts?.excluded ?? 0} · Missing in current firmware: {restorePlan.counts?.['missing-in-current'] ?? 0}
               </p>
-              {(restorePlan.excluded ?? []).length > 0 && (
+              {restorePlan.excluded.length > 0 && (
                 <p>
                   Excluded (never written):{' '}
-                  {(restorePlan.excluded as any[]).map((e) => `${e.name} (${e.category}${e.reason ? ': ' + e.reason : ''})`).join('; ')}
+                  {restorePlan.excluded.map((e) => `${e.name} (${e.category}${e.reason ? ': ' + e.reason : ''})`).join('; ')}
                 </p>
               )}
               <div style={{ maxHeight: 180, overflow: 'auto' }}>
-                {(restorePlan.entries as any[])
-                  .filter((e: any) => e.status === 'restorable')
-                  .map((e: any) => (
+                {restorePlan.entries
+                  .filter((e) => e.status === 'restorable')
+                  .map((e) => (
                     <label key={e.name} className="fw-check">
                       <input
                         type="checkbox"
@@ -1186,7 +1172,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
                     backups.run(async () => {
                       const vk = controller?.identity.vehicleKey;
                       if (!vk) throw Error('Reconnect the controller so its parameters sync before restoring.');
-                      const report = await vehicle(vk, 'parameters/restore-apply', {
+                      const parsedReport = parseRestorationReport(await vehicle(vk, 'parameters/restore-apply', {
                         backupId: restorePlan.backupId,
                         selectedNames: restoreSelected,
                         revision: restorePlan.revision,
@@ -1195,7 +1181,9 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
                         deviceSerial: restorePlan.backupDeviceSerial ?? session.device.serialNumber,
                         ...(installed.installSessionId ? { installSessionId: installed.installSessionId } : {}),
                         auth,
-                      });
+                      }));
+                      if (!parsedReport.ok) throw Error('Restore response failed validation: ' + parsedReport.errors.join('; '));
+                      const report = parsedReport.value;
                       setRestoreReport(report);
                       return report.complete
                         ? `Restored ${report.counts.restored} parameters, each read-back verified.`
@@ -1240,40 +1228,41 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
                     // after a USB serial change, session.device carries
                     // the new bootloader-mode serial while the backup is
                     // stamped with the original application serial.
-                    const aliasSerials = [...new Set([
-                      appSerialRef.current,
-                      session.device.serialNumber,
-                      installed.serial,
-                      ...(installed.serialAliases ?? []),
-                    ].filter(Boolean))] as string[];
-                    let backup: any;
+                    const aliasSerials = restoreAliasSerials({
+                      appSerial: appSerialRef.current,
+                      sessionSerial: session.device.serialNumber,
+                      installed,
+                    });
+                    let backup: ParameterBackupSummary | undefined;
                     for (const serial of aliasSerials) {
-                      const list: any = await vehicle(vk, `parameters/backups?deviceSerial=${encodeURIComponent(serial)}`);
-                      backup = (list.backups as any[] | undefined)?.find((b: any) =>
+                      const list: unknown = await vehicle(vk, `parameters/backups?deviceSerial=${encodeURIComponent(serial)}`);
+                      backup = parseParameterBackups(list).find((b) =>
                         session.preUpdateBackupId ? b.backupId === session.preUpdateBackupId : true);
                       if (backup) break;
                     }
                     if (!backup && session.preUpdateBackupId) {
-                      const list: any = await vehicle(vk, 'parameters/backups');
-                      backup = (list.backups as any[] | undefined)?.find((b: any) => b.backupId === session.preUpdateBackupId);
+                      const list: unknown = await vehicle(vk, 'parameters/backups');
+                      backup = parseParameterBackups(list).find((b) => b.backupId === session.preUpdateBackupId);
                     }
                     if (!backup?.backupId) {
                       setRestoreBlank(true);
                       return 'No previous configuration backup exists for this controller.';
                     }
-                    const backupId = backup.backupId as string;
+                    const backupId = backup.backupId;
                     // Present the backup's OWN recorded serial: the backend
                     // identity gate compares it against the backup record
                     // and the verified install session's aliases.
-                    const plan: any = await vehicle(vk, 'parameters/restore-preview', {
+                    const parsedPlan = parseRestorePlan(await vehicle(vk, 'parameters/restore-preview', {
                       backupId,
                       deviceSerial: backup.deviceSerial ?? aliasSerials[0],
                       ...(installed.installSessionId ? { installSessionId: installed.installSessionId } : {}),
-                    });
+                    }));
+                    if (!parsedPlan.ok) throw Error('Restore preview failed validation: ' + parsedPlan.errors.join('; '));
+                    const plan = parsedPlan.value;
                     setRestorePlan(plan);
                     setRestoreConfirmed(false);
                     setRestoreSelected(
-                      (plan.entries as any[]).filter((e: any) => e.status === 'restorable').map((e: any) => e.name),
+                      plan.entries.filter((e) => e.status === 'restorable').map((e) => e.name),
                     );
                     return 'Restoration preview ready — review differences and exclusions before applying.';
                   })

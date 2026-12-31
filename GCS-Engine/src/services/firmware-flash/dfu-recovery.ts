@@ -3,7 +3,9 @@ import { GcsError } from '../../models/index.js';
 import {
   getBlockedRecoveryBoards,
   getHardwareBoardByModel,
+  getHardwareBoardByTarget,
   getHardwareDbSummary,
+  getTargetMetadataForBoard,
   hardwareCompatibilityDb,
   listSupportedTargetLabels,
   type HardwareBoard,
@@ -11,7 +13,9 @@ import {
 
 export type SupportedDfuCpu =
   | 'STM32F405'
+  | 'STM32F411'
   | 'STM32F427'
+  | 'STM32F469'
   | 'STM32F722'
   | 'STM32F745'
   | 'STM32F765'
@@ -22,17 +26,35 @@ export type SupportedDfuCpu =
   | 'STM32H753'
   | 'STM32H757';
 
-function buildProfilesForBoard(board: HardwareBoard) {
+const SUPPORTED_DFU_CPUS: readonly SupportedDfuCpu[] = [
+  'STM32F405', 'STM32F411', 'STM32F427', 'STM32F469', 'STM32F722', 'STM32F745', 'STM32F765', 'STM32F767',
+  'STM32F777', 'STM32H743', 'STM32H747', 'STM32H753', 'STM32H757',
+];
+
+function isSupportedDfuCpu(cpu: string): cpu is SupportedDfuCpu {
+  return (SUPPORTED_DFU_CPUS as readonly string[]).includes(cpu);
+}
+
+type RecoveryProfileBase = Omit<
+  RecoveryImageEntry,
+  'stack' | 'version' | 'target' | 'file' | 'bytes' | 'sha256' | 'family' | 'boardId' |
+    'offset' | 'end' | 'applicationSha256' | 'reservedTailBytes' | 'boardIdentifier'
+>;
+
+function buildProfilesForBoard(board: HardwareBoard): RecoveryImageEntry[] {
   if (board.recoveryStatus !== 'supported') return [];
+  // Only processors with a reviewed DFU geometry may produce a profile;
+  // anything else is gated out (never cast into the supported union).
+  if (!isSupportedDfuCpu(board.processor)) return [];
   const proc = hardwareCompatibilityDb.processors[board.processor]!;
-  const base = {
+  const base: RecoveryProfileBase = {
     boardIdRef: board.id,
     brand: board.manufacturer,
     model: board.model,
     revisions: board.revisions,
     requiresRevisionConfirm: board.requiresRevisionConfirm,
     ...(board.ambiguityGroup ? { ambiguityGroup: board.ambiguityGroup } : {}),
-    cpu: board.processor as SupportedDfuCpu,
+    cpu: board.processor,
     flashBytes: board.flashBytes,
     firstSector: board.firstSector,
     bootloaderRequirement: board.bootloader.note,
@@ -42,7 +64,7 @@ function buildProfilesForBoard(board: HardwareBoard) {
     ...(proc.sramRanges?.length ? { sramRanges: proc.sramRanges } : {}),
   };
 
-  const out: Array<Record<string, unknown>> = [];
+  const out: RecoveryImageEntry[] = [];
   if (board.targets.betaflight) {
     const bf = board.targets.betaflight;
     out.push({
@@ -130,11 +152,21 @@ export interface RecoveryImageEntry {
 // Derived purely from the validated hardware-compatibility-db.json catalog.
 // A blank STM32 identifies its memory layout, never the PCB model or revision.
 export const recoveryImages: RecoveryImageEntry[] = hardwareCompatibilityDb.boards.flatMap(
-  (b) => buildProfilesForBoard(b) as unknown as RecoveryImageEntry[],
+  (b) => buildProfilesForBoard(b),
 );
 
 /** Reviewed INAV identity for a catalog target: MSP board identifier + manufacturer display name. */
 export function inavTargetIdentity(target: string): { boardIdentifier?: string; manufacturer?: string } {
+  const board = getHardwareBoardByTarget('inav', target);
+  if (board) {
+    const meta = getTargetMetadataForBoard(board, 'inav');
+    if (meta) {
+      return {
+        ...(meta.boardIdentifier ? { boardIdentifier: meta.boardIdentifier } : {}),
+        ...(meta.manufacturer ? { manufacturer: meta.manufacturer } : {}),
+      };
+    }
+  }
   const entry = recoveryImages.find((r) => r.stack === 'inav' && r.target === target.toUpperCase());
   if (!entry) return {};
   return {

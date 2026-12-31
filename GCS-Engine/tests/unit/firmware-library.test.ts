@@ -91,15 +91,19 @@ describe('import + list + usage', () => {
     expect((await svc.scan()).filesOnDisk).toBe(0);
   });
 
-  it('dedupes same sha256+stack+target without rewriting', async () => {
+  it('dedupes identical metadata+sha256 and preserves conflicting metadata separately (Task 010)', async () => {
     const bytes = Buffer.from('dedupe-me');
     const first = await svc.importBytes({ ...base, bytes });
     clock += 5000;
-    const second = await svc.importBytes({ ...base, version: '4.7.0', bytes });
-    expect(second.packageId).toBe(first.packageId);
-    expect(second.lastUsedAtMs).toBe(clock);
+    const duplicate = await svc.importBytes({ ...base, bytes });
+    expect(duplicate.packageId).toBe(first.packageId);
+    expect(duplicate.lastUsedAtMs).toBe(clock);
     expect((await svc.list()).count).toBe(1);
     expect((await repo.getPackage(first.packageId))?.lastUsedAtMs).toBe(clock);
+    // Different version metadata with identical bytes must be preserved separately.
+    const conflicting = await svc.importBytes({ ...base, version: '4.7.0', bytes });
+    expect(conflicting.packageId).not.toBe(first.packageId);
+    expect((await svc.list()).count).toBe(2);
   });
 
   it('rejects empty and oversize packages', async () => {

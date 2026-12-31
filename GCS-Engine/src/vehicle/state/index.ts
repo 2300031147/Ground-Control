@@ -202,6 +202,7 @@ export interface CameraInformationValue {
 
 export interface VideoStreamValue {
   streamId: number;
+  compId?: number;
   name: string;
   uri: string;
   framerate: number;
@@ -317,7 +318,7 @@ export interface VehicleTelemetrySnapshot {
   rcChannels: NormalizedMeasurement<RcChannelsValue>;
   mountOrientation: NormalizedMeasurement<MountOrientationValue>;
   cameraInformation: NormalizedMeasurement<CameraInformationValue>;
-  videoStreams: Record<number, NormalizedMeasurement<VideoStreamValue>>;
+  videoStreams: Record<string, NormalizedMeasurement<VideoStreamValue>>;
   cameraSettings: NormalizedMeasurement<CameraSettingsValue>;
   cameraCaptureStatus: NormalizedMeasurement<CameraCaptureStatusValue>;
   storageInfo: Record<number, NormalizedMeasurement<StorageInfoValue>>;
@@ -326,6 +327,9 @@ export interface VehicleTelemetrySnapshot {
   adsbTraffic: Record<number, NormalizedMeasurement<AdsbVehicleValue>>;
   terrainReport: NormalizedMeasurement<TerrainReportValue>;
   autoTuneAck?: { receivedAtMs:number; result:number; progress:number|null };
+  /** Last controller-reported MISSION_CURRENT wire sequence (firmware-specific numbering). */
+  missionCurrentSeq?: number;
+  missionCurrentReceivedAtMs?: number;
   recentStatusTexts: StatusTextEntry[];
 }
 
@@ -348,6 +352,8 @@ export class VehicleStateContainer {
   public systemStatus = 0;
   public landedState: number | null = null;
   public autoTuneAck: VehicleTelemetrySnapshot['autoTuneAck'];
+  public missionCurrentSeq: number | null = null;
+  public missionCurrentReceivedAtMs = 0;
   public landedReceivedAtMs=0;
 
   public homePosition: NormalizedMeasurement<HomePositionValue>;
@@ -377,7 +383,7 @@ export class VehicleStateContainer {
   public readonly batteries = new Map<number, NormalizedMeasurement<BatteryValue>>();
   public readonly escInfo = new Map<number, NormalizedMeasurement<EscInfoValue>>();
   public readonly escTelemetry = new Map<number, NormalizedMeasurement<EscChannelValue>>();
-  public readonly videoStreams = new Map<number, NormalizedMeasurement<VideoStreamValue>>();
+  public readonly videoStreams = new Map<string, NormalizedMeasurement<VideoStreamValue>>();
   public readonly storageInfo = new Map<number, NormalizedMeasurement<StorageInfoValue>>();
   public readonly adsbTraffic = new Map<number, NormalizedMeasurement<AdsbVehicleValue>>();
   public readonly statusTexts: StatusTextEntry[] = [];
@@ -485,6 +491,13 @@ export class VehicleStateContainer {
       }
       return out;
     };
+    const mapStringRecord = <T>(m: Map<string, NormalizedMeasurement<T>>): Record<string, NormalizedMeasurement<T>> => {
+      const out: Record<string, NormalizedMeasurement<T>> = {};
+      for (const [k, v] of m.entries()) {
+        out[k] = this.withFreshness(v, nowMs);
+      }
+      return out;
+    };
 
     return {
       vehicleKey: this.vehicleKey,
@@ -520,7 +533,7 @@ export class VehicleStateContainer {
       rcChannels: this.withFreshness(this.rcChannels, nowMs),
       mountOrientation: this.withFreshness(this.mountOrientation, nowMs),
       cameraInformation: this.withFreshness(this.cameraInformation, nowMs),
-      videoStreams: mapRecord(this.videoStreams),
+      videoStreams: mapStringRecord(this.videoStreams),
       cameraSettings: this.withFreshness(this.cameraSettings, nowMs),
       cameraCaptureStatus: this.withFreshness(this.cameraCaptureStatus, nowMs),
       storageInfo: mapRecord(this.storageInfo),
@@ -529,6 +542,7 @@ export class VehicleStateContainer {
       adsbTraffic: mapRecord(this.adsbTraffic),
       terrainReport: this.withFreshness(this.terrainReport, nowMs),
       autoTuneAck:this.autoTuneAck,
+      ...(this.missionCurrentSeq !== null ? { missionCurrentSeq: this.missionCurrentSeq, missionCurrentReceivedAtMs: this.missionCurrentReceivedAtMs } : {}),
       recentStatusTexts: this.statusTexts.slice(-30),
     };
   }

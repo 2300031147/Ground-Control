@@ -1,9 +1,31 @@
 import { version as frontendVersion } from '../../package.json';
 import { StationDevices } from './StationDevices.tsx';
 import { GamepadInput } from './GamepadInput.tsx';
-import type { Mapping } from '../planning/gamepad.ts';
+import {
+  CRITICAL_BUTTON_ACTIONS, JOYSTICK_BUTTON_ACTIONS, type JoystickButtonAction, type Mapping,
+} from '../planning/gamepad.ts';
+import {
+  parseJoystickProfiles,
+  removeJoystickProfile,
+  serializeJoystickProfiles,
+  upsertJoystickProfile,
+  validateJoystickMapping,
+  type JoystickProfile,
+} from '../planning/joystickProfiles.ts';
+import { parseRtcmMessageTypes } from '../planning/rtcmFilter.ts';
+import {
+  validateSigningKey,
+  validateSigningLinkId,
+  type SigningKeyEncoding,
+} from '../planning/signingKey.ts';
+import {
+  REMOTE_ID_REGION_HINTS,
+  normalizeRemoteIdRegion,
+  validateRemoteIdFields,
+} from '../api/remoteIdService.ts';
 import type { Fields } from '../contracts.ts';
 import { AreaMap, Broadcast, StickCalibration, VideoFrames } from './StationExtras.tsx';
+import { OfflineMaps } from './OfflineMaps.tsx';
 import React, { useState } from 'react';
 import {
   ToolPage,
@@ -190,7 +212,7 @@ function Video({
         UDP or RTSP for backend capture. Use a trusted HTTP(S) MP4, WebM or MJPEG source for browser playback.
         Never embed passwords.
       </p>
-      {/^(udp|rtsp):/.test(source) && <VideoFrames key={source} uri={source} />}
+      {/^(udp|rtsp):/.test(source) && <VideoFrames key={source} uri={source} lowLatency={settings.lowLatency === true} />}
       <input value={uri} onChange={(e) => set(e.target.value)} aria-label="Video URL" />
       <div className="tool-row">
         <button
@@ -238,13 +260,21 @@ function Video({
 export function Stick({ id, settings = defaults.joystick! }: { id: string; settings?: Fields }) {
   const { data, error } = useRead(endpoint(id, 'joystick'), 1000),
     { run, feedback } = useTask();
+  const [profiles, setProfiles] = useState<JoystickProfile[]>(() => {
+    try {
+      return parseJoystickProfiles(localStorage.getItem('aerovhyn.joystickProfiles.v1'));
+    } catch {
+      return [];
+    }
+  });
+  const [profileName, setProfileName] = useState('');
   const [config, set] = useState<Fields>(() => ({
     device: settings.device,
     deadmanButton: 0,
     ...Object.fromEntries(
       ['roll', 'pitch', 'throttle', 'yaw'].map((name, axis) => [
         name,
-        { axis, reverse: false, deadband: settings.deadband },
+        { axis, reverse: false, deadband: settings.deadband, curve: 1 },
       ]),
     ),
   }));
@@ -271,6 +301,7 @@ export function Stick({ id, settings = defaults.joystick! }: { id: string; setti
               axis: config[name].axis,
               reverse: config[name].reverse,
               deadband: config[name].deadband,
+              curve: config[name].curve ?? 1,
             }}
             change={(x: any) =>
               set({
@@ -284,6 +315,139 @@ export function Stick({ id, settings = defaults.joystick! }: { id: string; setti
           />
         </div>
       ))}
+      <div>
+        <strong>Button actions</strong> (executed only while the deadman is held)
+        {Object.entries((config.buttons ?? {}) as Record<string, { action: string; confirmed?: boolean }>).map(([key, entry]) => (
+          <div className="tool-row" key={key}>
+            <span>Button {key}</span>
+            <select
+              aria-label={`Button ${key} action`}
+              value={entry.action}
+              onChange={(e) => {
+                const action = e.target.value as JoystickButtonAction;
+                set({
+                  ...config,
+                  buttons: {
+                    ...config.buttons,
+                    [key]: { action, confirmed: CRITICAL_BUTTON_ACTIONS.includes(action) ? entry.confirmed === true : entry.confirmed },
+                  },
+                });
+              }}
+            >
+              {JOYSTICK_BUTTON_ACTIONS.map((a) => (
+                <option key={a} value={a}>{a}</option>
+              ))}
+            </select>
+            {CRITICAL_BUTTON_ACTIONS.includes(entry.action as JoystickButtonAction) && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={entry.confirmed === true}
+                  onChange={(e) =>
+                    set({ ...config, buttons: { ...config.buttons, [key]: { ...entry, confirmed: e.target.checked } } })
+                  }
+                />{' '}
+                confirm critical action
+              </label>
+            )}
+            <button
+              onClick={() => {
+                const next = { ...(config.buttons ?? {}) };
+                delete next[key];
+                set({ ...config, buttons: next });
+              }}
+            >
+              Remove
+            </button>
+          </div>
+        ))}
+        <button
+          onClick={() => {
+            const used = new Set(Object.keys(config.buttons ?? {}).map(Number));
+            let index = 0;
+            while (used.has(index) || index === config.deadmanButton) index += 1;
+            set({ ...config, buttons: { ...config.buttons, [index]: { action: 'loiter' } } });
+          }}
+        >
+          Add button action
+        </button>
+      </div>
+      {(() => {
+        const conflicts = validateJoystickMapping(config as unknown as Mapping);
+        return conflicts.length ? (
+          <p className="warning">Mapping conflicts: {conflicts.join(' ')}</p>
+        ) : null;
+      })()}
+      <div className="tool-row">
+        <input
+          aria-label="Joystick profile name"
+          type="text"
+          placeholder="Profile name"
+          value={profileName}
+          onChange={(e) => setProfileName(e.target.value)}
+        />
+        <button
+          disabled={!profileName.trim()}
+          onClick={() =>
+            run(async () => {
+              const next = upsertJoystickProfile(profiles, {
+                name: profileName.trim(),
+                deviceId: String(config.device ?? ''),
+                mapping: config as unknown as Mapping,
+              });
+              setProfiles(next);
+              try {
+                localStorage.setItem('aerovhyn.joystickProfiles.v1', serializeJoystickProfiles(next));
+              } catch {
+                /* storage unavailable; profile remains for this session */
+              }
+              return 'Profile saved';
+            })
+          }
+        >
+          Save profile
+        </button>
+      </div>
+      {profiles
+        .filter((p) => p.deviceId === String(config.device ?? ''))
+        .map((p) => (
+          <div className="tool-row" key={p.name}>
+            <span>{p.name}</span>
+            <button
+              onClick={() =>
+                set((c) => ({
+                  ...c,
+                  deadmanButton: p.mapping.deadmanButton,
+                  roll: p.mapping.roll,
+                  pitch: p.mapping.pitch,
+                  throttle: p.mapping.throttle,
+                  yaw: p.mapping.yaw,
+                  buttons: p.mapping.buttons ?? {},
+                }))
+              }
+            >
+              Load
+            </button>
+            <button
+              onClick={() => {
+                const next = removeJoystickProfile(profiles, p.deviceId, p.name);
+                setProfiles(next);
+                try {
+                  localStorage.setItem('aerovhyn.joystickProfiles.v1', serializeJoystickProfiles(next));
+                } catch {
+                  /* storage unavailable */
+                }
+              }}
+            >
+              Delete
+            </button>
+          </div>
+        ))}
+      <p>
+        Button actions execute only while the deadman is held and are edge-triggered with a per-button debounce.
+        Critical actions (arm/disarm/RTL/land) stay disabled until the profile records explicit confirmation;
+        the backend still enforces its own authorization and vehicle-state checks on every command.
+      </p>
       <GamepadInput id={id} mapping={config as Mapping} />
       <h3>Linux joystick device</h3>
       <StickCalibration
@@ -369,44 +533,94 @@ function Receiver() {
     </Section>
   );
 }
-function Identity({ id }: { id: string }) {
+function Identity({ id, remoteIdPrefs }: { id: string; remoteIdPrefs?: Fields }) {
   const { data } = useRead(endpoint(id, 'remote-id'), 2000),
     { run, feedback } = useTask();
   const [form, set] = useState({ targetComponent: 236, operatorId: '', description: '' });
+  const [fixedPos, setFixedPos] = useState({ latitude: NaN, longitude: NaN, altitudeGeoM: NaN });
+  // Task 084/108: the saved operator-location-source preference drives the
+  // ODID operator location type (1 = live GNSS, 2 = fixed) and which
+  // position workflow runs. There is no silent browser-location fallback
+  // for the fixed source, and no hardcoded location type.
+  const locationSource = remoteIdPrefs?.operatorLocationSource === 'fixed' ? 'fixed' : 'gnss';
+  const locationType = locationSource === 'fixed' ? 2 : 1;
+  const region = typeof remoteIdPrefs?.region === 'string' ? remoteIdPrefs.region : '';
+  const regionKey = normalizeRemoteIdRegion(region);
+  const validation = validateRemoteIdFields({
+    region,
+    operatorLocationSource: locationSource,
+    fixedPosition: locationSource === 'fixed' ? fixedPos : undefined,
+    form,
+  });
   return (
     <Section title="Remote ID messages">
-      <Broadcast id={id} form={form} />
+      <Broadcast
+        id={id}
+        form={form}
+        locationSource={locationSource}
+        fixedPosition={locationSource === 'fixed' ? fixedPos : undefined}
+        region={region}
+      />
       <FieldEditor values={form} change={set} />
       <p>
-        Use a fresh browser location with ellipsoid altitude. Each send is one transmission. Over-air
-        reception and regulatory compliance are unverified.
+        Location source: {locationSource === 'fixed' ? 'fixed coordinates' : 'live GNSS (browser position)'}
+        {' '}· operator location type {locationType}
+        {region ? ' · region ' + region : ' · no region selected in Remote ID preferences'}
+        {' · ' + REMOTE_ID_REGION_HINTS[regionKey]}
       </p>
+      {validation.warnings.map((w) => (
+        <p key={w} className="warning">{w}</p>
+      ))}
+      <p>
+        {locationSource === 'fixed'
+          ? 'Enter the fixed operator coordinates below; they are validated before sending.'
+          : 'A fresh browser location with ellipsoid altitude is requested only when you send.'}{' '}
+        Each send is one transmission submitted to the module; over-air reception and regulatory
+        compliance are not verified by sending.
+      </p>
+      {locationSource === 'fixed' && <FieldEditor values={fixedPos} change={setFixedPos} />}
       <button
         onClick={() =>
           run(async () => {
+            if (validation.errors.length) throw Error(validation.errors[0]!);
             if (
-              !confirm('Send operator ID and current browser position to the Remote ID module on ' + id + '?')
+              !confirm(
+                'Send operator ID and ' +
+                  (locationSource === 'fixed' ? 'fixed operator position' : 'current browser position') +
+                  ' to the Remote ID module on ' +
+                  id +
+                  '?',
+              )
             )
               return;
-            const fix = await new Promise<GeolocationPosition>((resolve, reject) =>
-              navigator.geolocation.getCurrentPosition(resolve, reject, {
-                maximumAge: 0,
-                timeout: 10000,
-                enableHighAccuracy: true,
-              }),
-            );
-            const { latitude, longitude, altitude } = fix.coords;
-            if (!Number.isFinite(altitude)) throw Error('No geodetic altitude supplied');
+            let latitude: number, longitude: number, altitudeGeoM: number, fixMs: number;
+            if (locationSource === 'fixed') {
+              ({ latitude, longitude, altitudeGeoM } = fixedPos);
+              fixMs = Date.now();
+            } else {
+              const fix = await new Promise<GeolocationPosition>((resolve, reject) =>
+                navigator.geolocation.getCurrentPosition(resolve, reject, {
+                  maximumAge: 0,
+                  timeout: 10000,
+                  enableHighAccuracy: true,
+                }),
+              );
+              ({ latitude, longitude } = fix.coords);
+              if (!Number.isFinite(fix.coords.altitude))
+                throw Error('No geodetic altitude supplied');
+              altitudeGeoM = fix.coords.altitude!;
+              fixMs = Math.floor(fix.timestamp);
+            }
             return vehicle(id, 'remote-id/send', {
               ...form,
               description: form.description || undefined,
               auth,
               confirmBroadcast: true,
-              locationType: 1,
+              locationType,
               latitude,
               longitude,
-              altitudeGeoM: altitude,
-              fixMs: Math.floor(fix.timestamp),
+              altitudeGeoM,
+              fixMs,
             });
           })
         }
@@ -418,6 +632,358 @@ function Identity({ id }: { id: string }) {
     </Section>
   );
 }
+function Signing() {
+  const { data, error } = useRead('security/signing', 5000),
+    { run, feedback } = useTask();
+  const [linkId, setLinkId] = useState(''),
+    [keyText, setKeyText] = useState(''),
+    [encoding, setEncoding] = useState<SigningKeyEncoding>('utf8');
+  const links: Fields[] = data?.links ?? [];
+  return (
+    <Section title="MAVLink signing">
+      <p>
+        Signing keys are stored only in the backend security manager and are never shown back or
+        included in configuration exports. Configuring a key requires the backend bearer token and
+        explicit confirmation below.
+      </p>
+      {error ? (
+        <p>Signing status unavailable: {error}</p>
+      ) : links.length ? (
+        <ul>
+          {links.map((l) => (
+            <li key={String(l.linkId)}>
+              Link {String(l.linkId)}: signing key configured
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p>No link has a signing key configured.</p>
+      )}
+      <input placeholder="Link ID" value={linkId} onChange={(e) => setLinkId(e.target.value)} />
+      <select
+        aria-label="Signing key encoding"
+        value={encoding}
+        onChange={(e) => setEncoding(e.target.value as SigningKeyEncoding)}
+      >
+        <option value="utf8">UTF-8 (32 bytes)</option>
+        <option value="hex">Hex (64 chars)</option>
+        <option value="base64">Base64 (32 bytes)</option>
+      </select>
+      <input
+        type="password"
+        placeholder={encoding === 'hex' ? '64 hex chars (32 bytes)' : encoding === 'base64' ? 'Base64 32-byte key' : '32-byte signing key'}
+        autoComplete="off"
+        value={keyText}
+        onChange={(e) => setKeyText(e.target.value)}
+      />
+      <button
+        disabled={!linkId.trim() || !keyText}
+        onClick={() =>
+          run(async () => {
+            const validLinkId = validateSigningLinkId(linkId);
+            const validated = validateSigningKey(keyText, encoding);
+            if (!confirm('Set the MAVLink signing key for link ' + validLinkId + '? Existing key will be replaced.'))
+              return;
+            const result = await station('security/signing', {
+              linkId: validLinkId,
+              confirm: true,
+              keyBase64: validated.base64,
+            });
+            setKeyText('');
+            return 'Signing key stored for ' + result.links?.length + ' link(s); key material is not displayed.';
+          })
+        }
+      >
+        Set signing key
+      </button>
+      <button
+        disabled={!linkId.trim()}
+        onClick={() =>
+          run(async () => {
+            const validLinkId = validateSigningLinkId(linkId);
+            if (!confirm('Remove the MAVLink signing key for link ' + validLinkId + '?')) return;
+            await station('security/signing', { linkId: validLinkId, confirm: true, clear: true });
+            return 'Signing key removed for link ' + validLinkId + '.';
+          })
+        }
+      >
+        Remove signing key
+      </button>
+      {feedback}
+    </Section>
+  );
+}
+
+function RemoteIdLifecycle({ id }: { id: string | null }) {
+  const { data, error } = useRead('remote-id/lifecycle', 3000),
+    { run, feedback } = useTask();
+  const [form, set] = useState({
+    region: 'us',
+    operatorLocationSource: 'gnss',
+    operatorId: '',
+    uasId: '',
+    targetComponent: 236,
+    latitude: NaN,
+    longitude: NaN,
+    altitudeGeoM: NaN,
+  });
+  const locationSource = form.operatorLocationSource === 'fixed' ? 'fixed' : 'gnss';
+  const validation = validateRemoteIdFields({
+    region: form.region,
+    operatorLocationSource: locationSource,
+    fixedPosition:
+      locationSource === 'fixed'
+        ? { latitude: form.latitude, longitude: form.longitude, altitudeGeoM: form.altitudeGeoM }
+        : undefined,
+    form: {
+      targetComponent: Number(form.targetComponent),
+      operatorId: String(form.operatorId ?? ''),
+      uasId: String(form.uasId ?? ''),
+    },
+    requireUasId: true,
+  });
+  return (
+    <Section title="Remote ID backend lifecycle">
+      <p>
+        Backend-managed transmission state (survives navigation). Start requires explicit consent;
+        each transmit submits once to the module — diagnostics never claim over-air broadcast.
+        {error ? ' Status unavailable: ' + error : ''}
+      </p>
+      <p>{REMOTE_ID_REGION_HINTS[normalizeRemoteIdRegion(form.region)]}</p>
+      {validation.warnings.map((w) => (
+        <p key={w} className="warning">{w}</p>
+      ))}
+      {data && (
+        <pre>{JSON.stringify(data, null, 2)}</pre>
+      )}
+      <FieldEditor values={form} change={set} options={{ region: ['us', 'eu', 'uk', 'other'], operatorLocationSource: ['gnss', 'fixed'] }} />
+      <button
+        disabled={!id}
+        onClick={() =>
+          run(async () => {
+            if (validation.errors.length) throw Error(validation.errors[0]!);
+            if (!confirm('Start backend Remote ID lifecycle for ' + id + ' with operator consent?')) return;
+            const { latitude, longitude, altitudeGeoM, ...config } = form;
+            const fixed =
+              locationSource === 'fixed'
+                ? { fixedPosition: { latitude, longitude, altitudeGeoM } }
+                : {};
+            return station('remote-id/lifecycle/start', {
+              vehicleKey: id,
+              operatorConsent: true,
+              config: { ...config, ...fixed },
+            });
+          })
+        }
+      >
+        Start lifecycle
+      </button>
+      <button
+        disabled={!id}
+        onClick={() =>
+          run(async () => {
+            if (validation.errors.length) throw Error(validation.errors[0]!);
+            const position =
+              locationSource === 'fixed'
+                ? { latitude: form.latitude, longitude: form.longitude, altitudeGeoM: form.altitudeGeoM, fixMs: Date.now(), source: 'fixed' }
+                : await new Promise<Fields>((resolve, reject) =>
+                    navigator.geolocation.getCurrentPosition(
+                      (fix) => {
+                        if (!Number.isFinite(fix.coords.altitude)) {
+                          reject(Error('No geodetic altitude supplied'));
+                          return;
+                        }
+                        resolve({
+                          latitude: fix.coords.latitude,
+                          longitude: fix.coords.longitude,
+                          altitudeGeoM: fix.coords.altitude,
+                          fixMs: Math.floor(fix.timestamp),
+                          source: 'gnss',
+                        });
+                      },
+                      reject,
+                      { maximumAge: 0, timeout: 10000, enableHighAccuracy: true },
+                    ),
+                  );
+            await station('remote-id/lifecycle/position', { position });
+            return station('remote-id/lifecycle/transmit', { auth });
+          })
+        }
+      >
+        Send position once via lifecycle
+      </button>
+      <button onClick={() => run(() => station('remote-id/lifecycle/stop', {}))}>Stop lifecycle</button>
+      {feedback}
+    </Section>
+  );
+}
+
+function UdpServices({ id }: { id: string }) {
+  const rtcm = useRead('rtcm/udp/stats', 3000),
+    nmea = useRead('nmea/udp/status', 3000),
+    runtime = useRead('station-runtime', 3000),
+    { run, feedback } = useTask();
+  const [rtcmForm, setRtcmForm] = useState({ port: 10120, allowedMessageTypes: '' });
+  const [nmeaForm, setNmeaForm] = useState({ port: 10121 });
+  const [positionSource, setPositionSource] = useState<'serial' | 'udp' | 'none'>('udp');
+  const parseTypes = (text: string) => {
+    const parsed = parseRtcmMessageTypes(text);
+    if (parsed.invalid.length > 0) {
+      throw Error(
+        `Invalid RTCM message type(s): ${parsed.invalid.join(', ')}. Use positive integers from 1 to 4095 separated by commas or spaces.`,
+      );
+    }
+    return parsed.types;
+  };
+  const selectedFix =
+    positionSource === 'none'
+      ? null
+      : positionSource === 'udp'
+        ? nmea.data?.fix ?? null
+        : runtime.data?.fix ?? null;
+  const selectedStale =
+    selectedFix !== null &&
+    (selectedFix.stale === true ||
+      (typeof selectedFix.receivedAtMs === 'number' && Date.now() - selectedFix.receivedAtMs > 5000) ||
+      (typeof selectedFix.updated === 'number' && Date.now() - selectedFix.updated > 5000));
+  return (
+    <>
+      <Section title="UDP RTCM corrections">
+        <p>
+          Validated RTCM3 datagrams forwarded to {id}; loop tokens are dropped. Correction age and
+          per-type counts come from the backend receiver.
+        </p>
+        {rtcm.data ? <pre>{JSON.stringify(rtcm.data, null, 2)}</pre> : <p>{rtcm.error ?? 'Loading…'}</p>}
+        <FieldEditor values={rtcmForm} change={setRtcmForm} />
+        <button
+          onClick={() =>
+            run(async () => {
+              const allowed = parseTypes(String(rtcmForm.allowedMessageTypes ?? ''));
+              if (!confirm('Start UDP RTCM receiver on port ' + rtcmForm.port + ' for ' + id + '?')) return;
+              return station('rtcm/udp/start', {
+                port: Number(rtcmForm.port),
+                vehicleKey: id,
+                confirm: true,
+                ...(allowed.length ? { allowedMessageTypes: allowed } : {}),
+              });
+            })
+          }
+        >
+          Start receiver
+        </button>
+        <button
+          onClick={() =>
+            run(() => station('rtcm/udp/filter', { allowedMessageTypes: parseTypes(String(rtcmForm.allowedMessageTypes ?? '')) }))
+          }
+        >
+          Apply type filter (empty = all)
+        </button>
+        <button onClick={() => run(() => station('rtcm/udp/stop', {}))}>Stop receiver</button>
+      </Section>
+      <Section title="UDP NMEA receiver">
+        <p>External GGA fixes over UDP with checksum validation and freshness reporting. Source selection never falls back silently.</p>
+        <label>
+          Active position source{' '}
+          <select
+            aria-label="Position source"
+            value={positionSource}
+            onChange={(e) => setPositionSource(e.target.value as 'serial' | 'udp' | 'none')}
+          >
+            <option value="udp">UDP NMEA</option>
+            <option value="serial">Serial GNSS</option>
+            <option value="none">None</option>
+          </select>
+        </label>
+        <p>
+          {positionSource === 'none'
+            ? 'Position source disabled.'
+            : !selectedFix
+              ? `${positionSource} position source has no fix.`
+              : selectedStale
+                ? `${positionSource} position source is stale.`
+                : `${positionSource} fix active: ${selectedFix.latitude}, ${selectedFix.longitude}`}
+        </p>
+        {nmea.data ? <pre>{JSON.stringify(nmea.data, null, 2)}</pre> : <p>{nmea.error ?? 'Loading…'}</p>}
+        <FieldEditor values={nmeaForm} change={setNmeaForm} />
+        <button
+          onClick={() =>
+            run(async () => {
+              if (!confirm('Start UDP NMEA receiver on port ' + nmeaForm.port + '?')) return;
+              return station('nmea/udp/start', { port: Number(nmeaForm.port), confirm: true });
+            })
+          }
+        >
+          Start receiver
+        </button>
+        <button onClick={() => run(() => station('nmea/udp/stop', {}))}>Stop receiver</button>
+        {feedback}
+      </Section>
+    </>
+  );
+}
+
+function ForwardingPanel() {
+  const { data, error } = useRead('mavlink-forwarding', 4000),
+    links = useRead('links/redundant', 4000),
+    { run, feedback } = useTask();
+  const [form, set] = useState({ id: '', host: '127.0.0.1', port: 14560, messageFilter: '' });
+  return (
+    <>
+      <Section title="MAVLink forwarding (read-only)">
+        <p>
+          Destinations receive copies only with explicit authorization; command ingress from a
+          forwarding destination is always rejected.
+        </p>
+        {error ? <p>{error}</p> : <pre>{JSON.stringify(data?.stats ?? {}, null, 2)}</pre>}
+        <FieldEditor values={form} change={set} />
+        <button
+          disabled={!form.id}
+          onClick={() =>
+            run(async () => {
+              if (!confirm('Authorize forwarding destination ' + form.id + ' at ' + form.host + ':' + form.port + '?')) return;
+              return station('mavlink-forwarding/destination', {
+                id: form.id,
+                host: form.host,
+                port: Number(form.port),
+                confirm: true,
+                messageFilter: String(form.messageFilter ?? '').split(',').map((t) => t.trim()).filter(Boolean),
+              });
+            })
+          }
+        >
+          Add authorized destination
+        </button>
+        {(data?.destinations ?? []).map((d: Fields) => (
+          <span key={String(d.id)}>
+            {String(d.id)}{' '}
+            <button onClick={() => run(() => station('mavlink-forwarding/control', { id: d.id, action: 'start' }))}>Start</button>
+            <button onClick={() => run(() => station('mavlink-forwarding/control', { id: d.id, action: 'stop' }))}>Stop</button>
+            <button onClick={() => run(() => station('mavlink-forwarding/control', { id: d.id, action: 'remove' }))}>Remove</button>
+          </span>
+        ))}
+      </Section>
+      <Section title="Redundant links">
+        <p>Per-vehicle link health and preferred-link selection from the live transport. Failover decisions are management-plane: selecting a link records the preferred active link; vehicle sessions remain bound to their physical link (vehicleKey is link-scoped), so no session is silently merged.</p>
+        {links.error ? <p>{links.error}</p> : <pre>{JSON.stringify(links.data ?? {}, null, 2)}</pre>}
+        {(links.data?.vehicles ?? []).map((v: Fields) => (
+          <span key={String(v.vehicleKey)}>
+            {String(v.vehicleKey)}{' '}
+            {v.decision ? `${String(v.decision.outcome)}: ${String(v.decision.reason)} ` : ''}
+            <button onClick={() => run(() => station('links/redundant/action', { vehicleKey: v.vehicleKey, action: 'evaluate' }))}>Evaluate failover</button>
+            {v.preferred?.linkId && (
+              <button onClick={() => run(async () => {
+                if (!confirm('Select preferred link ' + v.preferred.linkId + ' for this vehicle?')) return;
+                return station('links/redundant/action', { vehicleKey: v.vehicleKey, action: 'select', linkId: v.preferred.linkId });
+              })}>Select preferred</button>
+            )}
+          </span>
+        ))}
+        {feedback}
+      </Section>
+    </>
+  );
+}
+
 function Rates({ id }: { id: string }) {
   const { data } = useRead(endpoint(id, 'telemetry/rates'), 2000),
     [values, set] = useState({ msgId: 30, hz: 4 }),
@@ -452,6 +1018,7 @@ function Rates({ id }: { id: string }) {
 }
 interface StationProps {
   logFolder: any;
+  logFolderStale?: boolean;
   selectLogFolder: any;
   transferStatus: any;
   family: string;
@@ -467,6 +1034,7 @@ interface StationProps {
 
 export default function Station({
   logFolder,
+  logFolderStale,
   selectLogFolder,
   transferStatus,
   family,
@@ -510,6 +1078,12 @@ export default function Station({
                 >
                   Choose transfer folder
                 </button>
+                {logFolderStale && (
+                  <p className="warning">
+                    The previously selected folder belonged to an earlier session of this controller. Choose
+                    the folder again to enable transfers for this session.
+                  </p>
+                )}
                 {logFolder && (
                   <button onClick={() => selectLogFolder(null)}>Stop transfers to {logFolder.name}</button>
                 )}
@@ -523,14 +1097,19 @@ export default function Station({
             {tab === 'gnss' && <Receiver />}
             {tab === 'video' && <Video {...{ settings, source, setSource }} />}
             {tab === 'maps' && <AreaMap />}
+            {tab === 'maps' && <OfflineMaps pack={pack} />}
             {tab === 'maps' && <Maps {...{ pack, change }} />}
             {!id && ['telemetry', 'joystick', 'remoteId', 'rtk'].includes(tab) && (
               <p>Connect a controller for live operations.</p>
             )}
             {id && tab === 'telemetry' && <Rates id={id} />}
             {id && tab === 'joystick' && <Stick id={id} settings={settings} />}
-            {id && tab === 'remoteId' && <Identity id={id} />}
+            {id && tab === 'remoteId' && <Identity id={id} remoteIdPrefs={settings} />}
+            {tab === 'remoteId' && <RemoteIdLifecycle id={id} />}
+            {tab === 'remoteId' && <Signing />}
+            {tab === 'links' && <ForwardingPanel />}
             {id && tab === 'rtk' && <Ntrip id={id} settings={settings} />}
+            {id && tab === 'rtk' && <UdpServices id={id} />}
           </>
         );
       }}

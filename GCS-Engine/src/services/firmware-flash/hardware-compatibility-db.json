@@ -284,6 +284,48 @@
       ],
       "dfuCapable": false,
       "blockReason": "Huada HC32F4A0 does not expose STM32 USB DFU (0483:DF11). Use RadioLink Mission Planner / QGroundControl or SWD recovery."
+    },
+    "STM32F469": {
+      "family": "STM32F4",
+      "flashBytes": 2097152,
+      "firstSector": 32768,
+      "sectorCount": 24,
+      "sectorLayout": "Dual-bank 24 sectors (or 12 single-bank): 4×32 KiB, 1×128 KiB, 7×256 KiB per bank",
+      "bankModes": [
+        "single",
+        "dual"
+      ],
+      "dfuCapable": true,
+      "sramRanges": [
+        {
+          "start": 268435456,
+          "end": 268500992,
+          "label": "CCMRAM (64 KiB)"
+        },
+        {
+          "start": 536870912,
+          "end": 537919488,
+          "label": "SRAM1-3 (320 KiB)"
+        }
+      ]
+    },
+    "STM32F411": {
+      "family": "STM32F4",
+      "flashBytes": 524288,
+      "firstSector": 16384,
+      "sectorCount": 8,
+      "sectorLayout": "4×16 KiB, 1×64 KiB, 3×128 KiB (single bank, STM32F411xC/E RM0383)",
+      "bankModes": [
+        "single"
+      ],
+      "dfuCapable": true,
+      "sramRanges": [
+        {
+          "start": 536870912,
+          "end": 537001984,
+          "label": "SRAM (128 KiB)"
+        }
+      ]
     }
   },
   "boards": [
@@ -956,10 +998,20 @@
           "target": "holybro_kakuteh7",
           "boardId": 1048,
           "bootloaderTarget": "holybro_kakuteh7_bootloader"
+        },
+        "betaflight": {
+          "target": "KAKUTEH7",
+          "mcu": "STM32H743",
+          "manufacturer": "HBRO",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32H743.hex",
+          "bytes": 1949315,
+          "sha256": "e125b9c459cfc44c25d3409cc148046f0aa23a70fba0373e90e58f3c0ad075c1"
         }
       },
       "warnings": [
-        "Verify exact PCB silkscreen: Kakute H7 v1 vs v2 vs Mini vs Wing vs Dual IMU."
+        "Verify exact PCB silkscreen: Kakute H7 v1 vs v2 vs Mini vs Wing vs Dual IMU.",
+        "Betaflight recovery uses the official generic STM32H743 hex from Betaflight 2026.12.2 (SHA-256 pinned); apply unified target KAKUTEH7 configuration after flashing."
       ]
     },
     {
@@ -1252,8 +1304,20 @@
         "px4": {
           "target": "holybro_kakutef7",
           "boardId": 123
+        },
+        "betaflight": {
+          "target": "KAKUTEF7",
+          "mcu": "STM32F745",
+          "manufacturer": "HBRO",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32F745.hex",
+          "bytes": 1879815,
+          "sha256": "06dab21a7cf3a35a593a478e3749f6d6217b8eb833d6363932b6d8e67f8a2a5e"
         }
-      }
+      },
+      "warnings": [
+        "Betaflight recovery uses the official generic STM32F745 hex from Betaflight 2026.12.2 (SHA-256 pinned); apply unified target KAKUTEF7 configuration after flashing."
+      ]
     },
     {
       "id": "holybro:kakute-f7-hdv",
@@ -1376,8 +1440,20 @@
               "applicationSha256": "dcb5a1bc93f51f46c206b11cbf353234484542381d7d67a1a67b4b3d09903d84"
             }
           ]
+        },
+        "betaflight": {
+          "target": "KAKUTEF4",
+          "mcu": "STM32F405",
+          "manufacturer": "HBRO",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32F405.hex",
+          "bytes": 1824816,
+          "sha256": "efb1bcc4a7de83286a9dd24f02a60c515dd77ed8df0aea87053820dee97a1079"
         }
-      }
+      },
+      "warnings": [
+        "Betaflight recovery uses the official generic STM32F405 hex from Betaflight 2026.12.2 (SHA-256 pinned); apply unified target KAKUTEF4 configuration after flashing."
+      ]
     },
     {
       "id": "holybro:kakute-f4-v2",
@@ -2218,8 +2294,20 @@
               "applicationSha256": "7395c6e558c713feac6a4b4c59b503126aa3789c96ac24316d7524c795255ba0"
             }
           ]
+        },
+        "betaflight": {
+          "target": "MATEKF405STD",
+          "mcu": "STM32F405",
+          "manufacturer": "MTKS",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32F405.hex",
+          "bytes": 1824816,
+          "sha256": "efb1bcc4a7de83286a9dd24f02a60c515dd77ed8df0aea87053820dee97a1079"
         }
-      }
+      },
+      "warnings": [
+        "Betaflight recovery uses the official generic STM32F405 hex from Betaflight 2026.12.2 (SHA-256 pinned); apply unified target MATEKF405STD configuration after flashing."
+      ]
     },
     {
       "id": "matek:f405-wing",
@@ -2379,8 +2467,20 @@
           "bytes": 1323797,
           "sha256": "d252bcd7a1e719392610066851a0dbda5a6edbf52394914b61f6162bb7350624",
           "boardIdentifier": "MF7M"
+        },
+        "betaflight": {
+          "target": "MATEKF722",
+          "mcu": "STM32F722",
+          "manufacturer": "MTKS",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32F722.hex",
+          "bytes": 1310032,
+          "sha256": "2a81d33091961b7686ca106c733d355ef594466f4863a9c7809197480227bfb8"
         }
-      }
+      },
+      "warnings": [
+        "Betaflight recovery uses the official generic STM32F722 hex from Betaflight 2026.12.2 (SHA-256 pinned); apply unified target MATEKF722 configuration after flashing."
+      ]
     },
     {
       "id": "matek:f722-wpx",
@@ -2622,10 +2722,20 @@
           "target": "matek_h743",
           "boardId": 1013,
           "bootloaderTarget": "matek_h743_bootloader"
+        },
+        "betaflight": {
+          "target": "MATEKH743",
+          "mcu": "STM32H743",
+          "manufacturer": "MTKS",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32H743.hex",
+          "bytes": 1949315,
+          "sha256": "e125b9c459cfc44c25d3409cc148046f0aa23a70fba0373e90e58f3c0ad075c1"
         }
       },
       "warnings": [
-        "All Matek H743 variants share board ID 1013. Verify exact PCB silkscreen and revision (especially V1–V4 IMU differences)."
+        "All Matek H743 variants share board ID 1013. Verify exact PCB silkscreen and revision (especially V1–V4 IMU differences).",
+        "Betaflight recovery uses the official generic STM32H743 hex from Betaflight 2026.12.2 (SHA-256 pinned); apply unified target MATEKH743 configuration after flashing."
       ]
     },
     {
@@ -2713,8 +2823,20 @@
               "applicationSha256": "e6a69c60b40bdefbb1353d4ad16915768e11d67afa58a88314119d733ff48e08"
             }
           ]
+        },
+        "betaflight": {
+          "target": "SPEEDYBEEF405V3",
+          "mcu": "STM32F405",
+          "manufacturer": "SPBE",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32F405.hex",
+          "bytes": 1824816,
+          "sha256": "efb1bcc4a7de83286a9dd24f02a60c515dd77ed8df0aea87053820dee97a1079"
         }
-      }
+      },
+      "warnings": [
+        "Betaflight recovery uses the official generic STM32F405 hex from Betaflight 2026.12.2 (SHA-256 pinned); apply unified target SPEEDYBEEF405V3 configuration after flashing."
+      ]
     },
     {
       "id": "speedybee:f405-v4",
@@ -2779,8 +2901,20 @@
               "applicationSha256": "a27831099433760da8b1ae846aa3101668c0192accc239795b3a9ac25c5ded16"
             }
           ]
+        },
+        "betaflight": {
+          "target": "SPEEDYBEEF405V4",
+          "mcu": "STM32F405",
+          "manufacturer": "SPBE",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32F405.hex",
+          "bytes": 1824816,
+          "sha256": "efb1bcc4a7de83286a9dd24f02a60c515dd77ed8df0aea87053820dee97a1079"
         }
-      }
+      },
+      "warnings": [
+        "Betaflight recovery uses the official generic STM32F405 hex from Betaflight 2026.12.2 (SHA-256 pinned); apply unified target SPEEDYBEEF405V4 configuration after flashing."
+      ]
     },
     {
       "id": "speedybee:f405-v5",
@@ -2903,8 +3037,20 @@
               "applicationSha256": "d78d500ecfc8123d2aa979fd777349a5fb21ad67f956d5762c21773c0c1710ce"
             }
           ]
+        },
+        "betaflight": {
+          "target": "SPEEDYBEEF405MINI",
+          "mcu": "STM32F405",
+          "manufacturer": "SPBE",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32F405.hex",
+          "bytes": 1824816,
+          "sha256": "efb1bcc4a7de83286a9dd24f02a60c515dd77ed8df0aea87053820dee97a1079"
         }
-      }
+      },
+      "warnings": [
+        "Betaflight recovery uses the official generic STM32F405 hex from Betaflight 2026.12.2 (SHA-256 pinned); apply unified target SPEEDYBEEF405MINI configuration after flashing."
+      ]
     },
     {
       "id": "speedybee:f405-wing",
@@ -3094,8 +3240,20 @@
           "bytes": 1319988,
           "sha256": "714ca6e6fc5db4d8534492354bdb82489d846df96eb8c16c33ab8bac67efafd8",
           "boardIdentifier": "SB73"
+        },
+        "betaflight": {
+          "target": "SPEEDYBEEF7",
+          "mcu": "STM32F722",
+          "manufacturer": "SPBE",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32F722.hex",
+          "bytes": 1310032,
+          "sha256": "2a81d33091961b7686ca106c733d355ef594466f4863a9c7809197480227bfb8"
         }
-      }
+      },
+      "warnings": [
+        "Betaflight recovery uses the official generic STM32F722 hex from Betaflight 2026.12.2 (SHA-256 pinned); apply unified target SPEEDYBEEF7 configuration after flashing."
+      ]
     },
     {
       "id": "speedybee:f7-mini",
@@ -3251,8 +3409,20 @@
           "bytes": 1311372,
           "sha256": "8ef2f140907e044cf2bb45d8b4670db9ba80848d999429f721f28840682c3bc0",
           "boardIdentifier": "IFBL"
+        },
+        "betaflight": {
+          "target": "IFLIGHT_BLITZ_F7_PRO",
+          "mcu": "STM32F722",
+          "manufacturer": "IFRC",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32F722.hex",
+          "bytes": 1310032,
+          "sha256": "2a81d33091961b7686ca106c733d355ef594466f4863a9c7809197480227bfb8"
         }
-      }
+      },
+      "warnings": [
+        "Betaflight recovery uses the official generic STM32F722 hex from Betaflight 2026.12.2 (SHA-256 pinned); apply unified target IFLIGHT_BLITZ_F7_PRO configuration after flashing."
+      ]
     },
     {
       "id": "iflight:blitz-f745",
@@ -3702,8 +3872,20 @@
           "file": "inav_9.1.0_FOXEERF722V2.hex",
           "bytes": 1305215,
           "sha256": "97a2a6e792f40ccc5a50aad0ce3c1c4374b020cd12fee061b5abd8913e0776ea"
+        },
+        "betaflight": {
+          "target": "FOXEERF722V2",
+          "mcu": "STM32F722",
+          "manufacturer": "FOXE",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32F722.hex",
+          "bytes": 1310032,
+          "sha256": "2a81d33091961b7686ca106c733d355ef594466f4863a9c7809197480227bfb8"
         }
-      }
+      },
+      "warnings": [
+        "Betaflight recovery uses the official generic STM32F722 hex from Betaflight 2026.12.2 (SHA-256 pinned); apply unified target FOXEERF722V2 configuration after flashing."
+      ]
     },
     {
       "id": "foxeer:f722-v4",
@@ -3886,8 +4068,20 @@
               "applicationSha256": "5ab6a20c3dfd6b10c620256ae21f49036b715c5e75331297bc1ca0ab31c8f8c4"
             }
           ]
+        },
+        "betaflight": {
+          "target": "FOXEERH743",
+          "mcu": "STM32H743",
+          "manufacturer": "FOXE",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32H743.hex",
+          "bytes": 1949315,
+          "sha256": "e125b9c459cfc44c25d3409cc148046f0aa23a70fba0373e90e58f3c0ad075c1"
         }
-      }
+      },
+      "warnings": [
+        "Betaflight recovery uses the official generic STM32H743 hex from Betaflight 2026.12.2 (SHA-256 pinned); apply unified target FOXEERH743 configuration after flashing."
+      ]
     },
     {
       "id": "hglrc:f405-v2",
@@ -3915,8 +4109,20 @@
           "bytes": 1735756,
           "sha256": "e0cccad022ca2a36976f49f9eae23dd7beb419f11f0527017dbaabb103c8e71a",
           "boardIdentifier": "HGF4"
+        },
+        "betaflight": {
+          "target": "HGLRCF405V2",
+          "mcu": "STM32F405",
+          "manufacturer": "HGLR",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32F405.hex",
+          "bytes": 1824816,
+          "sha256": "efb1bcc4a7de83286a9dd24f02a60c515dd77ed8df0aea87053820dee97a1079"
         }
-      }
+      },
+      "warnings": [
+        "Betaflight recovery uses the official generic STM32F405 hex from Betaflight 2026.12.2 (SHA-256 pinned); apply unified target HGLRCF405V2 configuration after flashing."
+      ]
     },
     {
       "id": "hglrc:f722",
@@ -3944,8 +4150,20 @@
           "bytes": 1312812,
           "sha256": "2bb686b3f9aaf47f066f507ca90c22efc56af85653a566f416f1a994df1b17bc",
           "boardIdentifier": "HGF7"
+        },
+        "betaflight": {
+          "target": "HGLRCF722",
+          "mcu": "STM32F722",
+          "manufacturer": "HGLR",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32F722.hex",
+          "bytes": 1310032,
+          "sha256": "2a81d33091961b7686ca106c733d355ef594466f4863a9c7809197480227bfb8"
         }
-      }
+      },
+      "warnings": [
+        "Betaflight recovery uses the official generic STM32F722 hex from Betaflight 2026.12.2 (SHA-256 pinned); apply unified target HGLRCF722 configuration after flashing."
+      ]
     },
     {
       "id": "flywoo:f405-pro",
@@ -4069,8 +4287,20 @@
           "bytes": 1320605,
           "sha256": "c88e3054e2b313ed7785b08e6e51b65b052fc99cb588411ccf3248fdc62170c3",
           "boardIdentifier": "FWF7"
+        },
+        "betaflight": {
+          "target": "FLYWOOF722PRO",
+          "mcu": "STM32F722",
+          "manufacturer": "FLWO",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32F722.hex",
+          "bytes": 1310032,
+          "sha256": "2a81d33091961b7686ca106c733d355ef594466f4863a9c7809197480227bfb8"
         }
-      }
+      },
+      "warnings": [
+        "Betaflight recovery uses the official generic STM32F722 hex from Betaflight 2026.12.2 (SHA-256 pinned); apply unified target FLYWOOF722PRO configuration after flashing."
+      ]
     },
     {
       "id": "flywoo:f7-dual",
@@ -4579,8 +4809,20 @@
           "bytes": 1320155,
           "sha256": "2eb207ba3bd562e26a73896fd059f37360638559617e84ec63ef73497b34b12b",
           "boardIdentifier": "M72B"
+        },
+        "betaflight": {
+          "target": "MAMBAF722_2022A",
+          "mcu": "STM32F722",
+          "manufacturer": "DIAT",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32F722.hex",
+          "bytes": 1310032,
+          "sha256": "2a81d33091961b7686ca106c733d355ef594466f4863a9c7809197480227bfb8"
         }
-      }
+      },
+      "warnings": [
+        "Betaflight recovery uses the official generic STM32F722 hex from Betaflight 2026.12.2 (SHA-256 pinned); apply unified target MAMBAF722_2022A configuration after flashing."
+      ]
     },
     {
       "id": "diatone:mamba-f722-2022b",
@@ -4704,8 +4946,20 @@
               "applicationSha256": "5447517607486cfb55206e5ee87f0ea6f4d8b509a8894e346b14bf8dd845eced"
             }
           ]
+        },
+        "betaflight": {
+          "target": "MAMBAH743",
+          "mcu": "STM32H743",
+          "manufacturer": "DIAT",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32H743.hex",
+          "bytes": 1949315,
+          "sha256": "e125b9c459cfc44c25d3409cc148046f0aa23a70fba0373e90e58f3c0ad075c1"
         }
-      }
+      },
+      "warnings": [
+        "Betaflight recovery uses the official generic STM32H743 hex from Betaflight 2026.12.2 (SHA-256 pinned); apply unified target MAMBAH743 configuration after flashing."
+      ]
     },
     {
       "id": "diatone:mamba-h743-2022b",
@@ -4733,6 +4987,192 @@
           "file": "inav_9.1.0_MAMBAH743_2022B.hex",
           "bytes": 1849081,
           "sha256": "fcadd7fd2dcdc3b14c1162be49fd58ef63b381abe5912e784c7b413dc753f731"
+        },
+        "betaflight": {
+          "target": "MAMBAH743_2022B",
+          "mcu": "STM32H743",
+          "manufacturer": "DIAT",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32H743.hex",
+          "bytes": 1949315,
+          "sha256": "e125b9c459cfc44c25d3409cc148046f0aa23a70fba0373e90e58f3c0ad075c1"
+        }
+      },
+      "warnings": [
+        "Betaflight recovery uses the official generic STM32H743 hex from Betaflight 2026.12.2 (SHA-256 pinned); apply unified target MAMBAH743_2022B configuration after flashing."
+      ]
+    },
+    {
+      "id": "px4:fmu-v2",
+      "manufacturer": "3D Robotics",
+      "model": "Pixhawk 1 (FMUv2)",
+      "revisions": [
+        "FMUv2 (STM32F427, board ID 9, USB PID 0x11)"
+      ],
+      "requiresRevisionConfirm": true,
+      "processor": "STM32F427",
+      "flashBytes": 2097152,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://docs.px4.io/main/en/hardware/reference_design.html",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 9,
+        "appOffset": 16384,
+        "note": "PX4 legacy bootloader occupies the first 16 KiB (upstream boards/px4/fmu-v2 script.ld: flash ORIGIN 0x08004000); recovery via PX4 bootloader profile px4:fmu-v2."
+      },
+      "targets": {
+        "px4": {
+          "target": "px4_fmu-v2",
+          "boardId": 9
+        }
+      },
+      "ambiguityGroup": "pixhawk-fmu-v2-v3"
+    },
+    {
+      "id": "px4:fmu-v3",
+      "manufacturer": "PX4 reference design",
+      "model": "FMUv3",
+      "revisions": [
+        "FMUv3 (STM32F427, board ID 9, USB PID 0x11)"
+      ],
+      "requiresRevisionConfirm": true,
+      "processor": "STM32F427",
+      "flashBytes": 2097152,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://docs.px4.io/main/en/hardware/reference_design.html",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 9,
+        "appOffset": 16384,
+        "note": "PX4 legacy bootloader occupies the first 16 KiB (upstream boards/px4/fmu-v3 script.ld: flash ORIGIN 0x08004000); recovery via PX4 bootloader profile px4:fmu-v2 (shared FMUv2/v3 profile)."
+      },
+      "targets": {
+        "px4": {
+          "target": "px4_fmu-v3",
+          "boardId": 9
+        }
+      },
+      "ambiguityGroup": "pixhawk-fmu-v2-v3"
+    },
+    {
+      "id": "px4:fmu-v4",
+      "manufacturer": "PX4 reference design",
+      "model": "Pixracer (FMUv4)",
+      "revisions": [
+        "FMUv4 Pixracer (STM32F427, board ID 11, USB PID 0x12)"
+      ],
+      "requiresRevisionConfirm": true,
+      "processor": "STM32F427",
+      "flashBytes": 2097152,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://docs.px4.io/main/en/hardware/reference_design.html",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 11,
+        "appOffset": 16384,
+        "note": "PX4 legacy bootloader occupies the first 16 KiB (upstream boards/px4/fmu-v4 script.ld: flash ORIGIN 0x08004000); recovery via PX4 bootloader profile px4:fmu-v4."
+      },
+      "targets": {
+        "px4": {
+          "target": "px4_fmu-v4",
+          "boardId": 11
+        }
+      },
+      "ambiguityGroup": "pixracer-fmu-v4"
+    },
+    {
+      "id": "px4:fmu-v4pro",
+      "manufacturer": "Drotek",
+      "model": "Pixhawk 3 PRO (FMUv4 PRO)",
+      "revisions": [
+        "FMUv4 PRO (STM32F469, board ID 13, USB PID 0x13)"
+      ],
+      "requiresRevisionConfirm": true,
+      "processor": "STM32F469",
+      "flashBytes": 2097152,
+      "firstSector": 32768,
+      "recoveryStatus": "supported",
+      "docsUrl": "https://docs.px4.io/main/en/hardware/reference_design.html",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-combined-hex",
+        "boardId": 13,
+        "appOffset": 16384,
+        "note": "PX4 legacy bootloader occupies the first 16 KiB (upstream boards/px4/fmu-v4pro script.ld: STM32F469II flash ORIGIN 0x08004000); recovery via PX4 bootloader profile px4:fmu-v4pro."
+      },
+      "targets": {
+        "px4": {
+          "target": "px4_fmu-v4pro",
+          "boardId": 13
+        }
+      },
+      "ambiguityGroup": "pixhawk3pro-fmu-v4pro"
+    },
+    {
+      "id": "happymodel:crazybee-f4fr",
+      "manufacturer": "Happymodel",
+      "model": "CrazybeeF4 FR",
+      "revisions": [
+        "CrazybeeF4 FR (STM32F411CEU6, 512 KiB)"
+      ],
+      "requiresRevisionConfirm": false,
+      "processor": "STM32F411",
+      "flashBytes": 524288,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "validationStatus": "documented",
+      "docsUrl": "https://github.com/betaflight/unified-targets/blob/master/configs/default/HAMO-CRAZYBEEF4FR.config",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-direct-app",
+        "note": "Betaflight recovery via STM32 USB DFU (0483:DF11) direct application flashing at 0x08000000 with the official Betaflight 2026.12.2 board-specific hex (SHA-256 pinned)."
+      },
+      "targets": {
+        "betaflight": {
+          "target": "CRAZYBEEF4FR",
+          "mcu": "STM32F411",
+          "manufacturer": "HAMO",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32F411_CRAZYBEEF4FR.hex",
+          "bytes": 1140263,
+          "sha256": "67f19f8f99b50dc24f74e174d53fda512404d948787ac2d1dcb9ca46bad018ef"
+        }
+      }
+    },
+    {
+      "id": "happymodel:crazybee-f4sx1280",
+      "manufacturer": "Happymodel",
+      "model": "CrazybeeF4 SX1280",
+      "revisions": [
+        "CrazybeeF4 SX1280 (STM32F411CEU6, 512 KiB)"
+      ],
+      "requiresRevisionConfirm": false,
+      "processor": "STM32F411",
+      "flashBytes": 524288,
+      "firstSector": 16384,
+      "recoveryStatus": "supported",
+      "validationStatus": "documented",
+      "docsUrl": "https://github.com/betaflight/unified-targets/blob/master/configs/default/HAMO-CRAZYBEEF4SX1280.config",
+      "bootloader": {
+        "required": true,
+        "mechanism": "dfu-direct-app",
+        "note": "Betaflight recovery via STM32 USB DFU (0483:DF11) direct application flashing at 0x08000000 with the official Betaflight 2026.12.2 board-specific hex (SHA-256 pinned)."
+      },
+      "targets": {
+        "betaflight": {
+          "target": "CRAZYBEEF4SX1280",
+          "mcu": "STM32F411",
+          "manufacturer": "HAMO",
+          "version": "2026.12.2",
+          "file": "betaflight_2026.12.2_STM32F411_CRAZYBEEF4SX1280.hex",
+          "bytes": 1172544,
+          "sha256": "b3443b44bf07916f40f87fc2c8730496af56c89fc13e228714aa82fe652025af"
         }
       }
     }

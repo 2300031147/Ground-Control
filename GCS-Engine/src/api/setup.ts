@@ -48,7 +48,11 @@ export function setupOverview(gcs: GcsBackendApi, key: VehicleKey) {
   const telemetry = gcs.telemetry.getSnapshot(key);
   const params = gcs.parameters.listParameters(key);
   const inventory = setupInventory(params);
-  const warnings = telemetry.recentStatusTexts.filter(s => s.severity <= 4 || /prearm/i.test(s.text));
+  // Active warnings only: fresh controller messages. History remains in the
+  // telemetry snapshot; stale entries must not show as current faults.
+  const warnings = telemetry.recentStatusTexts.filter(
+    s => Date.now() - s.receivedAtMs <= 15_000 && (s.severity <= 4 || /prearm/i.test(s.text)),
+  );
   return {
     vehicle, ...inventory, warnings, rc: telemetry.rcChannels,
     diagnostics: gcs.diagnostics.evaluateNow(key),

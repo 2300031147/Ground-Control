@@ -19,9 +19,26 @@ interface TelemetryHudCardProps {
   source: string;
   imperial: boolean;
   videoStream: any;
+  streamOptions?: Array<{ streamId: string; name: string; uri: string }>;
+  selectedStreamId?: string | null;
+  onSelectStream?: (streamId: string) => void;
+  secondaryStreamId?: string | null;
+  onSelectSecondaryStream?: (streamId: string | null) => void;
+  lowLatency?: boolean;
 }
 
-export default function TelemetryHudCard({ snapshot, source, imperial, videoStream }: TelemetryHudCardProps) {
+function StreamView({ uri, lowLatency }: { uri: string; lowLatency?: boolean }) {
+  if (/^https?:/i.test(uri)) {
+    return /mjpeg|mjpg/i.test(uri) ? (
+      <img src={uri} alt="Live camera" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+    ) : (
+      <video style={{ width: '100%', height: '100%' }} src={uri} muted autoPlay controls />
+    );
+  }
+  return <VideoFrames key={uri} uri={uri} lowLatency={lowLatency} />;
+}
+
+export default function TelemetryHudCard({ snapshot, source, imperial, videoStream, streamOptions, selectedStreamId, onSelectStream, secondaryStreamId, onSelectSecondaryStream, lowLatency }: TelemetryHudCardProps) {
   const [cameraOpen, setCameraOpen] = useState(true);
   const [infoOpen, setInfoOpen] = useState(true);
 
@@ -40,7 +57,42 @@ export default function TelemetryHudCard({ snapshot, source, imperial, videoStre
     <div className="hud-bottom-left-dock tabular" aria-label="Live Flight Telemetry & Camera HUD">
       {cameraOpen ? (
         <div className="glass-panel hud-telemetry-card hud-dock-card">
-          <div className="camera-feed-box" style={{ display: 'grid', placeItems: 'center' }}>
+          {streamOptions && streamOptions.length > 1 && (
+              <label>
+                Camera stream
+                <select
+                  aria-label="Camera stream"
+                  value={selectedStreamId ?? ''}
+                  onChange={(e) => onSelectStream?.(e.target.value)}
+                >
+                  {streamOptions.map((o) => (
+                    <option key={o.streamId} value={o.streamId}>
+                      {o.name || 'Stream ' + o.streamId}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {streamOptions && streamOptions.length > 1 && onSelectSecondaryStream && (
+              <label>
+                Secondary (PiP)
+                <select
+                  aria-label="Secondary camera stream"
+                  value={secondaryStreamId ?? ''}
+                  onChange={(e) => onSelectSecondaryStream(e.target.value === '' ? null : e.target.value)}
+                >
+                  <option value="">Off</option>
+                  {streamOptions
+                    .filter((o) => o.streamId !== selectedStreamId)
+                    .map((o) => (
+                      <option key={o.streamId} value={o.streamId}>
+                        {o.name || 'Stream ' + o.streamId}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            )}
+            <div className="camera-feed-box" style={{ display: 'grid', placeItems: 'center' }}>
             <button
               type="button"
               className="cam-minimize-btn"
@@ -51,19 +103,35 @@ export default function TelemetryHudCard({ snapshot, source, imperial, videoStre
               <Minus size={13} />
             </button>
 
-            {source && /^https?:/i.test(source) ? (
-              /mjpeg|mjpg/i.test(source) ? (
-                <img src={source} alt="Live camera" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
-              ) : (
-                <video style={{ width: '100%', height: '100%' }} src={source} muted autoPlay controls />
-              )
-            ) : source ? (
-              <VideoFrames key={source} uri={source} />
+            <div style={{ position: 'relative', width: '100%', height: '100%' }}>
+            {source ? (
+              <StreamView uri={source} lowLatency={lowLatency} />
             ) : videoStream?.uri ? (
-              'Video stream detected'
+              <StreamView uri={videoStream.uri} lowLatency={lowLatency} />
             ) : (
               'No camera stream'
             )}
+            {secondaryStreamId != null &&
+              secondaryStreamId !== selectedStreamId &&
+              (() => {
+                const sec = streamOptions?.find((o) => o.streamId === secondaryStreamId);
+                if (!sec?.uri) return null;
+                return (
+                  <div
+                    aria-label="Secondary camera picture-in-picture"
+                    style={{
+                      position: 'absolute', right: 6, bottom: 6, width: '34%', aspectRatio: '16 / 9',
+                      border: '1px solid #ffffff55', background: '#10141b', overflow: 'hidden', zIndex: 2,
+                    }}
+                  >
+                    <StreamView uri={sec.uri} lowLatency={lowLatency} />
+                    <span style={{ position: 'absolute', left: 4, top: 2, fontSize: 10, background: '#000a', padding: '0 4px' }}>
+                      {sec.name || 'Secondary'}
+                    </span>
+                  </div>
+                );
+              })()}
+            </div>
           </div>
 
           {infoOpen ? (

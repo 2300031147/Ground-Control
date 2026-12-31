@@ -1,5 +1,6 @@
 import { matchController } from './controllerIdentity.ts';
 import type { Device, FirmwareVerificationOutcome } from './firmwareUpdate.ts';
+import { firmwareVersionMatchLevel } from './firmwareVersion.ts';
 
 // Pure, browser-safe post-DFU Betaflight/INAV serial discovery & MSP startup evaluation.
 // Strictly isolated from MAVLink — never references MAVLink types, transports, or endpoints.
@@ -160,7 +161,14 @@ export function evaluateMspStartupOutcome(
   if (res.variant && res.variant !== wantVariant) {
     issues.push(`variant ${res.variant} != ${wantVariant}`);
   }
-  if (res.version && res.version !== expected.version) {
+  // Task 003: reconcile MSP version comparison with backend's shared policy.
+  // Bare MSP FC_VERSION carries major.minor.patch without prerelease/build tags,
+  // so matching series with missing build/tag evidence resolves to 'series-only'
+  // rather than a false mismatch or a false exact-build confirmation.
+  const versionLevel = res.version
+    ? firmwareVersionMatchLevel(expected.version, res.version, res.buildInfo)
+    : 'insufficient';
+  if (res.version && versionLevel === 'mismatch') {
     issues.push(`version ${res.version} != ${expected.version}`);
   }
   const reportedTargets = [res.boardName, res.targetName].filter((v): v is string => !!v).map((v) => v.toUpperCase());
@@ -195,7 +203,7 @@ export function evaluateMspStartupOutcome(
     (expected.manufacturer !== undefined && expected.manufacturer !== '' && !res.manufacturerId && !expected.manufacturerOptional) ||
     (!!expected.boardId && !res.boardId) ||
     (expected.hardwareRevision !== undefined && res.hardwareRevision === undefined);
-  if (res.status === 'unconfirmed' || missingIdentity) {
+  if (res.status === 'unconfirmed' || missingIdentity || versionLevel === 'insufficient') {
     return {
       state: 'unconfirmed',
       verificationOutcome: 'unavailable',
@@ -205,6 +213,24 @@ export function evaluateMspStartupOutcome(
         (res.mismatchReason ? ` (${res.mismatchReason})` : '') +
         '. Automatic reflashing is disabled; verify target and version manually.',
       recoveryGuidance: GUIDANCE_INCOMPLETE,
+      autoReflashAllowed: false,
+    };
+  }
+
+  if (versionLevel === 'series') {
+    return {
+      state: 'confirmed',
+      verificationOutcome: 'series-only',
+      headline: 'Series-only startup match',
+      detail:
+        `Matched release series ${reportedLabel} on ${res.port}` +
+        ` (expected ${expected.version}; exact build/prerelease tag is not independently reported by MSP FC_VERSION)` +
+        (res.apiVersion ? ` (MSP API ${res.apiVersion})` : '') +
+        (res.manufacturerId ? ` · ${res.manufacturerId}` : '') +
+        (res.boardId ? ` · Board ID ${res.boardId}` : '') +
+        (res.hardwareRevision !== undefined ? ` · HW rev ${res.hardwareRevision}` : '') +
+        '. Serial connection released cleanly.',
+      recoveryGuidance: [],
       autoReflashAllowed: false,
     };
   }

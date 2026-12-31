@@ -28,6 +28,7 @@ export type McuFamily = 'STM32F4' | 'STM32F7' | 'STM32H7' | 'HC32F4A0';
 export type Stm32Family =
   | 'STM32F405'
   | 'STM32F427'
+  | 'STM32F469'
   | 'STM32F745'
   | 'STM32F765'
   | 'STM32F767'
@@ -104,6 +105,10 @@ export interface BootloaderRecoveryTarget {
 const SRAM_F427: SramRange[] = [
   { start: 0x10000000, end: 0x10010000, label: 'CCMRAM (64 KiB)' },
   { start: 0x20000000, end: 0x20030000, label: 'SRAM1-3 (192 KiB)' },
+];
+const SRAM_F469: SramRange[] = [
+  { start: 0x10000000, end: 0x10010000, label: 'CCMRAM (64 KiB)' },
+  { start: 0x20000000, end: 0x20050000, label: 'SRAM1-3 (320 KiB)' },
 ];
 const SRAM_F765: SramRange[] = [
   { start: 0x20000000, end: 0x20080000, label: 'DTCM+SRAM1+2 (512 KiB)' },
@@ -739,6 +744,122 @@ export const bootloaderRecoveryTargets: BootloaderRecoveryTarget[] = [
     warnings: [
       'Legacy FMUv2 silicon revisions may have only 1 MiB usable flash due to STM32F427 errata; verify your backup size first.',
       'No prebuilt v1.18.0 *_bootloader.bin asset is published for FMUv2/v3.',
+    ],
+  },
+  {
+    id: 'px4:fmu-v4',
+    stack: 'px4',
+    model: 'Pixracer (FMUv4)',
+    target: 'px4_fmu-v4_bootloader',
+    firmwareTarget: 'px4_fmu-v4_default.px4',
+    boardId: 11,
+    hardwareRevision: 'FMUv4 Pixracer (STM32F427, board ID 11)',
+    requiresRevisionConfirm: true,
+    ambiguityGroup: 'pixracer-fmu-v4',
+    mcu: 'STM32F427',
+    mcuFamily: 'STM32F4',
+    recoveryMethod: 'stm32-dfu',
+    reviewStatus: 'manual-only',
+    flashBytes: 2 * 1024 * 1024,
+    firstSector: 16384,
+    sectorCount: 12,
+    bankModes: ['single', 'dual'],
+    bootloaderBytes: 16384,
+    bootloaderAddress: STM32_FLASH_BASE,
+    appOffset: 16384,
+    appMaxBytes: 2 * 1024 * 1024 - 16384,
+    sramRanges: SRAM_F427,
+    dfuUsbId: '0483:df11',
+    bootloaderUsbIds: ['26ac:0012'],
+    officialDocsUrl: 'https://docs.px4.io/main/en/advanced_config/bootloader_update.html',
+    officialSource: {
+      type: 'px4-bootloader-repo',
+      repoUrl: px4Manifest.legacyRepo,
+      docsUrl: 'https://docs.px4.io/main/en/advanced_config/bootloader_update.html',
+      downloadAvailable: false,
+    },
+    recoveryInterfaces: [
+      {
+        method: 'stm32-dfu',
+        supportedInApp: true,
+        label: 'STM32 USB DFU (0483:DF11)',
+        entryProcedure: 'Bridge BOOT0 to 3.3V on the Pixracer FMU processor per PX4 docs and connect USB.',
+        tools: 'Built-in Aerovhyn WebUSB DFU (local verified .bin/.hex required)',
+      },
+      {
+        method: 'swd',
+        supportedInApp: false,
+        label: 'SWD Hardware Debugger (external fallback)',
+        entryProcedure: 'Connect ST-Link/J-Link to FMU SWD header and flash px4_fmu-v4_bootloader.bin at 0x08000000.',
+        tools: 'STM32CubeProgrammer or OpenOCD',
+      },
+    ],
+    steps: [
+      'Bridge BOOT0 to 3.3V on the Pixracer FMU processor per PX4 docs and connect USB.',
+      'Supply the verified px4_fmu-v4 bootloader (.bin or .hex) from PX4/PX4-Bootloader with its trusted SHA-256.',
+      'Back up internal flash, write sector 0 at 0x08000000 (16 KiB), verify full readback, and exit DFU.',
+    ],
+    warnings: [
+      'No prebuilt v1.18.0 *_bootloader.bin asset is published for FMUv4.',
+      'Ensure the device is FMUv4 (11), not FMUv2/v3 (9) or FMUv4 PRO (13).',
+    ],
+  },
+  {
+    id: 'px4:fmu-v4pro',
+    stack: 'px4',
+    model: 'Drotek Pixhawk 3 PRO (FMUv4 PRO)',
+    target: 'px4_fmu-v4pro_bootloader',
+    firmwareTarget: 'px4_fmu-v4pro_default.px4',
+    boardId: 13,
+    hardwareRevision: 'FMUv4 PRO (STM32F469, board ID 13)',
+    requiresRevisionConfirm: true,
+    ambiguityGroup: 'pixhawk3pro-fmu-v4pro',
+    mcu: 'STM32F469',
+    mcuFamily: 'STM32F4',
+    recoveryMethod: 'stm32-dfu',
+    reviewStatus: 'manual-only',
+    flashBytes: 2 * 1024 * 1024,
+    firstSector: 32768,
+    sectorCount: 24,
+    bankModes: ['single', 'dual'],
+    bootloaderBytes: 16384,
+    bootloaderAddress: STM32_FLASH_BASE,
+    appOffset: 16384,
+    appMaxBytes: 2 * 1024 * 1024 - 16384,
+    sramRanges: SRAM_F469,
+    dfuUsbId: '0483:df11',
+    bootloaderUsbIds: ['26ac:0013'],
+    officialDocsUrl: 'https://docs.px4.io/main/en/advanced_config/bootloader_update.html',
+    officialSource: {
+      type: 'px4-bootloader-repo',
+      repoUrl: px4Manifest.legacyRepo,
+      docsUrl: 'https://docs.px4.io/main/en/advanced_config/bootloader_update.html',
+      downloadAvailable: false,
+    },
+    recoveryInterfaces: [
+      {
+        method: 'stm32-dfu',
+        supportedInApp: true,
+        label: 'STM32 USB DFU (0483:DF11)',
+        entryProcedure: 'Bridge BOOT0 to 3.3V on the Pixhawk 3 PRO FMU processor per PX4 docs and connect USB.',
+        tools: 'Built-in Aerovhyn WebUSB DFU (local verified .bin/.hex required)',
+      },
+      {
+        method: 'swd',
+        supportedInApp: false,
+        label: 'SWD Hardware Debugger (external fallback)',
+        entryProcedure: 'Connect ST-Link/J-Link to FMU SWD header and flash px4_fmu-v4pro_bootloader.bin at 0x08000000.',
+        tools: 'STM32CubeProgrammer or OpenOCD',
+      },
+    ],
+    steps: [
+      'Bridge BOOT0 to 3.3V on the Pixhawk 3 PRO FMU processor per PX4 docs and connect USB.',
+      'Supply the verified px4_fmu-v4pro bootloader (.bin or .hex) from PX4/PX4-Bootloader with its trusted SHA-256.',
+      'Back up internal flash, write the first 16 KiB at 0x08000000, verify full readback, and exit DFU.',
+    ],
+    warnings: [
+      'No prebuilt v1.18.0 *_bootloader.bin asset is published for FMUv4 PRO.',
+      'Ensure the device is FMUv4 PRO (13), not FMUv4 (11).',
     ],
   },
   {

@@ -1,18 +1,24 @@
-import type { Fields } from '../contracts.ts';
 import React, { useState } from 'react';
 import { Fields as FieldEditor, Section, station, useTask, download } from './Tools.tsx';
-import { px4Target } from '../planning/firmwareTargets.ts';
+import { px4Target, type FirmwareBoard } from '../planning/firmwareTargets.ts';
 import { LibraryPackagePicker, type LibraryPackageSummary } from './LibraryPackagePicker.tsx';
+import {
+  isRecord, parseFirmwareImageDownload, parsePx4Catalog,
+  type FirmwareLibraryImage, type Px4Catalog,
+} from '../planning/firmwareContracts.ts';
+
 interface FirmwareLibraryProps {
-  boardId: any;
-  onPackage: (image: Fields, filename: string) => void;
-  target: any;
+  boardId: number;
+  onPackage: (image: FirmwareLibraryImage, filename: string) => void;
+  target: FirmwareBoard | null | undefined;
   family: string;
-  stack: any;
+  stack: string | undefined;
 }
 
+const optStr = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
+
 export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: FirmwareLibraryProps) {
-  const [catalog, load] = useState<Fields | null>(null),
+  const [catalog, load] = useState<Px4Catalog | null>(null),
     [file, select] = useState('');
   const [legacy, edit] = useState({ file: '', sha256: '' });
   const [model, set] = useState({
@@ -46,22 +52,34 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
         disabled={busy}
         onUse={(pkg: LibraryPackageSummary) =>
           run(async () => {
-            const data = await station('firmware/library/package', { packageId: pkg.packageId });
-            if (data.package.boardId !== undefined && boardId > 0 && data.package.boardId !== boardId)
+            const raw: unknown = await station('firmware/library/package', { packageId: pkg.packageId });
+            if (!isRecord(raw) || !isRecord(raw.package))
+              throw Error('Library package response failed validation.');
+            const pkgRec = raw.package;
+            const parsed = parseFirmwareImageDownload({
+              base64: raw.base64,
+              sha256: pkgRec.sha256,
+              ...(typeof pkgRec.boardId === 'number' ? { boardId: pkgRec.boardId } : {}),
+            });
+            if (!parsed.ok) throw Error('Library package failed validation: ' + parsed.errors.join('; '));
+            const data = parsed.value;
+            if (data.boardId !== undefined && boardId > 0 && data.boardId !== boardId)
               throw Error('Cached package board ID differs from the connected controller. Refusing to use it.');
+            const fileName = optStr(pkgRec.fileName);
+            if (!fileName) throw Error('Library package failed validation: fileName missing.');
             if (!live.current) return;
             onPackage(
               {
-                base64: data.base64, boardId, sha256: data.package.sha256,
-                version: data.package.version, family: data.package.vehicleType,
-                manufacturer: data.package.manufacturer, hardwareRevision: data.package.hardwareRevision,
+                base64: data.base64, boardId, sha256: data.sha256,
+                version: optStr(pkgRec.version), family: optStr(pkgRec.vehicleType),
+                manufacturer: optStr(pkgRec.manufacturer), hardwareRevision: optStr(pkgRec.hardwareRevision),
                 // Exact selected-package identity, forwarded to inspect so
                 // the backend binds and validates it before any erase.
                 libraryPackageId: pkg.packageId, target: pkg.target, stack: pkg.stack,
               },
-              data.package.fileName,
+              fileName,
             );
-            return { source: 'offline library (SHA-256 verified)', boardId, sha256: data.package.sha256 };
+            return { source: 'offline library (SHA-256 verified)', boardId, sha256: data.sha256 };
           })
         }
       />
@@ -87,7 +105,7 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
             >
               <option value="">Select vehicle type</option>
               {(target?.families ?? ['Copter', 'Plane', 'Rover', 'Sub', 'Helicopter', 'AntennaTracker']).map(
-                (value: any) => (
+                (value) => (
                   <option key={value}>{value}</option>
                 ),
               )}
@@ -119,15 +137,17 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
             disabled={busy || !(boardId > 0) || !model.board || !model.family}
             onClick={() =>
               run(async () => {
-                const image = await station('firmware/stable', {
+                const parsed = parseFirmwareImageDownload(await station('firmware/stable', {
                   ...model,
                   boardId,
                   version: version || undefined,
-                });
+                }));
+                if (!parsed.ok) throw Error('Firmware download failed validation: ' + parsed.errors.join('; '));
+                const image = parsed.value;
                 if (image.boardId !== boardId) throw Error('Wrong board ID');
                 if (!live.current) return;
                 onPackage(
-                  { ...image, version: version || image.version, family: model.family, stack: 'ardupilot', target: model.board },
+                  { base64: image.base64, sha256: image.sha256, boardId: image.boardId, version: version || image.version, family: model.family, stack: 'ardupilot', target: model.board },
                   model.board + '-' + model.family + '.apj',
                 );
                 download(
@@ -162,9 +182,11 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
             disabled={busy}
             onClick={() =>
               run(async () => {
-                const next = await station('firmware/px4', release ? { release } : {});
+                const parsed = parsePx4Catalog(await station('firmware/px4', release ? { release } : {}));
+                if (!parsed.ok) throw Error('PX4 catalog failed validation: ' + parsed.errors.join('; '));
+                const next = parsed.value;
                 load(next);
-                select(px4Target(target?.name, next.images));
+                select(px4Target(target?.name ?? '', next.images));
                 return next.release + ' · ' + next.images.length + ' default board builds';
               })
             }
@@ -177,7 +199,7 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
                 Release {catalog.release} · Board target
                 <select aria-label="PX4 board target" value={file} onChange={(e) => select(e.target.value)}>
                   <option value="">Select exact hardware</option>
-                  {catalog.images.map((i: any) => (
+                  {catalog.images.map((i) => (
                     <option key={i.file} value={i.file}>
                       {i.file.replace('_default.px4', '')}
                     </option>
@@ -189,14 +211,16 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
                 disabled={!file || busy || !(boardId > 0)}
                 onClick={() =>
                   run(async () => {
-                    const image = await station('firmware/px4', { file, release: catalog.release, boardId });
+                    const parsed = parseFirmwareImageDownload(await station('firmware/px4', { file, release: catalog.release, boardId }));
+                    if (!parsed.ok) throw Error('PX4 download failed validation: ' + parsed.errors.join('; '));
+                    const image = parsed.value;
                     if (
                       image.boardId !== boardId ||
-                      image.sha256 !== catalog.images.find((i: Fields) => i.file === file)?.sha256
+                      image.sha256 !== catalog.images.find((i) => i.file === file)?.sha256
                     )
                       throw Error('Release changed. Reload the catalog.');
                     if (!live.current) return;
-                    onPackage({ ...image, version: catalog.release, stack: 'px4', target: file.replace('_default.px4', '') }, file);
+                    onPackage({ base64: image.base64, sha256: image.sha256, boardId: image.boardId, version: catalog.release, stack: 'px4', target: file.replace('_default.px4', '') }, file);
                     download(catalog.release + '-' + file, image.base64, true);
                     return { source: image.url, boardId, sha256: image.sha256 };
                   })
@@ -228,11 +252,13 @@ export function FirmwareLibrary({ boardId, onPackage, target, family, stack }: F
               onClick={() =>
                 run(async () => {
                   const sha256 = legacy.sha256.toLowerCase();
-                  const image = await station('firmware/px4', { file: legacy.file, release, boardId, sha256 });
+                  const parsed = parseFirmwareImageDownload(await station('firmware/px4', { file: legacy.file, release, boardId, sha256 }));
+                  if (!parsed.ok) throw Error('PX4 download failed validation: ' + parsed.errors.join('; '));
+                  const image = parsed.value;
                   if (image.boardId !== boardId || image.sha256 !== sha256)
                     throw Error('Board or checksum mismatch.');
                   if (!live.current) return;
-                  onPackage({ ...image, version: release, stack: 'px4', target: legacy.file.replace('_default.px4', '') }, legacy.file);
+                  onPackage({ base64: image.base64, sha256: image.sha256, boardId: image.boardId, version: release, stack: 'px4', target: legacy.file.replace('_default.px4', '') }, legacy.file);
                   download(release + '-' + legacy.file, image.base64, true);
                   return { source: image.url, boardId, sha256 };
                 })

@@ -6,7 +6,12 @@ import { FirmwareLibrary } from './FirmwareLibrary.tsx';
 import { PostInstallVerification } from './PostInstallVerification.tsx';
 import { IncompleteInstallSessions } from './FirmwareLibraryPanel.tsx';
 import { Section, station, useTask, useRead, base64, vehicle, auth } from './Tools.tsx';
-import { directUsb, readyForInspection, currentReview } from '../planning/firmwareReview.ts';
+import { directUsb, readyForInspection, currentReview, type InspectionReview } from '../planning/firmwareReview.ts';
+import {
+  isRecord, parseDiscoveryPorts, parseInspectionReview, parseParameterBackups,
+  type FirmwareLibraryImage,
+} from '../planning/firmwareContracts.ts';
+import type { Device } from '../planning/firmwareUpdate.ts';
 
 export interface ManualInstalledInfo {
   started: number;
@@ -23,11 +28,34 @@ function loadStoredInstalled(): ManualInstalledInfo | null {
   try {
     const raw = localStorage.getItem(MANUAL_INSTALLED_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as ManualInstalledInfo;
-    if (!parsed || typeof parsed.started !== 'number' || typeof parsed.serial !== 'string' || !parsed.image)
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed) || typeof parsed.started !== 'number' || typeof parsed.serial !== 'string' || !isRecord(parsed.image))
+      return null;
+    const img = parsed.image;
+    if (
+      (img.stack !== 'ardupilot' && img.stack !== 'px4') ||
+      typeof img.version !== 'string' || typeof img.family !== 'string' ||
+      typeof img.channel !== 'string' || typeof img.model !== 'string' ||
+      typeof img.boardId !== 'number'
+    )
       return null;
     if (Date.now() - parsed.started > MANUAL_INSTALLED_TTL_MS) return null;
-    return parsed;
+    return {
+      started: parsed.started,
+      serial: parsed.serial,
+      ...(typeof parsed.installSessionId === 'string' ? { installSessionId: parsed.installSessionId } : {}),
+      ...(Array.isArray(parsed.serialAliases)
+        ? { serialAliases: parsed.serialAliases.filter((x): x is string => typeof x === 'string') }
+        : {}),
+      image: {
+        stack: img.stack,
+        version: img.version,
+        family: img.family,
+        channel: img.channel,
+        model: img.model,
+        boardId: img.boardId,
+      },
+    };
   } catch {
     return null;
   }
@@ -65,10 +93,10 @@ export default function ManualFirmware({ controller }: { controller: Vehicle | n
   const devicesOuter = useRead('recovery/devices', 2500);
   const appSerialByLink = useRef(new Map<string, string>());
   useEffect(() => {
-    const devs = devicesOuter.data?.devices ?? [];
-    for (const p of discoveryOuter.data?.ports ?? []) {
+    const devs: Device[] = devicesOuter.data?.devices ?? [];
+    for (const p of parseDiscoveryPorts(discoveryOuter.data)) {
       if (!p.linkId || p.radio) continue;
-      const serial = devs.find((d: any) => d.path === p.path)?.serialNumber;
+      const serial = devs.find((d) => d.path === p.path)?.serialNumber;
       if (serial) appSerialByLink.current.set(p.linkId, serial);
     }
   }, [discoveryOuter.data, devicesOuter.data]);
@@ -126,8 +154,8 @@ function FirmwareSession({ controller, identity, installed, onInstalledChange, a
   const [file, pick] = useState<File | null>(null);
   const [hash, setHash] = useState('');
   const [port, setPort] = useState('');
-  const [securedDevice, setSecuredDevice] = useState<Fields | null>(null);
-  const [review, setReview] = useState<Fields | null>(null);
+  const [securedDevice, setSecuredDevice] = useState<string | null>(null);
+  const [review, setReview] = useState<InspectionReview | null>(null);
   // Reviewed-package metadata captured from the catalog/library selection.
   // Kept separate from `report` so an offline package inspection (whose
   // manifest has no version/family) does not erase it before verification.
@@ -145,17 +173,17 @@ function FirmwareSession({ controller, identity, installed, onInstalledChange, a
   const status = useRead('recovery/status', 1000);
   const links = useRead('vehicles', 2000);
   const linked =
-    !!controller || !links.data || links.data.vehicles.some((v: any) => v.connectionStatus === 'connected');
+    !!controller || !links.data || links.data.vehicles.some((v: Vehicle) => v.connectionStatus === 'connected');
   const ports = (devices.data?.devices ?? []).filter(directUsb);
   const solePort = !linked && ports.length === 1 ? ports[0]?.path : '';
   const selectedPort = ports.some((d: Fields) => d.path === port) ? port : solePort || '';
-  const device = ports.find((d: any) => d.path === selectedPort);
+  const device = ports.find((d: Device) => d.path === selectedPort);
   const deviceKey =
     device && JSON.stringify([device.path, device.serialNumber, device.vendorId, device.productId]);
   const secured = Boolean(deviceKey && deviceKey === securedDevice);
-  const secure = (confirmed: any) => setSecuredDevice(confirmed ? deviceKey : null);
-  const autoPort = discovery.data?.ports.find((p: any) => !p.radio && p.linkId === live?.linkId);
-  const attached = live ? ports.find((p: any) => p.path === autoPort?.path) : device;
+  const secure = (confirmed: boolean) => setSecuredDevice(confirmed && deviceKey ? deviceKey : null);
+  const autoPort = parseDiscoveryPorts(discovery.data).find((p) => !p.radio && p.linkId === live?.linkId);
+  const attached = live ? ports.find((p: Device) => p.path === autoPort?.path) : device;
   const detection = detectTarget(identity, attached);
   const candidates = detection.candidates.length || detection.boardId ? detection.candidates : boards;
   const target = candidates.find((b) => b.name === chosen) ?? detection.target;
@@ -173,9 +201,9 @@ function FirmwareSession({ controller, identity, installed, onInstalledChange, a
   function invalidate() {
     setReview(null);
   }
-  function selectFile(next: any) {
+  function selectFile(next: File | null | undefined) {
     invalidate();
-    pick(next);
+    pick(next ?? null);
     setHash('');
     setBoard('');
     show(null);
@@ -197,10 +225,10 @@ function FirmwareSession({ controller, identity, installed, onInstalledChange, a
       invalidate();
     }
   }, [linked, deviceKey, secured]);
-  function packageFromLibrary(image: any, name: string) {
+  function packageFromLibrary(image: FirmwareLibraryImage, name: string) {
     const bytes = Uint8Array.from(atob(image.base64), (c) => c.charCodeAt(0));
     selectFile(new File([bytes], name));
-    setBoard(String(image.boardId));
+    setBoard(image.boardId !== undefined ? String(image.boardId) : '');
     show({ boardId: image.boardId, sha256: image.sha256, description: name });
     setPkgMeta({
       ...(image.version ? { version: String(image.version) } : {}),
@@ -226,9 +254,9 @@ function FirmwareSession({ controller, identity, installed, onInstalledChange, a
     if (vehicleKey && info.installSessionId) {
       void (async () => {
         try {
-          const list: any = await vehicle(vehicleKey, 'parameters/backups');
-          const backup = (list?.backups as any[] | undefined)?.find(
-            (b: any) => b.label === 'before-update' && !b.installSessionId,
+          const list: unknown = await vehicle(vehicleKey, 'parameters/backups');
+          const backup = parseParameterBackups(list).find(
+            (b) => b.label === 'before-update' && !b.installSessionId,
           );
           if (backup?.backupId) {
             await vehicle(vehicleKey, 'parameters/backup-install-session', {
@@ -255,7 +283,7 @@ function FirmwareSession({ controller, identity, installed, onInstalledChange, a
       },
     });
   }
-  function inspect(compare: any) {
+  function inspect(compare: boolean) {
     invalidate();
     run(async () => {
       if (!file) throw Error('Select a firmware file.');
@@ -299,13 +327,14 @@ function FirmwareSession({ controller, identity, installed, onInstalledChange, a
           ? 'Installed image matches the package CRC. No erase performed.'
           : 'Installed image differs. No erase performed.';
       tick(Date.now());
-      setReview({
-        ...result,
+      const parsedReview = parseInspectionReview(result, {
         port: selectedPort,
-        serial: device.serialNumber,
+        serial: device.serialNumber ?? '',
         productId: device.productId,
         vendorId: device.vendorId,
       });
+      if (!parsedReview.ok) throw Error('Inspection response failed validation: ' + parsedReview.errors.join('; '));
+      setReview(parsedReview.value);
       return 'Board inspection complete. No erase performed.';
     });
   }

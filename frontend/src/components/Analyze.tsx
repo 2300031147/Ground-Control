@@ -3,7 +3,40 @@ import {PhotoMatch} from './PhotoMatch.tsx';
 import type { Fields, Vehicle, Snapshot } from '../contracts.ts';
 import { Support } from './Support.tsx';
 import { transferLogs } from '../api/logTransfer.ts';
-import React, { useState, useEffect } from 'react';
+import {
+  analyzeVibration,
+  logTimestampToMs,
+  safeDtStatsFromTimestamps,
+  sampleRateHzFromTimestamps,
+} from '../planning/fftAnalysis.ts';
+import { buildKmz, extractTrajectoryPoints } from '../planning/kmzExport.ts';
+import { saveBytes } from '../api/browserFiles.ts';
+import { resolveLogExtension } from '../planning/logFormat.ts';
+import { buildExtractionExport, type RecordedMessage } from '../planning/logExtraction.ts';
+import {
+  interpolatePosition,
+  matchPhotos,
+  summarizeGeotag,
+  type PhotoGeotagResult,
+} from '../planning/cameraGeotag.ts';
+import { advanceUpload, buildUploadPlan, isFlightReviewUrl, type UploadOutcome } from '../planning/flightReview.ts';
+import {
+  alignSeries,
+  clampWindow,
+  downsamplePeakEnvelope,
+  groupByUnit,
+  nearestSample,
+  panWindow,
+  rangeExportRows,
+  resolveSignalUnit,
+  seriesBounds,
+  seriesValueRange,
+  sliceSeriesWindow,
+  zoomWindow,
+  type SignalSeries,
+  type TimeWindow,
+} from '../planning/graphSeries.ts';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   ToolPage,
   Section,
@@ -27,6 +60,7 @@ const tabs = {
   history: 'Command history',
   traffic: 'ADS-B traffic',
   geotag: 'Geotag images',
+  unified: 'Unified logs',
   support: 'Remote support',
 };
 function Inspector({ id }: { id: string }) {
@@ -192,7 +226,7 @@ function Files({ id }: { id: string }) {
     </Section>
   );
 }
-function Logs({ id }: { id: string }) {
+function Logs({ id, firstSeenAtMs }: { id: string; firstSeenAtMs?: number }) {
   const [logs, set] = useState<import('../contracts.ts').LogEntry[]>([]),
     { run, feedback } = useTask();
   return (
@@ -213,7 +247,8 @@ function Logs({ id }: { id: string }) {
         onClick={() =>
           run(async () => {
             const folder = await window.showDirectoryPicker!({ mode: 'readwrite' });
-            const saved = await transferLogs(id, folder, logs);
+            if (firstSeenAtMs === undefined) throw Error('Controller session identity unavailable; reconnect and retry.');
+            const saved = await transferLogs({ vehicleKey: id, firstSeenAtMs }, folder, logs);
             return saved + ' logs saved';
           })
         }
@@ -229,7 +264,13 @@ function Logs({ id }: { id: string }) {
               onClick={() =>
                 run(async () => {
                   const r = await vehicle(id, 'logs/' + k + '?id=' + l.id);
-                  if (k === 'download') download('log-' + l.id + '.bin', r.base64, true);
+                  if (k === 'download') {
+                    const extension = resolveLogExtension(Uint8Array.fromBase64(r.base64), {
+                      format: typeof r.format === 'string' ? r.format : undefined,
+                      extension: typeof r.extension === 'string' ? r.extension : undefined,
+                    });
+                    download('log-' + l.id + extension, r.base64, true);
+                  }
                   else return r;
                 })
               }
@@ -274,6 +315,790 @@ function Geo() {
     </Section>
   );
 }
+
+function FlightReviewUpload() {
+  const [file, setFile] = useState<File | null>(null);
+  const [consent, setConsent] = useState(false);
+  const [privacy, setPrivacy] = useState(false);
+  const [outcome, setOutcome] = useState<UploadOutcome | null>(null);
+  const { run, feedback } = useTask();
+  const plan = buildUploadPlan({
+    fileName: file?.name ?? null,
+    sizeBytes: file?.size ?? 0,
+    consent,
+    privacyAcknowledged: privacy,
+  });
+  return (
+    <div>
+      <h4>PX4 Flight Review upload (optional, explicit consent)</h4>
+      <p>
+        Uploads a selected PX4 ULog (.ulg) to PX4 Flight Review (review.px4.io or configured endpoint) through the
+        backend. Logs can contain GPS positions, timestamps and vehicle identifiers that become publicly associated
+        with the review. Nothing is sent until you tick both boxes and press Upload; the local file is never
+        modified or deleted.
+      </p>
+      <div className="tool-row">
+        <input
+          type="file"
+          accept=".ulg"
+          onChange={(e) => {
+            setFile(e.target.files?.[0] ?? null);
+            setOutcome(null);
+          }}
+        />
+        <label>
+          <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} /> I explicitly
+          consent to this upload
+        </label>
+        <label>
+          <input type="checkbox" checked={privacy} onChange={(e) => setPrivacy(e.target.checked)} /> I understand
+          the privacy exposure
+        </label>
+        <button
+          disabled={!plan.allowed}
+          onClick={() =>
+            run(async () => {
+              if (!file) throw new Error('Select a .ulg file first');
+              const started = advanceUpload(plan, { type: 'start' });
+              if (!started.accepted) throw new Error(started.reason);
+              setOutcome({ ...started, plan: started.plan });
+              const bytes = new Uint8Array(await file.arrayBuffer());
+              let binary = '';
+              for (let i = 0; i < bytes.length; i += 0x8000)
+                binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+              const r = await station('logs/flight-review-upload', {
+                base64: btoa(binary),
+                fileName: file.name,
+                consent: true,
+                privacyAcknowledged: true,
+                auth,
+              });
+              let current = advanceUpload(started.plan, { type: 'uploaded' });
+              if (r.state === 'failed' || !r.httpStatus || r.httpStatus >= 400) {
+                current = advanceUpload(current.plan, {
+                  type: 'failed',
+                  message: `Flight Review endpoint returned HTTP ${r.httpStatus ?? 'unknown'}; local file unchanged.`,
+                });
+                setOutcome(current);
+                throw new Error(current.reason);
+              }
+              const candidateUrl =
+                r.resultUrl ||
+                (Array.isArray(r.candidateUrls)
+                  ? r.candidateUrls.find((u: unknown) => typeof u === 'string' && isFlightReviewUrl(u))
+                  : null);
+              if (candidateUrl) {
+                const linked = advanceUpload(current.plan, { type: 'result', url: String(candidateUrl) });
+                if (!linked.accepted && !isFlightReviewUrl(String(candidateUrl))) {
+                  // Self-hosted endpoint URL: backend returned exactly one candidate.
+                  current = { ...linked, accepted: true, reason: 'Upload accepted; Flight Review link returned by the configured endpoint (non-official host).' };
+                } else {
+                  current = linked;
+                }
+              }
+              setOutcome(current);
+              return current.reason;
+            })
+          }
+        >
+          Upload to Flight Review
+        </button>
+      </div>
+      {plan.blockedReasons.length > 0 && file && <p>Blocked: {plan.blockedReasons.join(', ')}</p>}
+      {outcome && (
+        <p>
+          State: {outcome.state} — {outcome.reason}
+          {outcome.resultUrl ? (
+            <>
+              {' '}
+              <a href={outcome.resultUrl} target="_blank" rel="noreferrer">
+                {outcome.resultUrl}
+              </a>
+            </>
+          ) : outcome.state === 'processing' ? ' (no review link was returned by the endpoint yet)' : ''}
+        </p>
+      )}
+      {feedback}
+    </div>
+  );
+}
+
+function UlogStreamPanel({ id }: { id: string }) {
+  const [status, setStatus] = useState<Fields | null>(null);
+  const { run, feedback } = useTask();
+  const refresh = async () => {
+    try {
+      setStatus(await vehicle(id, 'ulog-stream/status'));
+    } catch {
+      setStatus(null);
+    }
+  };
+  useEffect(() => {
+    if (!status?.active) return;
+    const timer = setInterval(() => void refresh(), 1000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status?.active, id]);
+  return (
+    <div>
+      <h4>Live PX4 ULog streaming</h4>
+      <p>
+        Records LOGGING_DATA chunks streamed by a PX4 vehicle (enable MAVLink ULog streaming on the vehicle first;
+        this GCS does not send a start command). Sequences are tracked, LOGGING_DATA_ACKED chunks are acknowledged,
+        and incomplete recordings are preserved and flagged partial with their missing sequences.
+      </p>
+      <div className="tool-row">
+        <button
+          disabled={status?.active === true}
+          onClick={() =>
+            run(async () => {
+              const s = await vehicle(id, 'ulog-stream/start', { auth });
+              setStatus(s);
+              return 'ULog stream recording started';
+            })
+          }
+        >
+          Start recording
+        </button>
+        <button
+          disabled={status?.active !== true}
+          onClick={() =>
+            run(async () => {
+              const s = await vehicle(id, 'ulog-stream/stop', { auth });
+              setStatus(s);
+              return s.partial
+                ? `Stream stopped; partial recording preserved (${s.missingCount} missing sequences)`
+                : 'Stream stopped';
+            })
+          }
+        >
+          Stop recording
+        </button>
+        <button onClick={() => void refresh()}>Refresh status</button>
+        <button
+          disabled={!status || status.receivedChunks === 0}
+          onClick={() =>
+            run(async () => {
+              const r = await vehicle(id, 'ulog-stream/download');
+              const bytes = Uint8Array.from(atob(String(r.base64)), (c) => c.charCodeAt(0));
+              saveBytes(`streamed${resolveLogExtension(bytes, { format: 'ulog' })}`, bytes);
+              return r.partial
+                ? `Downloaded partial streaming log (${r.bytes} bytes; missing sequences: ${r.missingSeqs?.join(', ') || 'see status'})`
+                : `Downloaded streaming log (${r.bytes} bytes)`;
+            })
+          }
+        >
+          Download .ulg
+        </button>
+      </div>
+      {status ? (
+        <p>
+          State: {status.active ? 'recording' : 'stopped'} · chunks {status.receivedChunks} · duplicates{' '}
+          {status.duplicateChunks} · missing sequences {status.missingCount}
+          {status.missingSeqs?.length ? ` (${status.missingSeqs.slice(0, 20).join(', ')})` : ''} · buffered{' '}
+          {status.bufferedBytes} B · dropped {status.droppedBytes} B · last acked seq {status.ackedSeq ?? '—'} ·
+          partial: {String(status.partial === true)}
+          {status.terminationReason ? ` · termination: ${status.terminationReason}` : ''}
+        </p>
+      ) : (
+        <p>No stream session yet (PX4 vehicles only).</p>
+      )}
+      {feedback}
+    </div>
+  );
+}
+
+function UnifiedLogs({ id }: { id: string }) {
+  const [logs, setLogs] = useState<import('../contracts.ts').LogEntry[]>([]),
+    [result, setResult] = useState<Fields | null>(null),
+    [field, setField] = useState(''),
+    [geoResults, setGeoResults] = useState<PhotoGeotagResult[]>([]),
+    [geoOffsetSec, setGeoOffsetSec] = useState('0'),
+    [fieldB, setFieldB] = useState(''),
+    [graphWindow, setGraphWindow] = useState<TimeWindow | null>(null),
+    [cursorMs, setCursorMs] = useState(''),
+    [msgTypeFilter, setMsgTypeFilter] = useState(''),
+    [msgPage, setMsgPage] = useState(0),
+    [msgPageSize, setMsgPageSize] = useState(25),
+    [filterMessagesToWindow, setFilterMessagesToWindow] = useState(false),
+    { run, feedback } = useTask();
+  const samples: Fields[] = useMemo(
+    () => (result?.summary?.samples as Fields[]) ?? (result?.summary?.records as Fields[]) ?? [],
+    [result],
+  );
+  const rawFormat = String(result?.format ?? result?.summary?.format ?? '');
+  const totalReportedMessages = (() => {
+    const raw = result?.summary?.messageCount ?? result?.summary?.packetCount;
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+  })();
+  const unitMap =
+    result?.summary?.units && typeof result.summary.units === 'object'
+      ? (result.summary.units as Record<string, string>)
+      : null;
+  const sampleName = (row: Fields) => String(row.messageName ?? row.name ?? 'sample');
+  const numericFields = useMemo(
+    () => [
+      ...new Set(
+        samples.flatMap((row) =>
+          Object.entries(row.fields ?? {}).filter(([, v]) => typeof v === 'number').map(([k]) => k),
+        ),
+      ),
+    ],
+    [samples],
+  );
+  const messageTypeCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const row of samples) {
+      const name = sampleName(row);
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    return [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  }, [samples]);
+  const timeField = ['TimeUS', 'timestamp', 'timestamp_us', 'time_boot_ms', 'time'].find((f) =>
+    numericFields.includes(f),
+  );
+  const selectedField = field && numericFields.includes(field) ? field : numericFields[0];
+  const seriesFor = (name: string) =>
+    !selectedField
+      ? []
+      : samples
+          .filter((row) => sampleName(row) === name)
+          .flatMap((row, index) => {
+            const value = row.fields?.[selectedField];
+            const rawT = timeField ? Number(row.fields?.[timeField]) : NaN;
+            const tMs = timeField ? logTimestampToMs(timeField, rawT, rawFormat) : NaN;
+            return typeof value === 'number' && Number.isFinite(value) && Number.isFinite(tMs)
+              ? [{ tMs, value, index }]
+              : [];
+          });
+  const fft = (() => {
+    if (!timeField || !selectedField) return null;
+    const byName = new Map<string, ReturnType<typeof seriesFor>>();
+    for (const row of samples) {
+      const name = sampleName(row);
+      if (!byName.has(name)) byName.set(name, seriesFor(name));
+    }
+    let best: ReturnType<typeof analyzeVibration> | null = null;
+    for (const series of byName.values()) {
+      if (series.length < 16) continue;
+      const tMs = series.map((p) => p.tMs);
+      const sampleRateHz = sampleRateHzFromTimestamps(tMs);
+      if (!sampleRateHz || !(sampleRateHz > 0)) continue;
+      const dtStats = safeDtStatsFromTimestamps(tMs);
+      const analysis = analyzeVibration(
+        series.map((p) => p.value),
+        { sampleRateHz, dtStats },
+      );
+      if (analysis.suitable && (!best?.suitable || (analysis.peaks[0]?.amplitude ?? 0) > (best.peaks[0]?.amplitude ?? 0))) {
+        best = analysis;
+      } else if (!best) {
+        best = analysis;
+      }
+    }
+    return best;
+  })();
+  // 104: read-only mission/parameter extraction over the parsed samples.
+  const recordedMessages: RecordedMessage[] = useMemo(
+    () =>
+      samples.map((row) => {
+        const f = row.fields ?? {};
+        const rowTimeField = ['TimeUS', 'timestamp_us', 'timestamp', 'time_boot_ms', 'time'].find(
+          (k) => f[k] != null && Number.isFinite(Number(f[k])),
+        );
+        const tMs = rowTimeField ? logTimestampToMs(rowTimeField, Number(f[rowTimeField]), rawFormat) : 0;
+        return { name: sampleName(row), fields: f, tMs: Number.isFinite(tMs) ? tMs : 0 };
+      }),
+    [samples, rawFormat],
+  );
+  // 103: KMZ export preserves real timestamps, degE7 scaling, and explicit altitude references.
+  const kmz = (() => {
+    const points = extractTrajectoryPoints(recordedMessages);
+    return points.length >= 2 ? buildKmz(points) : null;
+  })();
+  const extraction = samples.length ? buildExtractionExport(recordedMessages) : null;
+  // 102: positions + camera-trigger events derived from the same samples.
+  const logPositions = recordedMessages.flatMap((m) => {
+    if (!Number.isFinite(m.tMs)) return [];
+    const latRaw = m.fields.Lat ?? m.fields.lat ?? m.fields.latitude ?? m.fields.latitude_deg;
+    const lonRaw = m.fields.Lng ?? m.fields.lon ?? m.fields.longitude ?? m.fields.longitude_deg;
+    if (latRaw == null || lonRaw == null) return [];
+    const latNum = Number(latRaw);
+    const lonNum = Number(lonRaw);
+    if (!Number.isFinite(latNum) || !Number.isFinite(lonNum) || (latNum === 0 && lonNum === 0)) return [];
+    const lat = Math.abs(latNum) > 90 ? latNum / 1e7 : latNum;
+    const lon = Math.abs(lonNum) > 180 ? lonNum / 1e7 : lonNum;
+    if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return [];
+    const altRaw = m.fields.altitude_msl_m ?? m.fields.altitudeMslM ?? m.fields.Alt ?? m.fields.alt ?? m.fields.altitude;
+    const altNum = altRaw == null ? NaN : Number(altRaw);
+    const altM = Number.isFinite(altNum)
+      ? m.name === 'GLOBAL_POSITION_INT' || m.name === 'GPS_RAW_INT'
+        ? altNum / 1000
+        : altNum
+      : 0;
+    return [{ tMs: m.tMs, lat, lon, altM }];
+  });
+  const triggerSource = rawFormat.toLowerCase().includes('ulog')
+    ? ('ulog' as const)
+    : rawFormat.toLowerCase().includes('tlog')
+      ? ('mavlink' as const)
+      : ('dataflash' as const);
+  const logTriggers = recordedMessages
+    .filter((m) => m.name.includes('CAMERA_TRIGGER'))
+    .map((m) => ({ tMs: m.tMs, source: triggerSource, name: m.name }));
+  const geoSummary = geoResults.length ? summarizeGeotag(geoResults) : null;
+  // 100: interactive multi-signal graph over the same samples.
+  const graphSeriesFor = (fieldName: string): SignalSeries => ({
+    id: fieldName,
+    unit: resolveSignalUnit(fieldName, unitMap),
+    samples: recordedMessages
+      .flatMap((m) => {
+        const value = m.fields[fieldName];
+        return typeof value === 'number' && Number.isFinite(value) && Number.isFinite(m.tMs)
+          ? [{ tMs: m.tMs, value }]
+          : [];
+      })
+      .sort((a, b) => a.tMs - b.tMs),
+  });
+  const graphA = selectedField ? graphSeriesFor(selectedField) : null;
+  const graphB = fieldB && fieldB !== selectedField ? graphSeriesFor(fieldB) : null;
+  const graphList = timeField
+    ? [graphA, graphB].filter((s): s is SignalSeries => !!s && s.samples.length > 1)
+    : [];
+  const unitGroups = groupByUnit(graphList);
+  const graphBounds = graphList.length ? seriesBounds(graphList) : null;
+  const effectiveWindow =
+    graphBounds && graphWindow ? clampWindow(graphWindow, graphBounds) : graphBounds;
+  const renderedTraces = effectiveWindow
+    ? graphList.map((s) => {
+        const inWindow = sliceSeriesWindow(s.samples, effectiveWindow);
+        const envelope = downsamplePeakEnvelope(inWindow, 250);
+        const range = seriesValueRange(inWindow);
+        return { series: s, envelope, range };
+      })
+    : [];
+  const filteredMessageEntries = useMemo(() => {
+    const entries: Array<{ index: number; row: Fields; tMs: number | null }> = [];
+    const applyWindow = filterMessagesToWindow && effectiveWindow !== null;
+    for (let i = 0; i < samples.length; i++) {
+      const row = samples[i]!;
+      const name = sampleName(row);
+      if (msgTypeFilter && name !== msgTypeFilter) continue;
+      const msg = recordedMessages[i];
+      const hasTime = !!timeField && msg != null && Number.isFinite(msg.tMs);
+      if (applyWindow && effectiveWindow) {
+        if (!hasTime || msg!.tMs < effectiveWindow.startMs || msg!.tMs > effectiveWindow.endMs) continue;
+      }
+      entries.push({ index: i, row, tMs: hasTime ? msg!.tMs : null });
+    }
+    return entries;
+  }, [samples, recordedMessages, msgTypeFilter, filterMessagesToWindow, effectiveWindow, timeField]);
+  const totalPages = Math.max(1, Math.ceil(filteredMessageEntries.length / msgPageSize));
+  const safeMsgPage = Math.min(msgPage, totalPages - 1);
+  const pageStart = safeMsgPage * msgPageSize;
+  const pageEntries = filteredMessageEntries.slice(pageStart, pageStart + msgPageSize);
+  const cursorT = Number(cursorMs);
+  const cursorPosition =
+    Number.isFinite(cursorT) && cursorMs !== '' && logPositions.length > 0
+      ? interpolatePosition(logPositions, cursorT)
+      : null;
+  const cursorMessage = (() => {
+    if (!Number.isFinite(cursorT) || cursorMs === '' || !recordedMessages.length) return null;
+    let best: RecordedMessage | null = null;
+    let bestDelta = Infinity;
+    for (const m of recordedMessages) {
+      const d = Math.abs(m.tMs - cursorT);
+      if (d < bestDelta) {
+        bestDelta = d;
+        best = m;
+      }
+    }
+    return best;
+  })();
+  const graphExport = () =>
+    effectiveWindow && graphList.length
+      ? rangeExportRows(alignSeries(graphList, effectiveWindow), effectiveWindow)
+      : [];
+  return (
+    <Section title="Unified log analysis">
+      <p>
+        Onboard DataFlash (.bin), PX4 ULog (.ulg) and MAVLink TLog (.tlog) downloads are detected by
+        content (see Onboard logs). This workspace reuses the backend parsers behind the samples
+        endpoint; synchronized timelines and FFT need a numeric timestamp field in the records.
+      </p>
+      <label>
+        Open local log file (DataFlash .bin / ULog .ulg / TLog .tlog, max 32 MiB):
+        <input
+          type="file"
+          accept=".bin,.ulg,.tlog"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (!f) return;
+            run(async () => {
+              const bytes = new Uint8Array(await f.arrayBuffer());
+              let binary = '';
+              for (let i = 0; i < bytes.length; i += 0x8000)
+                binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+              const r = await station('logs/parse-local', { base64: btoa(binary), limit: 2000 });
+              setResult(r);
+              setField('');
+              setFieldB('');
+              setGraphWindow(null);
+              setCursorMs('');
+              setMsgTypeFilter('');
+              setMsgPage(0);
+              setFilterMessagesToWindow(false);
+              setGeoResults([]);
+              return f.name + ' · format ' + r.format + ' · ' + ((r.summary?.samples?.length ?? r.summary?.records?.length ?? 0)) + ' samples';
+            });
+          }}
+        />
+      </label>
+      <button
+        onClick={() =>
+          run(async () => {
+            const r = await vehicle(id, 'logs');
+            setLogs(r.logs);
+            return r.logs.length + ' logs';
+          })
+        }
+      >
+        Request onboard list
+      </button>
+      {logs.map((l) => (
+        <div className="tool-row" key={l.id}>
+          Log {l.id} · {l.sizeBytes} bytes
+          <button
+            disabled={false}
+            onClick={() =>
+              run(async () => {
+                const r = await vehicle(id, 'logs/samples?id=' + l.id + '&limit=2000');
+                setResult(r);
+                setField('');
+                setFieldB('');
+                setGraphWindow(null);
+                setCursorMs('');
+                setMsgTypeFilter('');
+                setMsgPage(0);
+                setFilterMessagesToWindow(false);
+                setGeoResults([]);
+                return 'format ' + r.format + ' · ' + ((r.summary?.samples?.length ?? r.summary?.records?.length ?? 0)) + ' samples';
+              })
+            }
+          >
+            Analyze
+          </button>
+        </div>
+      ))}
+      {result && (
+        <>
+          <p>
+            Format: {String(result.format)} · messages {String(result.summary?.messageCount ?? result.summary?.packetCount ?? '—')} ·{' '}
+            {samples.length} sampled records
+            {totalReportedMessages !== null && totalReportedMessages > samples.length
+              ? ` (loaded ${samples.length} of ${totalReportedMessages} messages; capped at parse limit)`
+              : ''}
+            {timeField ? ' · timestamp field ' + timeField : ' · no numeric timestamp field in sampled records, so no synchronized timeline or FFT is claimed'}
+          </p>
+          {numericFields.length > 0 && (
+            <label>
+              Signal
+              <select value={selectedField} onChange={(e) => setField(e.target.value)}>
+                {numericFields.map((f) => (
+                  <option key={f} value={f}>{f}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          {numericFields.length > 0 && (
+            <label>
+              Second signal
+              <select value={fieldB} onChange={(e) => setFieldB(e.target.value)}>
+                <option value="">None</option>
+                {numericFields.map((f) => (
+                  <option key={f} value={f}>{f}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          {effectiveWindow && graphList.length > 0 && (
+            <div>
+              <small>
+                Window {effectiveWindow.startMs.toFixed(0)}–{effectiveWindow.endMs.toFixed(0)} ms
+                {renderedTraces.map(({ series: s, envelope, range }) => {
+                  const unitLabel = s.unit !== 'unknown' ? ` (${s.unit})` : '';
+                  const ptsLabel = `${envelope.returnedCount}/${envelope.totalInWindow} pts${envelope.downsampled ? ' peak-envelope' : ''}`;
+                  return range
+                    ? ` · ${s.id}${unitLabel} [${ptsLabel}] min ${range.min} max ${range.max}`
+                    : ` · ${s.id}${unitLabel} [${ptsLabel}]`;
+                })}
+                {unitGroups.size === 1 && !unitGroups.has('unknown')
+                  ? `. Shared unit: ${[...unitGroups.keys()][0]}; each trace is still normalized to its own min/max range.`
+                  : '. Units are unknown or differ across signals, so each signal is scaled to its own range.'}
+              </small>
+              <svg height="150" viewBox="0 0 700 150" preserveAspectRatio="none">
+                {renderedTraces.map(({ series: s, envelope, range }, si) => {
+                  const vis = envelope.points;
+                  if (vis.length < 2 || !range) return null;
+                  const low = range.min,
+                    high = range.max,
+                    span = effectiveWindow.endMs - effectiveWindow.startMs || 1;
+                  return (
+                    <polyline
+                      key={s.id}
+                      fill="none"
+                      stroke={si === 0 ? '#58a6ff' : '#3fb68b'}
+                      strokeWidth="1.5"
+                      points={vis
+                        .map(
+                          (p) =>
+                            `${(((p.tMs - effectiveWindow.startMs) / span) * 700).toFixed(1)},${(140 - (130 * (p.value - low)) / (high - low || 1)).toFixed(1)}`,
+                        )
+                        .join(' ')}
+                    />
+                  );
+                })}
+                {Number.isFinite(cursorT) &&
+                  cursorT >= effectiveWindow.startMs &&
+                  cursorT <= effectiveWindow.endMs && (
+                    <line
+                      x1={(((cursorT - effectiveWindow.startMs) / (effectiveWindow.endMs - effectiveWindow.startMs || 1)) * 700).toFixed(1)}
+                      x2={(((cursorT - effectiveWindow.startMs) / (effectiveWindow.endMs - effectiveWindow.startMs || 1)) * 700).toFixed(1)}
+                      y1={0}
+                      y2={150}
+                      stroke="#d29922"
+                      strokeWidth="1"
+                    />
+                  )}
+              </svg>
+              <div className="tool-row">
+                <button onClick={() => effectiveWindow && setGraphWindow(zoomWindow(effectiveWindow, (effectiveWindow.startMs + effectiveWindow.endMs) / 2, 2, graphBounds ?? effectiveWindow))}>
+                  Zoom in
+                </button>
+                <button onClick={() => effectiveWindow && setGraphWindow(zoomWindow(effectiveWindow, (effectiveWindow.startMs + effectiveWindow.endMs) / 2, 0.5, graphBounds ?? effectiveWindow))}>
+                  Zoom out
+                </button>
+                <button onClick={() => effectiveWindow && setGraphWindow(panWindow(effectiveWindow, -(effectiveWindow.endMs - effectiveWindow.startMs) * 0.1, graphBounds ?? effectiveWindow))}>
+                  Pan earlier
+                </button>
+                <button onClick={() => effectiveWindow && setGraphWindow(panWindow(effectiveWindow, (effectiveWindow.endMs - effectiveWindow.startMs) * 0.1, graphBounds ?? effectiveWindow))}>
+                  Pan later
+                </button>
+                <button onClick={() => setGraphWindow(null)}>Reset window</button>
+                <button
+                  onClick={() =>
+                    saveBytes('graph-range.json', new TextEncoder().encode(JSON.stringify(graphExport(), null, 2)))
+                  }
+                >
+                  Export visible range JSON
+                </button>
+              </div>
+              <label>
+                Cursor at (ms):
+                <input type="number" value={cursorMs} onChange={(e) => setCursorMs(e.target.value)} />
+              </label>
+              {Number.isFinite(cursorT) && cursorMs !== '' && (
+                <small>
+                  {' '}
+                  {graphList
+                    .map((s) => {
+                      const hit = nearestSample(s, cursorT);
+                      return hit ? `${s.id}=${hit.sample.value} @${hit.sample.tMs.toFixed(0)}ms` : `${s.id}: no sample`;
+                    })
+                    .join(' · ')}
+                  {cursorMessage ? ` · msg ${cursorMessage.name} @${cursorMessage.tMs.toFixed(0)}ms` : ''}
+                  {cursorPosition
+                    ? ` · pos ${cursorPosition.lat.toFixed(6)}, ${cursorPosition.lon.toFixed(6)} (${cursorPosition.altM.toFixed(1)} m${cursorPosition.interpolated ? ', interp' : ''})`
+                    : ''}
+                </small>
+              )}
+            </div>
+          )}
+          <div>
+            <h4>Message browser</h4>
+            <div className="tool-row">
+              <label>
+                Message type
+                <select
+                  value={msgTypeFilter}
+                  onChange={(e) => {
+                    setMsgTypeFilter(e.target.value);
+                    setMsgPage(0);
+                  }}
+                >
+                  <option value="">All ({samples.length})</option>
+                  {messageTypeCounts.map(([name, count]) => (
+                    <option key={name} value={name}>
+                      {name} ({count})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Rows per page
+                <select
+                  value={msgPageSize}
+                  onChange={(e) => {
+                    setMsgPageSize(Number(e.target.value));
+                    setMsgPage(0);
+                  }}
+                >
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                  <option value={100}>100</option>
+                </select>
+              </label>
+              {effectiveWindow && timeField && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={filterMessagesToWindow}
+                    onChange={(e) => {
+                      setFilterMessagesToWindow(e.target.checked);
+                      setMsgPage(0);
+                    }}
+                  />{' '}
+                  Only graph window
+                </label>
+              )}
+              <button
+                disabled={safeMsgPage <= 0}
+                onClick={() => setMsgPage((p) => Math.max(0, p - 1))}
+              >
+                Prev
+              </button>
+              <button
+                disabled={safeMsgPage >= totalPages - 1}
+                onClick={() => setMsgPage((p) => Math.min(totalPages - 1, p + 1))}
+              >
+                Next
+              </button>
+              <small>
+                {filteredMessageEntries.length === 0
+                  ? 'Showing 0 of 0'
+                  : `Showing ${pageStart + 1}–${pageStart + pageEntries.length} of ${filteredMessageEntries.length}`}
+                {totalReportedMessages !== null && totalReportedMessages > samples.length
+                  ? ` (from ${samples.length} loaded of ${totalReportedMessages} total)`
+                  : ''}
+                {` · page ${safeMsgPage + 1}/${totalPages}`}
+              </small>
+            </div>
+            <div className="tool-scroll">
+              {pageEntries.map(({ index, row, tMs }) => (
+                <div key={index}>
+                  #{index} {tMs !== null ? `[${tMs.toFixed(1)} ms] ` : ''}
+                  {sampleName(row)}: {JSON.stringify(row.fields)?.slice(0, 260)}
+                </div>
+              ))}
+            </div>
+          </div>
+          {fft && (
+            <p>
+              {fft.suitable
+                ? `FFT (${selectedField ?? 'signal'} @ ${fft.sampleRateHz.toFixed(1)} Hz): dominant peaks ${fft.peaks.slice(0, 3).map((p) => p.freqHz.toFixed(1) + ' Hz').join(', ')}`
+                : `FFT (${selectedField ?? 'signal'}) unsuitable: ${fft.reasons.join(', ')}`}
+            </p>
+          )}
+          {kmz && (
+            <button onClick={() => saveBytes('flight.kmz', kmz)}>Download KMZ replay</button>
+          )}
+          {extraction && (
+            <div>
+              <p>
+                Extraction (read-only, never applied to a controller): {extraction.missionItems.length}
+                {extraction.completeness.expectedMissionCount !== null
+                  ? `/${extraction.completeness.expectedMissionCount}`
+                  : ''}{' '}
+                mission items, {extraction.parameters.length}
+                {extraction.completeness.expectedParameterCount !== null
+                  ? `/${extraction.completeness.expectedParameterCount}`
+                  : ''}{' '}
+                latest parameters ({extraction.parameterSnapshots} snapshots)
+                — {extraction.completeness.complete ? 'complete snapshot' : 'PARTIAL'}.
+                {!extraction.completeness.complete &&
+                  ' Reasons: ' + extraction.completeness.reasons.join('; ') + '.'}
+              </p>
+              <button
+                onClick={() =>
+                  saveBytes(
+                    'log-extraction.json',
+                    new TextEncoder().encode(JSON.stringify(extraction, null, 2)),
+                  )
+                }
+              >
+                Download extraction JSON
+              </button>
+            </div>
+          )}
+          <div>
+            <p>
+              Camera-event geotagging: {logTriggers.length} CAMERA_TRIGGER events, {logPositions.length} log
+              positions. Choose a photos JSON ([{'{fileName, capturedAtMs}'}] or [{' {name, utcMs} '}]) and a
+              camera-clock offset; originals are never modified.
+            </p>
+            <label>
+              Offset (seconds):
+              <input
+                type="number"
+                step="0.1"
+                value={geoOffsetSec}
+                onChange={(e) => setGeoOffsetSec(e.target.value)}
+              />
+            </label>
+            <input
+              type="file"
+              accept=".json"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (!f) return;
+                run(async () => {
+                  const parsed: unknown = JSON.parse(await f.text());
+                  if (!Array.isArray(parsed)) throw new Error('Photos JSON must be an array');
+                  const photos = parsed.map((p) => {
+                    const o = (p ?? {}) as Fields;
+                    const fileName = String(o.fileName ?? o.name ?? '');
+                    const capturedAtMs = Number(o.capturedAtMs ?? o.utcMs ?? o.timestampMs);
+                    if (!fileName) throw new Error('Photo entry missing fileName/name');
+                    return { fileName, capturedAtMs: Number.isFinite(capturedAtMs) ? capturedAtMs : null };
+                  });
+                  const offsetSec = Number(geoOffsetSec);
+                  if (!Number.isFinite(offsetSec)) throw new Error('Offset must be a number of seconds');
+                  const results = matchPhotos(photos, logTriggers, logPositions, {
+                    offsetMs: offsetSec * 1000,
+                    maxDeltaMs: 1000,
+                    strategy: 'nearest-trigger',
+                  });
+                  setGeoResults(results);
+                  const s = summarizeGeotag(results);
+                  return `${s.matched}/${s.total} photos matched`;
+                });
+              }}
+            />
+            {geoSummary && (
+              <p>
+                {geoSummary.matched} matched, {geoSummary.unmatched} unmatched
+                {Object.entries(geoSummary.byReason)
+                  .map(([r, n]) => ` (${r} ×${n})`)
+                  .join('')}
+                .
+              </p>
+            )}
+            {geoResults.map((r) => (
+              <div key={r.outputFileName}>
+                {r.outputFileName}: {r.status}
+                {r.position ? ` @ ${r.position.lat.toFixed(6)}, ${r.position.lon.toFixed(6)}` : ''}
+                {r.reason ? ` (${r.reason})` : ''}
+              </div>
+            ))}
+          </div>
+          <FlightReviewUpload />
+          <UlogStreamPanel id={id} />
+        </>
+      )}
+      {feedback}
+    </Section>
+  );
+}
+
 function Report({ id, tab }: { id: string; tab: string }) {
   const { data, error } = useRead(
     endpoint(id, { analysis: 'analytics', history: 'commands/history', traffic: 'traffic' }[tab]!),
@@ -324,7 +1149,8 @@ export default function Analyze({ id, records, start, stop, controller, snapshot
         if (!id) return <p>Connect a vehicle first.</p>;
         if (tab === 'inspect') return <Inspector id={id} />;
         if (tab === 'files') return <Files id={id} />;
-        if (tab === 'logs') return <Logs id={id} />;
+        if (tab === 'logs') return <Logs id={id} firstSeenAtMs={controller?.firstSeenAtMs} />;
+        if (tab === 'unified') return <UnifiedLogs id={id} />;
         return <Report id={id} tab={tab} />;
       }}
     </ToolPage>

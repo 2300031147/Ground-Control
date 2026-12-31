@@ -132,11 +132,11 @@ describe('Extended QGC-Comparable Backend Capabilities', () => {
     });
     await waitUntil(() => {
       const s = gcs.telemetry.getSnapshot(vKey);
-      return Boolean(s.videoStreams[1]?.value && s.adsbTraffic[0xabcdef]?.value);
+      return Boolean(s.videoStreams['1:1']?.value && s.adsbTraffic[0xabcdef]?.value);
     });
 
     const snap = gcs.telemetry.getSnapshot(vKey);
-    expect(snap.videoStreams[1]?.value?.uri).toBe('rtsp://192.168.144.25:8554/main.264');
+    expect(snap.videoStreams['1:1']?.value?.uri).toBe('rtsp://192.168.144.25:8554/main.264');
     expect(snap.adsbTraffic[0xabcdef]?.value?.callsign).toBe('N12345');
 
     // RTK RTCM fragmentation (400 bytes -> 3 fragments: 180 + 180 + 40)

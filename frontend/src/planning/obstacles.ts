@@ -5,6 +5,21 @@ interface Obstacle {
   height: number | null;
   radius?: number;
   linear?: boolean;
+  estimated?: boolean;
+}
+export type ObstacleEvidence = 'validated' | 'estimated' | 'unknown-height';
+export interface ObstacleHit {
+  distance: number;
+  height: number | null;
+  clearance: number;
+  evidence: ObstacleEvidence;
+}
+export interface ObstacleCheck {
+  hits: ObstacleHit[];
+  // Estimated-height features inside the checked corridor that passed only
+  // because their estimated height left enough margin. Callers must not
+  // present such a pass as fully validated obstacle clearance.
+  estimatedNearPass: number;
 }
 export interface ObstacleLayer {
   skipped?: number;
@@ -12,6 +27,20 @@ export interface ObstacleLayer {
   unknown?: Obstacle[];
   obstacles?: Obstacle[];
   bounds?: ReturnType<typeof routeBounds>;
+  // Provenance for coverage reporting. Fetched layers carry verified query
+  // bounds; imported files have no geographic completeness guarantee.
+  source?: 'overpass' | 'file' | 'unknown';
+  loadedAtMs?: number;
+}
+export const OBSTACLE_DATA_STALE_MS = 7 * 24 * 60 * 60 * 1000;
+export interface ObstacleCoverageReport {
+  status: 'complete' | 'partial' | 'unavailable';
+  problems: string[];
+  counts: { buildings: number; estimated: number; unknown: number; obstacles: number; skipped: number };
+  bounded: boolean;
+  source: string;
+  ageMs: number | null;
+  stale: boolean;
 }
 interface Sample extends Waypoint {
   d: number;
@@ -75,13 +104,13 @@ function crosses(a: MapPoint, b: MapPoint, ring: MapPoint[], width: number, line
   });
 }
 // Test every segment, including footprints narrower than the terrain sampling interval.
-export function checkBuildings(
+export function checkBuildingsDetailed(
   samples: Sample[],
   layer: ObstacleLayer,
   margin: number,
   vertical = false,
   lateral = 0,
-) {
+): ObstacleCheck {
   if (layer.skipped) throw Error('Incomplete obstacle coverage. Repair or replace the skipped features.');
   if (!Number.isFinite(lateral) || lateral < 0 || lateral > 1000)
     throw Error('Use a horizontal buffer from 0 to 1000 m.');
@@ -98,12 +127,16 @@ export function checkBuildings(
     )
   )
     throw Error('Route outside building query. Fetch the updated area.');
-  const hits = [];
-  for (const { ring, height, radius = 0, linear = false } of [
+  const hits: ObstacleHit[] = [];
+  let estimatedNearPass = 0;
+  for (const { ring, height, radius = 0, linear = false, estimated = false } of [
     ...layer.buildings,
     ...(layer.unknown ?? []),
     ...(layer.obstacles ?? []),
   ]) {
+    const evidence: ObstacleEvidence = height === null ? 'unknown-height' : estimated ? 'estimated' : 'validated';
+    let crossed = false,
+      hit = false;
     const width = radius + lateral;
     const x = ring.map((p) => p[0]),
       y = ring.map((p) => p[1]);
@@ -125,11 +158,85 @@ export function checkBuildings(
       const pad = vertical && i === samples.length - 1 && crosses(end, end, ring, width, linear);
       const clearance =
         (pad ? b.ground : Math.min(a.planned, b.planned)) - Math.max(a.ground, b.ground) - (height ?? 0);
-      if ((height === null || clearance < margin) && crosses([a.lonDeg, a.latDeg], end, ring, width, linear)) {
-        hits.push({ distance: a.d, height, clearance });
-        break;
+      if (crosses([a.lonDeg, a.latDeg], end, ring, width, linear)) {
+        crossed = true;
+        if (height === null || clearance < margin) {
+          hits.push({ distance: a.d, height, clearance, evidence });
+          hit = true;
+          break;
+        }
       }
     }
+    if (crossed && !hit && evidence === 'estimated') estimatedNearPass++;
   }
-  return hits;
+  return { hits, estimatedNearPass };
+}
+
+export function checkBuildings(
+  samples: Sample[],
+  layer: ObstacleLayer,
+  margin: number,
+  vertical = false,
+  lateral = 0,
+): ObstacleHit[] {
+  return checkBuildingsDetailed(samples, layer, margin, vertical, lateral).hits;
+}
+
+// Dataset completeness for display alongside any pass result. A pass is only
+// ever 'complete' when the layer was fetched for verified bounds covering
+// the whole route, nothing was skipped, and the data is fresh; everything
+// else is partial or unavailable and must not be read as obstacle-free.
+export function obstacleCoverage(
+  layer: ObstacleLayer,
+  points: { latDeg: number; lonDeg: number }[],
+  lateral = 0,
+  nowMs = Date.now(),
+): ObstacleCoverageReport {
+  const skipped = layer.skipped ?? 0;
+  const counts = {
+    buildings: layer.buildings.length,
+    estimated: layer.buildings.filter((b) => b.estimated).length,
+    unknown: layer.unknown?.length ?? 0,
+    obstacles: layer.obstacles?.length ?? 0,
+    skipped,
+  };
+  const problems: string[] = [];
+  let status: ObstacleCoverageReport['status'] = 'complete';
+  if (skipped > 0) {
+    status = 'unavailable';
+    problems.push(skipped + ' feature(s) were skipped during import; obstacle data is incomplete.');
+  }
+  const bounds = layer.bounds;
+  if (!bounds) {
+    if (status === 'complete') status = 'partial';
+    problems.push('No verified geographic coverage bounds; unmapped areas are unchecked, not obstacle-free.');
+  } else if (points.length) {
+    const scale = 111195 * Math.cos((Math.max(0, ...points.map((p) => Math.abs(p.latDeg))) * Math.PI) / 180);
+    const outside = points.some(
+      (p) =>
+        p.lonDeg - lateral / scale < bounds.west ||
+        p.lonDeg + lateral / scale > bounds.east ||
+        p.latDeg - lateral / 111195 < bounds.south ||
+        p.latDeg + lateral / 111195 > bounds.north,
+    );
+    if (outside) {
+      status = 'unavailable';
+      problems.push('Route extends outside the fetched obstacle area; fetch the updated area.');
+    }
+  }
+  const ageMs =
+    typeof layer.loadedAtMs === 'number' && Number.isFinite(layer.loadedAtMs) ? Math.max(0, nowMs - layer.loadedAtMs) : null;
+  const stale = ageMs !== null && ageMs > OBSTACLE_DATA_STALE_MS;
+  if (stale) {
+    if (status === 'complete') status = 'partial';
+    problems.push('Obstacle data is over 7 days old; refetch or reimport before relying on it.');
+  } else if (ageMs === null) {
+    if (status === 'complete') status = 'partial';
+    problems.push('Obstacle data has no recorded load time; its freshness is unverified.');
+  }
+  if (!layer.source || layer.source === 'unknown') {
+    if (status === 'complete') status = 'partial';
+    problems.push('Obstacle data provenance is unknown.');
+  }
+  return { status, problems, counts, bounded: !!bounds, source: layer.source ?? 'unknown', ageMs, stale };
 }

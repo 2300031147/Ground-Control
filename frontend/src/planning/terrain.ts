@@ -49,6 +49,107 @@ function normalizeWaypointAltitude(p: Fields, tiles: Tiles, homeM: number): Fiel
   return { ...p, frame: 3, altM: p.altM - homeM, terrainAltM: null };
 }
 
+// Replace sharp interior waypoint corners with tangent-arc points so terrain
+// and obstacle sampling cover the path an aircraft actually flies when it
+// turns with the configured radius. Landing approach/end vertices and
+// non-waypoint commands are left untouched; legs shorter than the tangent
+// distance clamp the effective radius instead of overlapping adjacent turns.
+function expandWaypointTurns(items: Fields[], landing: boolean, radiusM: number, intervalM: number): Fields[] {
+  if (items.length < 3) return items;
+  const out: Fields[] = [items[0]!];
+  const lerpTerrain = (a: number | null | undefined, b: number | null | undefined, f: number) =>
+    a != null && b != null ? a + (b - a) * f : null;
+  for (let i = 1; i < items.length - 1; i++) {
+    const prev = items[i - 1]!,
+      v = items[i]!,
+      next = items[i + 1]!;
+    if (
+      (landing && i >= items.length - 2) ||
+      ![prev, v, next].every((p) => p.command === 16) ||
+      (prev.terrainAltM != null) !== (v.terrainAltM != null) ||
+      (v.terrainAltM != null) !== (next.terrainAltM != null)
+    ) {
+      out.push(v);
+      continue;
+    }
+    const scale = 111195 * Math.cos((v.latDeg * Math.PI) / 180);
+    const ux = (v.lonDeg - prev.lonDeg) * scale,
+      uy = (v.latDeg - prev.latDeg) * 111195,
+      vx = (next.lonDeg - v.lonDeg) * scale,
+      vy = (next.latDeg - v.latDeg) * 111195;
+    const lenU = Math.hypot(ux, uy),
+      lenV = Math.hypot(vx, vy);
+    if (!(lenU > 1 && lenV > 1)) {
+      out.push(v);
+      continue;
+    }
+    const u: [number, number] = [ux / lenU, uy / lenU],
+      w: [number, number] = [vx / lenV, vy / lenV];
+    const cosA = Math.max(-1, Math.min(1, u[0] * w[0] + u[1] * w[1]));
+    const alpha = Math.acos(cosA);
+    if (!(alpha > 0.01 && alpha < 2.97)) {
+      out.push(v);
+      continue;
+    }
+    let d = radiusM * Math.tan(alpha / 2);
+    d = Math.min(d, Math.min(lenU, lenV) * 0.49);
+    if (!(d > 1)) {
+      out.push(v);
+      continue;
+    }
+    const r = d / Math.tan(alpha / 2);
+    const t1: [number, number] = [-u[0] * d, -u[1] * d],
+      t2: [number, number] = [w[0] * d, w[1] * d];
+    let mx = w[0] - u[0] * cosA,
+      my = w[1] - u[1] * cosA;
+    const mLen = Math.hypot(mx, my);
+    if (!(mLen > 1e-6)) {
+      out.push(v);
+      continue;
+    }
+    mx /= mLen;
+    my /= mLen;
+    const cx = t1[0] + r * mx,
+      cy = t1[1] + r * my;
+    const a1 = Math.atan2(t1[1] - cy, t1[0] - cx);
+    let sweep = Math.atan2(t2[1] - cy, t2[0] - cx) - a1;
+    while (sweep > Math.PI) sweep -= 2 * Math.PI;
+    while (sweep < -Math.PI) sweep += 2 * Math.PI;
+    const cross = u[0] * w[1] - u[1] * w[0];
+    if (!(Math.abs(sweep) > 1e-6) || Math.sign(sweep) !== Math.sign(cross)) {
+      out.push(v);
+      continue;
+    }
+    const altT1 = prev.altM + (v.altM - prev.altM) * (d / lenU);
+    const altT2 = v.altM + (next.altM - v.altM) * (d / lenV);
+    const terrT1 = lerpTerrain(prev.terrainAltM, v.terrainAltM, d / lenU);
+    const terrT2 = lerpTerrain(v.terrainAltM, next.terrainAltM, d / lenV);
+    const at = (x: number, y: number, altM: number, terrainAltM: number | null): Fields => ({
+      ...v,
+      latDeg: v.latDeg + y / 111195,
+      lonDeg: v.lonDeg + x / scale,
+      altM,
+      terrainAltM,
+    });
+    const steps = Math.max(2, Math.ceil((Math.abs(sweep) * r) / intervalM));
+    out.push(at(t1[0], t1[1], altT1, terrT1));
+    for (let j = 1; j < steps; j++) {
+      const a = a1 + sweep * (j / steps);
+      out.push(
+        at(
+          cx + r * Math.cos(a),
+          cy + r * Math.sin(a),
+          altT1 + (altT2 - altT1) * (j / steps),
+          lerpTerrain(terrT1, terrT2, j / steps),
+        ),
+      );
+    }
+    out.push(at(t2[0], t2[1], altT2, terrT2));
+  }
+  out.push(items.at(-1)!);
+  return out;
+}
+
 export function terrainProfile(items: Fields[], tiles: Tiles, config: Fields, speed: number) {
   const { homeM, clearanceM, intervalM, climbMS, descentMS } = config;
   if (items.length < 2) throw Error('Place at least two waypoints.');
@@ -76,7 +177,6 @@ export function terrainProfile(items: Fields[], tiles: Tiles, config: Fields, sp
   if (
     items.some(
       (p: Fields) =>
-        p.command !== 16 ||
         ![0, 3, 5, 6, 10, 11].includes(p.frame) ||
         ![p.altM, p.latDeg, p.lonDeg].every(Number.isFinite) ||
         Math.abs(p.latDeg) > 85 ||
@@ -89,6 +189,9 @@ export function terrainProfile(items: Fields[], tiles: Tiles, config: Fields, sp
   const endAboveHome = [3, 6].includes(items.at(-1)!.frame);
   items = items.map((p: Fields) => normalizeWaypointAltitude(p, tiles, homeM));
   const vertical = items.at(-1)?.command === 85;
+  const landingForTurns = vertical || items.at(-1)?.command === 21;
+  if (Number.isFinite(config.turnRadiusM) && config.turnRadiusM > 0)
+    items = expandWaypointTurns(items, landingForTurns, config.turnRadiusM, intervalM);
   const landing = vertical || items.at(-1)?.command === 21;
   if (landing) {
     const approach = items.at(-2)!,
@@ -148,6 +251,17 @@ export function terrainProfile(items: Fields[], tiles: Tiles, config: Fields, sp
       },
     ];
   }
+  if (
+    items.some(
+      (p: Fields) =>
+        p.command !== 16 ||
+        ![0, 3, 5, 6, 10, 11].includes(p.frame) ||
+        ![p.altM, p.latDeg, p.lonDeg].every(Number.isFinite) ||
+        Math.abs(p.latDeg) > 85 ||
+        Math.abs(p.lonDeg) > 180,
+    )
+  )
+    throw Error('Use global, relative-home or terrain waypoints only. Check coordinates and heights.');
   const samples = [];
   let distance = 0;
   for (let i = 1; i < items.length; i++) {
@@ -290,8 +404,21 @@ export function homeElevationUploadGate(args: {
   landing: boolean;
   minClearanceM: number;
   clearanceM: number;
+  /** True when any item uses AMSL (0/5) or terrain-relative (10/11) frames. */
+  hasNonRelativeHomeItems?: boolean;
+  /** True when mission combines relative-home (3/6) with AMSL (0/5) or terrain (10/11). */
+  hasMixedFrames?: boolean;
 }): HomeElevationGate {
-  const { terrainEnabled, buildingsPresent, plannedHomeM, landing, minClearanceM, clearanceM } = args;
+  const {
+    terrainEnabled,
+    buildingsPresent,
+    plannedHomeM,
+    landing,
+    minClearanceM,
+    clearanceM,
+    hasNonRelativeHomeItems = false,
+    hasMixedFrames = false,
+  } = args;
   if (!terrainEnabled && !buildingsPresent) return { ok: true };
   const home = args.controllerHomeAltM;
   if (typeof home !== 'number' || !Number.isFinite(home)) {
@@ -320,12 +447,25 @@ export function homeElevationUploadGate(args: {
           message: 'Controller home elevation does not match the planned landing home elevation. Reconcile the elevations and recheck.',
         };
       }
-    } else if (minClearanceM + home - plannedHomeM < clearanceM - 1e-6) {
+    } else if (hasMixedFrames && Math.abs(home - plannedHomeM) > 0.5) {
       return {
         ok: false,
-        reason: 'clearance-not-met',
-        message: 'Controller home elevation does not support the requested clearance. Reconcile the elevations and recheck.',
+        reason: 'home-elevation-mismatch',
+        message: 'Mixed altitude frames require controller home elevation to match planned home (within 0.5 m) before upload. Reconcile home elevation and recheck.',
       };
+    } else {
+      // Only pure relative-home (3/6) missions gain clearance when actual home is
+      // higher than planned home; AMSL (0/5) and terrain (10/11) items do not.
+      const effectiveMinClearance = hasNonRelativeHomeItems
+        ? Math.min(minClearanceM, minClearanceM + home - plannedHomeM)
+        : minClearanceM + home - plannedHomeM;
+      if (effectiveMinClearance < clearanceM - 1e-6) {
+        return {
+          ok: false,
+          reason: 'clearance-not-met',
+          message: 'Controller home elevation does not support the requested clearance. Reconcile the elevations and recheck.',
+        };
+      }
     }
   }
   return { ok: true };

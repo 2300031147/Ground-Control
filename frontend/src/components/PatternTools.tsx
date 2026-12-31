@@ -9,7 +9,7 @@ function readPresets() {
     return list.filter(
       (p: any) =>
         typeof p?.name === 'string' &&
-        ['survey', 'corridor', 'structure', 'landing'].includes(p.shape) &&
+        ['survey', 'corridor', 'structure', 'landing', 'circular'].includes(p.shape) &&
         p.options &&
         p.camera,
     );
@@ -23,9 +23,10 @@ interface PatternToolsProps {
   load: any;
   camera: any;
   adjust: any;
+  applyTrigger?: (triggerM: number) => void;
 }
 
-export function PatternTools({ shape, options, load, camera, adjust }: PatternToolsProps) {
+export function PatternTools({ shape, options, load, camera, adjust, applyTrigger }: PatternToolsProps) {
   const [presets, set] = useState(readPresets);
   const [name, rename] = useState(''),
     [error, report] = useState('');
@@ -48,16 +49,20 @@ export function PatternTools({ shape, options, load, camera, adjust }: PatternTo
   } = camera;
   const valid =
     [w, h, f, px, options.altitudeM, options.speedMps].every((v) => Number.isFinite(v) && v > 0) &&
+    Number.isFinite(side) &&
     side >= 0 &&
     side < 100 &&
+    Number.isFinite(front) &&
     front >= 0 &&
     front < 100;
-  const scale = options.altitudeM / f;
-  const spacing = w * scale * (1 - side / 100),
-    trigger = h * scale * (1 - front / 100);
+  const scale = valid ? options.altitudeM / f : NaN;
+  const footprintW = valid ? w * scale : NaN;
+  const footprintH = valid ? h * scale : NaN;
+  const spacing = valid ? footprintW * (1 - side / 100) : NaN;
+  const trigger = valid ? footprintH * (1 - front / 100) : NaN;
   return (
     <>
-      {['survey', 'corridor'].includes(shape) && (
+      {['survey', 'corridor', 'circular'].includes(shape) && (
         <details>
           <summary>Camera footprint &amp; overlap</summary>
           <p>
@@ -65,19 +70,37 @@ export function PatternTools({ shape, options, load, camera, adjust }: PatternTo
             intervals are estimates only.
           </p>
           <FieldEditor values={camera} change={adjust} />
-          {valid && (
+          {valid ? (
             <>
               <p>
-                Ground resolution {fmt((100 * w * scale) / px)} cm/px · photo every {fmt(trigger)} m or{' '}
+                Footprint {fmt(footprintW)} × {fmt(footprintH)} m · Ground resolution{' '}
+                {fmt((100 * footprintW) / px)} cm/px · photo every {fmt(trigger)} m or{' '}
                 {fmt(trigger / options.speedMps)} s
               </p>
-              <button
-                disabled={spacing < 0.1 || spacing > 10000}
-                onClick={() => load(shape, { ...options, spacingM: spacing })}
-              >
-                Use {fmt(spacing)} m line spacing
-              </button>
+              <div className="tool-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                <button
+                  type="button"
+                  disabled={spacing < 0.1 || spacing > 10000}
+                  onClick={() => load(shape, { ...options, spacingM: spacing })}
+                >
+                  Use {fmt(spacing)} m line spacing
+                </button>
+                {applyTrigger && (
+                  <button
+                    type="button"
+                    disabled={trigger < 0.1 || trigger > 10000}
+                    onClick={() => applyTrigger(trigger)}
+                  >
+                    Use {fmt(trigger)} m trigger spacing
+                  </button>
+                )}
+              </div>
             </>
+          ) : (
+            <p style={{ color: 'var(--text-muted)' }}>
+              Enter positive sensor, focal length, image width, altitude, speed and overlap percentages (0–99%) to
+              compute footprint and spacing.
+            </p>
           )}
         </details>
       )}

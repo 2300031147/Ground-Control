@@ -1,15 +1,17 @@
 import type { Fields, Vehicle } from '../contracts.ts';
 import React from 'react';
-import { auth, Section, vehicle, station, download } from './Tools.tsx';
-import { currentReview } from '../planning/firmwareReview.ts';
-import { restartNotice } from '../planning/firmwareUpdate.ts';
+import { auth, Section, vehicle, station, download, useRead, useTask } from './Tools.tsx';
+import { currentReview, type InspectionReview } from '../planning/firmwareReview.ts';
+import { restartNotice, type Device } from '../planning/firmwareUpdate.ts';
+import { detectTarget, type FirmwareBoard } from '../planning/firmwareTargets.ts';
+import { parseDiscoveryPorts } from '../planning/firmwareContracts.ts';
 
 interface ControllerBackupProps {
   controller: Vehicle | null | undefined;
   identity?: Fields;
-  backups: any;
+  backups: ReturnType<typeof useTask>;
   locked: boolean;
-  discovery: any;
+  discovery: ReturnType<typeof useRead>;
 }
 
 export function ControllerBackup({ controller, identity, backups, locked, discovery }: ControllerBackupProps) {
@@ -17,7 +19,7 @@ export function ControllerBackup({ controller, identity, backups, locked, discov
   const discoveryProblem =
     discovery.error ||
     discovery.data?.error ||
-    discovery.data?.ports.find((p: any) => p.state === 'retry' || p.state === 'paused')?.detail;
+    parseDiscoveryPorts(discovery.data).find((p) => p.state === 'retry' || p.state === 'paused')?.detail;
   return (
     <Section
       title={
@@ -69,11 +71,11 @@ export function ControllerBackup({ controller, identity, backups, locked, discov
 }
 
 interface BoardSelectorProps {
-  detection: any;
-  target: any;
-  board: any;
-  candidates: any;
-  targetConflict: any;
+  detection: ReturnType<typeof detectTarget>;
+  target: FirmwareBoard | null | undefined;
+  board: string;
+  candidates: readonly FirmwareBoard[];
+  targetConflict: boolean;
   onBoard: (value: string) => void;
   onModel: (value: string) => void;
 }
@@ -103,7 +105,7 @@ export function BoardSelector({
           <option value="">
             {detection.boardId ? 'Board ID ' + detection.boardId + ' · Confirm model' : 'Choose hardware'}
           </option>
-          {candidates.map((b: any) => (
+          {candidates.map((b) => (
             <option value={b.name} key={b.id + ':' + b.name}>
               {b.name} · ID {b.id}
             </option>
@@ -128,17 +130,17 @@ export function BoardSelector({
 }
 
 interface BootloaderCheckProps {
-  linked: any;
-  links: any;
-  port: any;
-  ports: any;
-  device: Fields;
-  devices: any;
+  linked: boolean;
+  links: ReturnType<typeof useRead>;
+  port: string;
+  ports: Device[];
+  device: Device | undefined;
+  devices: ReturnType<typeof useRead>;
   secured: boolean;
   secure: (confirmed: boolean) => void;
   setPort: (value: string) => void;
-  eligible: any;
-  inspect: any;
+  eligible: boolean;
+  inspect: (compare: boolean) => void;
 }
 
 export function BootloaderCheck({
@@ -167,7 +169,7 @@ export function BootloaderCheck({
           }}
         >
           <option value="">Select bootloader port</option>
-          {ports.map((d: any) => (
+          {ports.map((d) => (
             <option key={d.path} value={d.path} disabled={!d.serialNumber || !d.vendorId}>
               {d.path} · {d.manufacturer} · {d.serialNumber || 'Missing USB serial'}
             </option>
@@ -198,13 +200,13 @@ export function BootloaderCheck({
 }
 
 interface EraseReviewProps {
-  review: any;
-  device: Fields;
+  review: InspectionReview | null;
+  device: Device | undefined;
   file: File | null;
-  now: any;
+  now: number;
   locked: boolean;
-  run: any;
-  invalidate: any;
+  run: ReturnType<typeof useTask>['run'];
+  invalidate: () => void;
   /** Reports a completed write to the persistent parent, which owns the
    *  post-installation verification panel. This component unmounts when
    *  the review is invalidated, so it must not hold verification state. */

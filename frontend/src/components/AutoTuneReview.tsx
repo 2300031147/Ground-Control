@@ -3,8 +3,14 @@ import type { Fields, Setup } from '../contracts.ts';
 import React, { useState } from 'react';
 import { loadSetup } from '../api/gcsClient.ts';
 import { endpoint, useRead, download, auth, vehicle, useTask } from './Tools.tsx';
-import { gainSnapshot, compareGains, reviewedGains } from '../planning/gainReview.ts';
-const snapshots = new Map();
+import {
+  gainSnapshot,
+  compareGains,
+  reviewedGains,
+  loadAutoTuneSnapshot,
+  saveAutoTuneSnapshot,
+  clearAutoTuneSnapshot,
+} from '../planning/gainReview.ts';
 interface AutoTuneReviewProps {
   id: string;
   run: any;
@@ -16,10 +22,9 @@ interface AutoTuneReviewProps {
 }
 
 export function AutoTuneReview({ id, run, disabled, setData, data, review, canApply }: AutoTuneReviewProps) {
-  const [baseline, setBaseline] = useState(() => {
-    const saved = snapshots.get(id);
-    return saved?.firstSeen === data.vehicle.firstSeenAtMs ? saved : null;
-  });
+  const firstSeen = data.vehicle.firstSeenAtMs;
+  const [restoredFromStorage] = useState(() => !!loadAutoTuneSnapshot(id, firstSeen));
+  const [baseline, setBaseline] = useState(() => loadAutoTuneSnapshot(id, firstSeen));
   const [changes, setChanges] = useState<Fields | null>(null);
   const [candidate, record] = useState<Fields | null>(null);
   const { data: live, error } = useRead(endpoint(id, 'telemetry'), 1000);
@@ -37,7 +42,7 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
     )
       throw Error('Unexpected tuning session. Check controller status.');
     const next = { ...base, session: result };
-    snapshots.set(id, next);
+    saveAutoTuneSnapshot(id, base.firstSeen, next);
     setBaseline(next);
   };
   const follow = (action: any) =>
@@ -82,7 +87,7 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
       )
         return;
       const next = { ...baseline, requested: true, requestedAt: Date.now() };
-      snapshots.set(id, next);
+      saveAutoTuneSnapshot(id, baseline.firstSeen, next);
       setBaseline(next);
       const result = await vehicle(id, 'tuning/start', {
         auth,
@@ -90,6 +95,7 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
         pilotConfirmed: true,
       });
       if (px) saveSession(next, result);
+      else if (result?.runId) saveSession(next, { ...result, completionConfirmed: false });
       return result.message;
     });
   const messages =
@@ -113,7 +119,7 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
             2,
           ),
         );
-        snapshots.delete(id);
+        clearAutoTuneSnapshot(id, baseline.firstSeen);
         setBaseline(null);
         setChanges(null);
         record(null);
@@ -133,7 +139,7 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
         setChanges(compareGains(baseline, snapshot));
         record(snapshot);
       } else {
-        snapshots.set(id, snapshot);
+        saveAutoTuneSnapshot(id, snapshot.firstSeen, snapshot);
         setBaseline(snapshot);
       }
     });
@@ -304,7 +310,24 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
           {session.phase === 'accepted' && (
             <p>Backend acceptance recorded. Flight stability remains unverified.</p>
           )}
+          {['interrupted', 'unknown'].includes(session.phase) && (
+            <p role="alert">
+              AutoTune status is {session.phase}. Completion is NOT confirmed — land, disarm, and verify gains before deciding.
+            </p>
+          )}
+          {!px && session.phase === 'requested' && (
+            <p>
+              ArduPilot AutoTune start requested. Acknowledgement alone does not confirm tuning completed; monitor
+              mode/status messages and compare gains after landing and disarming.
+            </p>
+          )}
         </section>
+      )}
+      {restoredFromStorage && baseline && (
+        <p role="status">
+          Baseline restored from browser storage for this vehicle session. Refresh telemetry and compare after
+          disarming to confirm controller state.
+        </p>
       )}
       {messages.map((m: any, i: number) => (
         <p key={i}>
@@ -315,8 +338,8 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
         {baseline
           ? 'Baseline saved for ' +
             baseline.rows.length +
-            ' gains in this tab. After the pilot-controlled run, land and disarm before comparing.'
-          : 'Capture a baseline while disarmed. Keep this tab open and the same controller connected.'}{' '}
+            ' gains (persisted for this vehicle session). After the pilot-controlled run, land and disarm before comparing.'
+          : 'Capture a baseline while disarmed. Keep the same controller connected; baselines persist across reloads for this session.'}{' '}
         Both steps read parameters only.
       </p>
       <button className="btn-ghost" disabled={disabled || start.busy} onClick={capture}>
@@ -327,7 +350,7 @@ export function AutoTuneReview({ id, run, disabled, setData, data, review, canAp
           className="btn-ghost"
           disabled={disabled || start.busy}
           onClick={() => {
-            snapshots.delete(id);
+            clearAutoTuneSnapshot(id, baseline.firstSeen);
             setBaseline(null);
             setChanges(null);
           }}

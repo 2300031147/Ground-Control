@@ -8,6 +8,11 @@ import { FlightModes } from './FlightModes.tsx';
 import { flightModeChanges, readFlightModes, type FlightMode } from '../planning/flightModes.ts';
 import { ACCEL_POSITIONS } from '../planning/setupOptions.ts';
 import { CompassControls, CompassGraph } from './CompassCalibration.tsx';
+import {
+  checkCompassMotPrerequisites,
+  detectCompassMotCapability,
+  evaluateCompassMotStatus,
+} from '../planning/compassMot.ts';
 import React, { useCallback, useState } from 'react';
 import { SetupSummary, setupGroups, warningGroup } from './SetupSummary.tsx';
 import { Stick } from './Station.tsx';
@@ -17,6 +22,7 @@ import { rotations as orientations } from '../planning/rotations.ts';
 import { Maintenance } from './VehicleLab.tsx';
 import { CalibrationChoices } from './FirmwareSetup.tsx';
 import { copter } from '../planning/firmware.ts';
+import { VehicleSetupPanels } from './VehicleSetupPanels.tsx';
 import { extraSections, Overview } from './SetupTools.tsx';
 import {
   Compass,
@@ -703,6 +709,35 @@ export default function CalibrationDashboard({
                       disabled={!ready || active}
                       start={startCalibrationWorkflow}
                     />
+                    <CompassMotPanel
+                      params={Object.fromEntries(
+                        Object.entries(setup?.parameters ?? {}).map(([name, row]) => [name, row.value]),
+                      )}
+                      armed={vehicle.armed === true}
+                      parameterSetComplete={setup?.indexed === true}
+                      session={session?.type === 'compassmot' ? (session as unknown as CompassMotSessionView) : null}
+                      disabled={!ready || active}
+                      onStart={(motorsAuthorized, propellersRemoved) =>
+                        write(async () =>
+                          setSession(
+                            await gcsApi.startCalibration(key, 'compassmot', undefined, {
+                              motorsAuthorized,
+                              propellersRemoved,
+                            }),
+                          ),
+                        )
+                      }
+                      onEnableCompensation={async (values) => {
+                        await write(async () => {
+                          for (const [name, value] of Object.entries(values)) {
+                            const confirmed = await gcsApi.setParameter(key, name, value);
+                            if (confirmed?.value !== value)
+                              throw new Error(`${name} readback ${String(confirmed?.value)} does not match written ${value}`);
+                          }
+                          return values;
+                        });
+                      }}
+                    />
 
                     <details>
                       <summary>Orientation and magnetic field</summary>
@@ -983,6 +1018,12 @@ export default function CalibrationDashboard({
                       active={active}
                     />
 
+                    <VehicleSetupPanels
+                      params={Object.fromEntries(Object.entries(setup?.parameters ?? {}).map(([n, r]) => [n, typeof r.value === 'number' ? r.value : undefined]))}
+                      onSave={(values) => save(values)}
+                      vehicleKey={key}
+                      filesDisabled={!ready || active}
+                    />
                     {setup && (
                       <MotorMapper
                         id={key}
@@ -1138,5 +1179,158 @@ export default function CalibrationDashboard({
         )}
       </div>
     </div>
+  );
+}
+
+interface CompassMotSessionView {
+  state: string;
+  operatorPrompt?: string | null;
+  pendingOperatorAction?: string | null;
+  compassMotSamples?: number;
+  compassMotLatest?: {
+    current: number;
+    compensationX: number;
+    compensationY: number;
+    compensationZ: number;
+    throttle: number;
+    interference: number;
+    receivedAtMs: number;
+  } | null;
+}
+
+function CompassMotPanel({
+  params,
+  armed,
+  parameterSetComplete,
+  session,
+  disabled,
+  onStart,
+  onEnableCompensation,
+}: {
+  params: Record<string, number | undefined>;
+  armed: boolean;
+  parameterSetComplete: boolean;
+  session?: CompassMotSessionView | null;
+  disabled?: boolean;
+  onStart?: (motorsAuthorized: boolean, propellersRemoved: boolean) => void;
+  onEnableCompensation?: (values: Record<string, number>) => Promise<void>;
+}) {
+  const [motorsAuthorized, setMotorsAuthorized] = useState(false);
+  const [propsRemoved, setPropsRemoved] = useState(false);
+  const [compType, setCompType] = useState<'1' | '2'>(
+    params['COMPASS_MOTCT'] === 2 ? '2' : '1',
+  );
+  const [enableNote, setEnableNote] = useState('');
+  const pmotPresent = typeof params['COMPASS_PMOT_EN'] === 'number';
+  const ctPresent = typeof params['COMPASS_MOTCT'] === 'number';
+  const capability = detectCompassMotCapability(params, { parameterSetComplete });
+  const prerequisites = checkCompassMotPrerequisites({
+    params,
+    armed,
+    motorsAuthorized,
+    propsRemovedConfirmed: propsRemoved,
+  });
+  const latest = session?.compassMotLatest ?? null;
+  const status = evaluateCompassMotStatus(
+    latest
+      ? {
+          current: latest.current,
+          compensationX: latest.compensationX,
+          compensationY: latest.compensationY,
+          compensationZ: latest.compensationZ,
+          throttle: latest.throttle,
+          interference: latest.interference,
+          receivedAtMs: latest.receivedAtMs,
+          sampleCount: session?.compassMotSamples ?? 0,
+          completeReported: session?.state === 'Completed',
+        }
+      : null,
+    Date.now(),
+  );
+  const canStart =
+    !!onStart && !disabled && capability.support === 'supported' && motorsAuthorized && propsRemoved && !armed && !session;
+  return (
+    <details>
+      <summary>CompassMot (motor interference compensation)</summary>
+      <p>
+        Capability: {capability.support}
+        {capability.presentParams.length ? ' \u2014 ' + capability.presentParams.join(', ') : ''}
+      </p>
+      <p>{capability.evidence.join(' ')}</p>
+      <label>
+        <input type="checkbox" checked={motorsAuthorized} onChange={(e) => setMotorsAuthorized(e.target.checked)} />{' '}
+        I explicitly authorize motor operation for CompassMot
+      </label>
+      <label>
+        <input type="checkbox" checked={propsRemoved} onChange={(e) => setPropsRemoved(e.target.checked)} /> Propellers
+        removed and vehicle secured
+      </label>
+      <p>
+        Prerequisites: {prerequisites.ready ? 'ready (motor activation is never automatic)' : 'blocked'}
+        {prerequisites.blockers.map((b) => ' \u00b7 ' + b.message).join('')}
+        {prerequisites.warnings.map((w) => ' \u00b7 ' + w.message).join('')}
+      </p>
+      {(pmotPresent || ctPresent) && onEnableCompensation && (
+        <div>
+          <p>
+            Compensation enable (reported parameters only): COMPASS_PMOT_EN=
+            {pmotPresent ? String(params['COMPASS_PMOT_EN']) : 'not reported'}, COMPASS_MOTCT=
+            {ctPresent ? String(params['COMPASS_MOTCT']) : 'not reported'} (1=Use Throttle, 2=Use Current per bundled
+            ArduCopter 4.7.3 metadata).
+          </p>
+          {ctPresent && (
+            <label>
+              Compensation type{' '}
+              <select aria-label="CompassMot compensation type" value={compType} onChange={(e) => setCompType(e.target.value === '2' ? '2' : '1')}>
+                <option value="1">Use Throttle</option>
+                <option value="2">Use Current</option>
+              </select>{' '}
+            </label>
+          )}
+          <button
+            type="button"
+            disabled={disabled || !motorsAuthorized || !propsRemoved || armed}
+            onClick={async () => {
+              const values: Record<string, number> = {};
+              if (pmotPresent) values['COMPASS_PMOT_EN'] = 1;
+              if (ctPresent) values['COMPASS_MOTCT'] = Number(compType);
+              if (
+                !confirm(
+                  `Enable CompassMot compensation on this vehicle? Writes ${JSON.stringify(values)} (backend readback-verifies each value).`,
+                )
+              )
+                return;
+              await onEnableCompensation(values);
+              setEnableNote(
+                'Compensation parameters written and readback-verified. Reboot the vehicle first if the firmware requires it, then start CompassMot vehicle-side.',
+              );
+            }}
+          >
+            Enable compensation parameters
+          </button>
+          {enableNote && <p>{enableNote}</p>}
+        </div>
+      )}
+      <button type="button" disabled={!canStart} onClick={() => onStart?.(motorsAuthorized, propsRemoved)}>
+        Start CompassMot session
+      </button>
+      <p>
+        This GCS never sends a CompassMot motor-start command: after starting a session you start CompassMot
+        vehicle-side with propellers off, and the session records COMPASSMOT_STATUS. The enable step above only
+        writes the reported COMPASS_PMOT_EN/COMPASS_MOTCT parameters (bundled-metadata enums, readback-verified);
+        it does not spin motors. Confirm progress/completion or cancel from the calibration session banner above.
+        The standard compass calibration is not a substitute.
+      </p>
+      {session && (
+        <p>
+          Session: {session.state} · samples recorded: {session.compassMotSamples ?? 0} · status {status.phase} —{' '}
+          {status.reason}
+          {session.operatorPrompt ? ' ' + session.operatorPrompt : ''}
+          {latest
+            ? ` Current ${latest.current} A, throttle ${latest.throttle}, interference ${latest.interference}, compensation ${latest.compensationX}/${latest.compensationY}/${latest.compensationZ}.`
+            : ' No COMPASSMOT_STATUS samples recorded yet.'}
+        </p>
+      )}
+    </details>
   );
 }

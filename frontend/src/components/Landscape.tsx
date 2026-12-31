@@ -3,7 +3,7 @@ import type { ObstacleLayer } from '../planning/obstacles.ts';
 type Vertex = [x: number, y: number];
 type Wire = (Vertex | null)[];
 import type { Fields } from '../contracts.ts';
-import { routeBounds } from '../planning/obstacles.ts';
+import { routeBounds, obstacleCoverage } from '../planning/obstacles.ts';
 import { buildingsFrom } from '../planning/buildings.ts';
 import React, { useState } from 'react';
 import { station, useTask } from './Tools.tsx';
@@ -103,7 +103,7 @@ export function BuildingImport({ layer, change, items }: { layer: any; change: a
           run(async () => {
             const bounds = routeBounds(items.map(({ latDeg, lonDeg }) => ({ latDeg, lonDeg })));
             const data = await station('buildings', bounds);
-            const buildings = { ...buildingsFrom(data), bounds };
+            const buildings = { ...buildingsFrom(data), bounds, source: 'overpass' as const, loadedAtMs: Date.now() };
             change((prev: Fields) => ({ ...prev, buildings, enabled: true }));
             report('');
           })
@@ -131,7 +131,11 @@ export function BuildingImport({ layer, change, items }: { layer: any; change: a
             if (!file) return;
             try {
               if (file.size > 8000000) throw Error('Choose a file up to 8 MB.');
-              const buildings = buildingsFrom(JSON.parse(await file.text()));
+              const buildings = {
+                ...buildingsFrom(JSON.parse(await file.text())),
+                source: 'file' as const,
+                loadedAtMs: Date.now(),
+              };
               change((prev: Fields) => ({ ...prev, buildings, enabled: true }));
               report('');
             } catch (cause) {
@@ -152,8 +156,14 @@ export function BuildingImport({ layer, change, items }: { layer: any; change: a
         <>
           <small>
             {layer.buildings.length} rendered · {layer.obstacles?.length ?? 0} point or line obstacles ·{' '}
-            {layer.unknown?.length ?? 0} unknown heights · {layer.skipped} skipped
+            {layer.unknown?.length ?? 0} unknown heights · {layer.skipped} skipped · coverage{' '}
+            {obstacleCoverage(layer, items.map((p: Fields) => ({ latDeg: p.latDeg, lonDeg: p.lonDeg }))).status}
           </small>
+          {obstacleCoverage(layer, items.map((p: Fields) => ({ latDeg: p.latDeg, lonDeg: p.lonDeg }))).problems.map((p) => (
+            <p key={p} className="warning">
+              {p}
+            </p>
+          ))}
           <button onClick={() => change((prev: Fields) => ({ ...prev, buildings: null }))}>Clear buildings</button>
         </>
       )}
@@ -223,6 +233,7 @@ export function Landscape({ tiles, items, homeM, vehicle, buildings }: Landscape
   }
   const path = (xs: Wire) => xs.map((p, i) => (p ? (xs[i - 1] ? 'L' : 'M') + p.join(',') : '')).join('');
   const blocks = [];
+  let skippedBuildings = 0;
   if (visible && buildings)
     for (const b of buildings.buildings) {
       const xy = b.ring.map(
@@ -233,6 +244,7 @@ export function Landscape({ tiles, items, homeM, vehicle, buildings }: Landscape
       try {
         base = Math.max(...b.ring.map(([lon, lat]) => elevation(tiles, lat, lon)));
       } catch {
+        skippedBuildings++;
         continue;
       }
       const roof = xy.map(([x, y]) => project(x, y, base + b.height)),
@@ -244,6 +256,9 @@ export function Landscape({ tiles, items, homeM, vehicle, buildings }: Landscape
       blocks.push({ roof, walls, estimated: b.estimated, depth: Math.max(...foot.map((p) => p[1])) });
     }
   blocks.sort((a, b) => a.depth - b.depth);
+  const MAX_RENDERED_BUILDINGS = 400;
+  const hiddenBuildings = Math.max(0, blocks.length - MAX_RENDERED_BUILDINGS);
+  const renderedBlocks = blocks.slice(0, MAX_RENDERED_BUILDINGS);
   const wires = [];
   if (visible)
     for (const obstacle of buildings?.obstacles ?? []) {
@@ -290,7 +305,7 @@ export function Landscape({ tiles, items, homeM, vehicle, buildings }: Landscape
         {lines.map((l, i) => (
           <path key={i} d={path(l)} stroke="#397770" fill="none" />
         ))}
-        {blocks.map((b, i) => (
+        {renderedBlocks.map((b, i) => (
           <g key={i} stroke="#23374a" strokeWidth=".6">
             {b.walls.map((w, j) => (
               <polygon key={j} points={w.join(' ')} fill={w[0][1] > w[1][1] ? '#496478' : '#688097'} />
@@ -320,6 +335,10 @@ export function Landscape({ tiles, items, homeM, vehicle, buildings }: Landscape
       <small>
         Ground {ground.toFixed(1)} m AMSL · orange draft · pink obstacles · blue live position · gaps indicate
         missing data
+        {vehicle && !Number.isFinite(vehicle.altMslM) ? ' · live position shown without altitude (altitude not reported)' : ''}
+        {route.filter((r) => r === null).length > 0
+          ? ` · ${route.filter((r) => r === null).length} route point(s) not plottable (unsupported frame or missing elevation)`
+          : ''}
       </small>
       {buildings && (
         <label>
@@ -327,6 +346,23 @@ export function Landscape({ tiles, items, homeM, vehicle, buildings }: Landscape
           {blocks.length} in view with terrain · purple roofs use estimated heights. See route clearance checks in
           Terrain.
         </label>
+      )}
+      {buildings && (
+        <small>
+          Source: {buildings.source ?? 'unknown'} · {buildings.buildings.length} loaded
+          {buildings.loadedAtMs ? ` · loaded ${new Date(buildings.loadedAtMs).toLocaleTimeString()}` : ''}
+          {typeof buildings.skipped === 'number' && buildings.skipped > 0 ? ` · ${buildings.skipped} skipped at import` : ''}
+          {skippedBuildings > 0 ? ` · ${skippedBuildings} not drawn (missing elevation)` : ''}
+          {hiddenBuildings > 0 ? ` · ${hiddenBuildings} nearest-limit exceeded, showing nearest ${MAX_RENDERED_BUILDINGS}` : ''}
+          {buildings.bounds
+            ? (() => {
+                const outside = points.filter(
+                  (pt) => pt.latDeg < buildings.bounds!.south || pt.latDeg > buildings.bounds!.north || pt.lonDeg < buildings.bounds!.west || pt.lonDeg > buildings.bounds!.east,
+                ).length;
+                return outside > 0 ? ` · ${outside} route point(s) outside building coverage bounds` : '';
+              })()
+            : ' · building coverage bounds unknown'}
+        </small>
       )}
       {(
         [

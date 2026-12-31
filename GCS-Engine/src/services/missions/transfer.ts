@@ -55,7 +55,9 @@ export function verifyItems(sent: MavMissionItem[], received: MavMissionItem[], 
       if (a[key] !== b[key]) mismatch(label + key);
     // Auto-continue is meaningful only for executable commands.
     if (a.missionType === 0 && a.autocontinue !== b.autocontinue) mismatch(label + 'autocontinue');
-    const position = ![20, 177, 178, 206].includes(a.command) && !(a.command === 189 && a.frame === 2);
+    const position =
+      ![20, 93, 112, 114, 115, 177, 178, 181, 182, 183, 184, 185, 206, 601].includes(a.command) &&
+      !(a.command === 189 && a.frame === 2);
     if (position) {
       if (frame(a.frame) !== frame(b.frame)) mismatch(label + 'altitude reference');
       for (const key of ['x','y'] as const) {

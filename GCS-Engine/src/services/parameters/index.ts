@@ -23,11 +23,28 @@ import {
 } from './restore.js';
 import { parseParameterXmlCatalog } from './xml-catalog.js';
 import {
+  ParameterMetadataRetriever,
+  type DetectedFirmware,
+  type MetadataFirmwareFamily,
+  type MetadataSelection,
+  type ParameterCatalogDescriptor,
+} from './metadata-retrieval.js';
+import { catalogFamily } from './reference.js';
+import {
   canonicalFirmwareVersion,
   firmwareVersionCompatibleWithLimitedEvidence,
   sessionSerialMatches,
   STARTUP_VERIFIED_STATUS_PREFIX,
 } from '../firmware-flash/install-sessions.js';
+import { evaluateBackupHardwareIdentity } from '../firmware-flash/compatibility.js';
+
+type LiveHardwareIdentity = {
+  apjBoardId?: number;
+  px4BoardId?: number;
+  hardwareRevision?: string | number | null;
+  boardModel?: string | null;
+  model?: string | null;
+};
 
 export {
   classifyRestoreParameter,
@@ -46,6 +63,13 @@ export type {
   RestorePlanEntry,
   RestorePlanStatus,
 } from './restore.js';
+export {
+  ParameterMetadataRetriever,
+  type DetectedFirmware,
+  type MetadataFirmwareFamily,
+  type MetadataSelection,
+  type ParameterCatalogDescriptor,
+} from './metadata-retrieval.js';
 import {
   GcsError,
   type AuthorizationContext,
@@ -106,6 +130,10 @@ export interface RestorePreview {
   backupDeviceSerial?: string | null;
   /** False when a backup parameter is absent from current firmware or the firmware family differs. */
   compatible: boolean;
+  /** Board identity verification status from backend-observed telemetry. */
+  boardIdentityStatus: 'matched' | 'mismatch' | 'unverified' | 'not-recorded';
+  /** Explicit warnings when the backup recorded board IDs that live telemetry did not report. */
+  boardIdentityWarnings: string[];
   note: string;
 }
 
@@ -140,6 +168,7 @@ export interface RestorationReport {
 export class ParameterService implements ManagedService {
   public readonly name = 'svc-parameters';
   private readonly componentMetadataByVehicle = new WeakMap<object, ComponentParameterMetadataStore>();
+  private readonly metadataRetriever: ParameterMetadataRetriever;
 
   constructor(
     private readonly vehicles: VehicleRegistry,
@@ -160,7 +189,68 @@ export class ParameterService implements ManagedService {
      *   device serial is blocked in this case.
      */
     private readonly liveDeviceSerialResolver?: (vehicleKey: VehicleKey) => Promise<string | null | undefined>,
-  ) {}
+    /**
+     * Optional parameter metadata catalog loader (Task 046). When supplied,
+     * retrieveMetadata validates family/vehicle/version strictly via
+     * ParameterMetadataRetriever and caches matched catalogs without ever
+     * substituting incompatible releases.
+     */
+    private readonly metadataLoader?: (detected: DetectedFirmware) => Promise<ParameterCatalogDescriptor | null>,
+  ) {
+    this.metadataRetriever = new ParameterMetadataRetriever(async (detected) => {
+      if (!this.metadataLoader) return null;
+      return this.metadataLoader(detected);
+    });
+  }
+
+  /**
+   * Detect firmware identity for a connected vehicle and retrieve validated
+   * parameter catalog metadata via ParameterMetadataRetriever (Task 046).
+   * Never substitutes metadata from a mismatched family, vehicle or version.
+   */
+  async retrieveMetadata(
+    vehicleKey: VehicleKey,
+    overrideLoader?: (detected: DetectedFirmware) => Promise<ParameterCatalogDescriptor | null>,
+  ): Promise<MetadataSelection> {
+    const session = this.vehicles.getSession(vehicleKey);
+    const family = session.adapter.family ?? session.identity.firmwareFamily;
+    if (family !== 'ardupilot' && family !== 'px4') {
+      return {
+        outcome: 'unavailable',
+        problem: `Metadata retrieval is only supported for ArduPilot and PX4 (detected: ${String(family ?? 'unknown')})`,
+      };
+    }
+    const version = session.identity.firmwareVersion?.formatted?.trim();
+    if (!version) {
+      return {
+        outcome: 'unavailable',
+        problem: 'Firmware version not yet reported; refusing to select metadata without exact release identity',
+      };
+    }
+    let vehicle = 'unknown';
+    if (family === 'ardupilot') {
+      try {
+        vehicle = catalogFamily(session.identity.mavType);
+      } catch {
+        return {
+          outcome: 'unavailable',
+          problem: `Unknown ArduPilot vehicle class for MAV_TYPE ${session.identity.mavType}`,
+        };
+      }
+    } else {
+      vehicle = `px4-${session.identity.mavType}`;
+    }
+    const detected: DetectedFirmware = { family: family as MetadataFirmwareFamily, vehicle, version };
+    if (overrideLoader) {
+      const transient = new ParameterMetadataRetriever(overrideLoader);
+      return transient.retrieve(detected);
+    }
+    return this.metadataRetriever.retrieve(detected);
+  }
+
+  getMetadataCacheDigest(): string {
+    return this.metadataRetriever.cacheDigest();
+  }
 
   async loadComponentMetadataFromMavftp(vehicleKey: VehicleKey, mftpUriOrPath: string): Promise<number> {
     if (!this.msFiles) {
@@ -486,6 +576,13 @@ export class ParameterService implements ManagedService {
     for (const p of session.parameterCache.values()) {
       params[p.name] = { value: p.value, wireType: p.wireType };
     }
+    const liveHardware = session.identity.hardware as LiveHardwareIdentity | undefined;
+    const rawHardwareRevision = liveHardware?.hardwareRevision;
+    const hardwareRevision =
+      rawHardwareRevision === undefined || rawHardwareRevision === null
+        ? null
+        : String(rawHardwareRevision).trim() || null;
+    const boardModel = (liveHardware?.boardModel ?? liveHardware?.model)?.trim() || null;
     const rec: ParameterBackupRecord = {
       backupId: crypto.randomUUID(),
       vehicleKey,
@@ -502,6 +599,10 @@ export class ParameterService implements ManagedService {
       // px4BoardId when the reviewed USB-PID mapping is unambiguous, so
       // null here honestly means unknown — never inferred.
       px4BoardId: session.identity.hardware?.px4BoardId ?? null,
+      // Hardware revision & board model (Task 016): persisted only when
+      // genuinely reported by live telemetry — never invented.
+      hardwareRevision,
+      boardModel,
     };
     this.repos.saveParameterBackup(rec);
     return rec;
@@ -721,31 +822,96 @@ export class ParameterService implements ManagedService {
 
   /**
    * Backend-observed board identity comparison (shared by the throwing
-   * restoration gate and the non-throwing preview): when the backup
-   * recorded a board ID the backend itself saw at backup time (APJ or
-   * validated PX4), a live telemetry-reported board ID of the same kind
-   * must match. Evidence comes from the controller's own telemetry,
-   * never from a client-provided serial; absent live evidence of that
-   * kind does not block (mirrors the long-standing APJ policy), and
-   * backups recorded before a kind was captured carry null for it.
+   * restoration gate and the non-throwing preview): delegates to
+   * `evaluateBackupHardwareIdentity` for every recorded identity field
+   * (APJ board ID, validated PX4 board ID, hardware revision, board model).
+   * Any mismatch blocks restoration with CONFLICT; missing live evidence
+   * does not block preview and is surfaced explicitly as 'unverified' with
+   * warnings. Every recorded field is checked independently so a missing
+   * earlier field cannot mask a mismatch in a later field.
    */
+  private backupBoardIdentityStatus(
+    backup: ParameterBackupRecord,
+    hardware: LiveHardwareIdentity | undefined,
+  ): {
+    status: 'matched' | 'mismatch' | 'unverified' | 'not-recorded';
+    mismatch?: string;
+    missingEvidence: string[];
+  } {
+    const normText = (v: string | number | null | undefined) =>
+      v === null || v === undefined ? '' : String(v).trim().toLowerCase().replace(/[^a-z0-9.]+/g, '');
+    const liveRevRaw = hardware?.hardwareRevision;
+    const liveRev = liveRevRaw === undefined || liveRevRaw === null
+      ? undefined
+      : String(liveRevRaw).trim() || undefined;
+    const liveModel = (hardware?.boardModel ?? hardware?.model)?.trim() || undefined;
+    const liveIdentity = {
+      ...(hardware?.apjBoardId !== undefined ? { boardId: hardware.apjBoardId } : {}),
+      ...(hardware?.px4BoardId !== undefined ? { px4BoardId: hardware.px4BoardId } : {}),
+      ...(liveRev !== undefined ? { hardwareRevision: liveRev } : {}),
+      ...(liveModel !== undefined ? { model: liveModel } : {}),
+    };
+
+    const checks: Array<{
+      recorded: boolean;
+      backupSlice: {
+        boardId?: number | null;
+        px4BoardId?: number | null;
+        hardwareRevision?: string | number | null;
+        model?: string | null;
+      };
+      unavailableMessage: string;
+    }> = [
+      {
+        recorded: backup.boardId !== undefined && backup.boardId !== null,
+        backupSlice: { boardId: backup.boardId },
+        unavailableMessage: `Live APJ board ID unavailable; cannot verify match against backup board ID '${backup.boardId}'`,
+      },
+      {
+        recorded: backup.px4BoardId !== undefined && backup.px4BoardId !== null,
+        backupSlice: { px4BoardId: backup.px4BoardId },
+        unavailableMessage: `Live PX4 board ID unavailable; cannot verify match against backup PX4 board ID '${backup.px4BoardId}'`,
+      },
+      {
+        recorded: normText(backup.hardwareRevision).length > 0,
+        backupSlice: { hardwareRevision: backup.hardwareRevision?.trim() },
+        unavailableMessage: `Live hardware revision unavailable; cannot verify match against backup hardware revision '${backup.hardwareRevision}'`,
+      },
+      {
+        recorded: normText(backup.boardModel).length > 0,
+        backupSlice: { model: backup.boardModel?.trim() },
+        unavailableMessage: `Live hardware model unavailable; cannot verify match against backup hardware model '${backup.boardModel}'`,
+      },
+    ];
+
+    const missingEvidence: string[] = [];
+    let recordedAny = false;
+    let matchedAny = false;
+
+    for (const check of checks) {
+      if (!check.recorded) continue;
+      recordedAny = true;
+      const verdict = evaluateBackupHardwareIdentity(check.backupSlice, liveIdentity);
+      if (verdict.ok) {
+        matchedAny = true;
+      } else if (verdict.code === 'identity-missing') {
+        missingEvidence.push(check.unavailableMessage);
+      } else {
+        const mismatch = (verdict.reason ?? 'Hardware identity mismatch').replace(/\.+$/, '');
+        return { status: 'mismatch', mismatch, missingEvidence };
+      }
+    }
+
+    if (!recordedAny) return { status: 'not-recorded', missingEvidence };
+    if (missingEvidence.length > 0) return { status: 'unverified', missingEvidence };
+    return { status: matchedAny ? 'matched' : 'not-recorded', missingEvidence };
+  }
+
   private backupBoardIdentityMismatch(
     backup: ParameterBackupRecord,
-    hardware: { apjBoardId?: number; px4BoardId?: number } | undefined,
+    hardware: LiveHardwareIdentity | undefined,
   ): string | undefined {
-    if (backup.boardId !== undefined && backup.boardId !== null) {
-      const liveBoard = hardware?.apjBoardId;
-      if (liveBoard !== undefined && liveBoard !== backup.boardId) {
-        return `Live controller board ID '${liveBoard}' does not match the backup board ID '${backup.boardId}'`;
-      }
-    }
-    if (backup.px4BoardId !== undefined && backup.px4BoardId !== null) {
-      const livePx4Board = hardware?.px4BoardId;
-      if (livePx4Board !== undefined && livePx4Board !== backup.px4BoardId) {
-        return `Live controller PX4 board ID '${livePx4Board}' does not match the backup PX4 board ID '${backup.px4BoardId}'`;
-      }
-    }
-    return undefined;
+    return this.backupBoardIdentityStatus(backup, hardware).mismatch;
   }
 
   private assertBackupBoardIdentity(vehicleKey: VehicleKey, backup: ParameterBackupRecord): void {
@@ -892,11 +1058,13 @@ export class ParameterService implements ManagedService {
     const currentFamily = session.adapter.family ?? session.identity.firmwareFamily ?? null;
     const missingCount = baseEntries.filter((e) => e.status === 'missing-in-current').length;
     const familyMismatch = backupFamily !== null && currentFamily !== null && backupFamily !== currentFamily;
-    // Board identity (APJ + validated PX4, Prompt 16) is part of preview
-    // compatibility, using the same comparison restoration enforces.
-    const boardMismatch = this.backupBoardIdentityMismatch(backup, session.identity.hardware);
+    // Board identity (APJ + validated PX4, Prompt 16 / Task 050) is part of
+    // preview compatibility, using the same comparison restoration enforces,
+    // and missing live board evidence is surfaced explicitly as 'unverified'.
+    const boardIdentity = this.backupBoardIdentityStatus(backup, session.identity.hardware);
+    const boardMismatch = boardIdentity.mismatch;
     const compatible = missingCount === 0 && !familyMismatch && !boardMismatch;
-    const note = compatible
+    const baseNote = compatible
       ? backupFamily === null
         ? 'Backup predates firmware recording; compatibility checked by parameter presence only.'
         : 'Backup firmware family matches the current vehicle and all backup parameters exist in current firmware.'
@@ -905,6 +1073,9 @@ export class ParameterService implements ManagedService {
           familyMismatch ? `Backup firmware family '${backupFamily}' differs from current '${currentFamily}'` : null,
           boardMismatch ?? null,
         ].filter(Boolean).join('; ');
+    const note = boardIdentity.missingEvidence.length
+      ? `${baseNote} WARNING: ${boardIdentity.missingEvidence.join('; ')}.`
+      : baseNote;
 
     return {
       backupId,
@@ -919,6 +1090,8 @@ export class ParameterService implements ManagedService {
       currentFamily,
       backupDeviceSerial: backup.deviceSerial ?? null,
       compatible,
+      boardIdentityStatus: boardIdentity.status,
+      boardIdentityWarnings: boardIdentity.missingEvidence,
       note,
     };
   }

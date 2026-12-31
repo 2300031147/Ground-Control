@@ -1,13 +1,31 @@
-import type { Fields } from '../contracts.ts';
-import { firmwareRestriction } from './firmwareTargets.ts';
+import { firmwareRestriction, type UsbDeviceLike } from './firmwareTargets.ts';
+
+/** Backend inspection review ticket (POST recovery/inspect result plus the
+ *  operator-confirmed port/serial/vendor/product binding). */
+export interface InspectionReview {
+  ticket: string;
+  boardId: number;
+  boardRev: number;
+  port: string;
+  serial: string;
+  vendorId?: string;
+  productId?: string;
+  imageSize: number;
+  flashSize: number;
+  expires: number;
+  sha256: string;
+  /** Inspected package format ('apj' | 'px4' | DfuSe family), when the
+   *  inspection response recorded one. */
+  format?: string;
+}
 // The backend owns USB classification. Older servers only publish radioAdapter.
-export function directUsb(device?: Fields) {
+export function directUsb(device?: UsbDeviceLike | null) {
   return Boolean(
     device?.vendorId && device.serialNumber && device.radioAdapter === false && device.recoveryEligible !== false,
   );
 }
 interface readyForInspectionProps {
-  device?: Fields;
+  device?: UsbDeviceLike | null;
   boardId: number;
   file: Pick<File, 'name' | 'size'> | null;
   sha256: string;
@@ -37,7 +55,7 @@ export function readyForInspection({
       /^[a-f0-9]{64}$/i.test(sha256),
   );
 }
-export function currentReview(review: Fields | null, device: Fields, now: number) {
+export function currentReview(review: InspectionReview | null, device: UsbDeviceLike | null | undefined, now: number) {
   return Boolean(
     directUsb(device) &&
       !firmwareRestriction(review?.boardId, device) &&

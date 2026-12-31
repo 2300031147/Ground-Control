@@ -175,10 +175,212 @@ describe('parameter backup firmware metadata (migration v2)', () => {
 
       const versions = (db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: number }>)
         .map((r) => r.version);
-      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
     } finally {
       storage.stop();
     }
+  });
+});
+
+describe('parameter backup hardware revision & model (migration v15 / Task 016)', () => {
+  it('persists hardwareRevision and boardModel across repository reads and reads pre-v15 rows as null', () => {
+    const storage = new StorageDatabase(':memory:');
+    storage.start();
+    try {
+      const repos = new StorageRepositories(storage);
+      repos.saveParameterBackup({
+        backupId: 'with-hw',
+        vehicleKey: 'bench:1:1',
+        label: 'hw-snapshot',
+        createdAtMs: 10,
+        paramCount: 1,
+        params: { BATT_CAPACITY: { value: 5200, wireType: 9 } },
+        firmwareVersion: '1.14.0',
+        firmwareFamily: 'px4',
+        deviceSerial: 'SER-HW-1',
+        px4BoardId: 50,
+        hardwareRevision: 'rev2',
+        boardModel: 'Pixhawk4',
+      });
+      expect(repos.getParameterBackup('with-hw')).toMatchObject({
+        hardwareRevision: 'rev2',
+        boardModel: 'Pixhawk4',
+      });
+      expect(repos.listParameterBackups('bench:1:1')[0]).toMatchObject({
+        backupId: 'with-hw',
+        hardwareRevision: 'rev2',
+        boardModel: 'Pixhawk4',
+      });
+      expect(repos.listParameterBackupsByDevice('SER-HW-1')[0]).toMatchObject({
+        backupId: 'with-hw',
+        hardwareRevision: 'rev2',
+        boardModel: 'Pixhawk4',
+      });
+
+      // Row written before migration v15 (new columns NULL — never invented).
+      const db = storage.getConnection();
+      db.prepare(
+        'INSERT INTO parameter_backups (backup_id, vehicle_key, label, created_at_ms, param_count, payload_json, device_serial) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ).run('pre-v15', 'bench:1:1', 'legacy-hw', 5, 0, '{}', 'SER-HW-1');
+      expect(repos.getParameterBackup('pre-v15')).toMatchObject({
+        hardwareRevision: null,
+        boardModel: null,
+      });
+      expect(repos.listParameterBackups('bench:1:1').find((b) => b.backupId === 'pre-v15')).toMatchObject({
+        hardwareRevision: null,
+        boardModel: null,
+      });
+      expect(repos.listParameterBackupsByDevice('SER-HW-1').find((b) => b.backupId === 'pre-v15')).toMatchObject({
+        hardwareRevision: null,
+        boardModel: null,
+      });
+    } finally {
+      storage.stop();
+    }
+  });
+
+  const vehicleKey = 'bench:1:1';
+  const baseBackup: ParameterBackupRecord = {
+    backupId: 'hw-backup',
+    vehicleKey,
+    label: 'hw',
+    createdAtMs: Date.now(),
+    paramCount: 1,
+    params: { BATT_CAPACITY: { value: 5200, wireType: 9 } },
+    firmwareVersion: '1.14.0',
+    firmwareFamily: 'px4',
+    deviceSerial: null,
+    px4BoardId: 50,
+    hardwareRevision: 'rev2',
+    boardModel: 'Pixhawk4',
+  };
+
+  function hwService(
+    liveHardware: Record<string, unknown> | undefined,
+    backup: ParameterBackupRecord,
+    saved?: { rec?: ParameterBackupRecord },
+  ) {
+    const session = {
+      identity: {
+        vehicleKey,
+        firmwareFamily: 'px4',
+        linkId: 'sim',
+        systemId: 1,
+        componentId: 1,
+        firmwareVersion: { formatted: '1.14.0' },
+        hardware: liveHardware,
+      },
+      adapter: { family: 'px4', getParameterMetadata: () => undefined },
+      parameterCache: new Map([
+        ['BATT_CAPACITY', { name: 'BATT_CAPACITY', value: 6000, wireType: 9, index: 0, count: 1 }],
+      ]),
+      parameterCountExpected: 1,
+    };
+    const repos = {
+      getParameterBackup: () => backup,
+      saveParameterBackup: (rec: ParameterBackupRecord) => { if (saved) saved.rec = rec; },
+      getFirmwareInstallSession: () => null,
+    };
+    return new ParameterService(
+      { getSession: () => session } as never,
+      {} as never,
+      { assertAuthorized: () => undefined } as never,
+      repos as never,
+      undefined,
+      (async () => null) as never,
+    );
+  }
+
+  it('createBackup records hardwareRevision and boardModel only when genuinely reported', () => {
+    const savedWith: { rec?: ParameterBackupRecord } = {};
+    const svcWith = hwService(
+      { boardVersion: 0, vendorId: 0x26ac, productId: 0x0032, px4BoardId: 50, hardwareRevision: 'rev2', boardModel: 'Pixhawk4' },
+      baseBackup,
+      savedWith,
+    );
+    const recWith = svcWith.createBackup(vehicleKey as never, 'with-hw');
+    expect(recWith.hardwareRevision).toBe('rev2');
+    expect(recWith.boardModel).toBe('Pixhawk4');
+    expect(savedWith.rec?.hardwareRevision).toBe('rev2');
+    expect(savedWith.rec?.boardModel).toBe('Pixhawk4');
+
+    const savedWithout: { rec?: ParameterBackupRecord } = {};
+    const svcWithout = hwService(
+      { boardVersion: 0, vendorId: 0x26ac, productId: 0x0032, px4BoardId: 50 },
+      baseBackup,
+      savedWithout,
+    );
+    const recWithout = svcWithout.createBackup(vehicleKey as never, 'without-hw');
+    expect(recWithout.hardwareRevision).toBeNull();
+    expect(recWithout.boardModel).toBeNull();
+    expect(savedWithout.rec?.hardwareRevision).toBeNull();
+    expect(savedWithout.rec?.boardModel).toBeNull();
+  });
+
+  it('blocks restore with CONFLICT when hardwareRevision or boardModel mismatches', async () => {
+    const revMismatch = hwService(
+      { px4BoardId: 50, hardwareRevision: 'rev3', boardModel: 'Pixhawk4' },
+      baseBackup,
+    );
+    const revPreview = await revMismatch.previewRestore(vehicleKey as never, 'hw-backup');
+    expect(revPreview.compatible).toBe(false);
+    expect(revPreview.boardIdentityStatus).toBe('mismatch');
+    expect(revPreview.note).toMatch(/hardware revision 'rev3' does not match the backup hardware revision 'rev2'/);
+    await expect(revMismatch.restoreBackup(vehicleKey as never, 'hw-backup', auth as never))
+      .rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(revMismatch.applyRestore(vehicleKey as never, 'hw-backup', ['BATT_CAPACITY'], revPreview.revision, auth as never))
+      .rejects.toMatchObject({ code: 'CONFLICT' });
+
+    const modelMismatch = hwService(
+      { px4BoardId: 50, hardwareRevision: 'rev2', boardModel: 'Pixhawk4Mini' },
+      baseBackup,
+    );
+    const modelPreview = await modelMismatch.previewRestore(vehicleKey as never, 'hw-backup');
+    expect(modelPreview.compatible).toBe(false);
+    expect(modelPreview.boardIdentityStatus).toBe('mismatch');
+    expect(modelPreview.note).toMatch(/hardware model 'Pixhawk4Mini' does not match the backup hardware model 'Pixhawk4'/);
+    await expect(modelMismatch.restoreBackup(vehicleKey as never, 'hw-backup', auth as never))
+      .rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(modelMismatch.applyRestore(vehicleKey as never, 'hw-backup', ['BATT_CAPACITY'], modelPreview.revision, auth as never))
+      .rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
+  it('does not let a missing earlier board ID mask a revision or model mismatch', async () => {
+    const svc = hwService(
+      { hardwareRevision: 'rev3', boardModel: 'Pixhawk4' },
+      baseBackup,
+    );
+    const preview = await svc.previewRestore(vehicleKey as never, 'hw-backup');
+    expect(preview.compatible).toBe(false);
+    expect(preview.boardIdentityStatus).toBe('mismatch');
+    expect(preview.note).toMatch(/hardware revision 'rev3' does not match/);
+    await expect(svc.restoreBackup(vehicleKey as never, 'hw-backup', auth as never))
+      .rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
+  it('surfaces unverified status and warnings when live revision/model evidence is missing', async () => {
+    const svc = hwService({ px4BoardId: 50 }, baseBackup);
+    const preview = await svc.previewRestore(vehicleKey as never, 'hw-backup');
+    expect(preview.compatible).toBe(true);
+    expect(preview.boardIdentityStatus).toBe('unverified');
+    expect(preview.boardIdentityWarnings).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/Live hardware revision unavailable/),
+        expect.stringMatching(/Live hardware model unavailable/),
+      ]),
+    );
+    expect(preview.note).toMatch(/WARNING: Live hardware revision unavailable/);
+  });
+
+  it('matches normalized live hardwareRevision and boardModel', async () => {
+    const svc = hwService(
+      { px4BoardId: 50, hardwareRevision: 'Rev 2', boardModel: 'pixhawk 4' },
+      baseBackup,
+    );
+    const preview = await svc.previewRestore(vehicleKey as never, 'hw-backup');
+    expect(preview.compatible).toBe(true);
+    expect(preview.boardIdentityStatus).toBe('matched');
+    expect(preview.boardIdentityWarnings).toEqual([]);
   });
 });
 
@@ -815,11 +1017,47 @@ describe('validated PX4 board identity in backups (Prompt 16, stubbed service)',
     const svc = px4Service(50, px4Backup);
     const preview = await svc.previewRestore(vehicleKey as never, 'px4-backup');
     expect(preview.compatible).toBe(true);
+    expect(preview.boardIdentityStatus).toBe('matched');
+    expect(preview.boardIdentityWarnings).toEqual([]);
+  });
+
+  it('missing live PX4 board evidence reports unverified warning instead of silent match (Task 050)', async () => {
+    const svc = px4Service(undefined, px4Backup);
+    const preview = await svc.previewRestore(vehicleKey as never, 'px4-backup');
+    expect(preview.compatible).toBe(true);
+    expect(preview.boardIdentityStatus).toBe('unverified');
+    expect(preview.boardIdentityWarnings.length).toBeGreaterThan(0);
+    expect(preview.note).toMatch(/WARNING: Live PX4 board ID unavailable/);
   });
 
   it('legacy backups without px4BoardId keep pre-v13 behaviour (no PX4 gate)', async () => {
     const svc = px4Service(99, { ...px4Backup, px4BoardId: null });
     const preview = await svc.previewRestore(vehicleKey as never, 'px4-backup');
     expect(preview.compatible).toBe(true);
+    expect(preview.boardIdentityStatus).toBe('not-recorded');
+  });
+
+  it('retrieveMetadata integrates ParameterMetadataRetriever and refuses mismatched versions (Task 046)', async () => {
+    const svc = px4Service(50, px4Backup);
+    const matched = await svc.retrieveMetadata(vehicleKey as never, async (detected) => ({
+      id: 'px4-1.14.0',
+      family: detected.family,
+      vehicle: detected.vehicle,
+      version: '1.14.0',
+      source: 'bundled',
+      loadedAtMs: Date.now(),
+      parameterCount: 800,
+    }));
+    expect(matched.outcome).toBe('matched');
+    const mismatch = await svc.retrieveMetadata(vehicleKey as never, async (detected) => ({
+      id: 'px4-1.15.0',
+      family: detected.family,
+      vehicle: detected.vehicle,
+      version: '1.15.0',
+      source: 'bundled',
+      loadedAtMs: Date.now(),
+      parameterCount: 800,
+    }));
+    expect(mismatch.outcome).toBe('mismatch');
   });
 });

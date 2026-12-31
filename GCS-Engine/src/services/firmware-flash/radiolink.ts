@@ -42,7 +42,7 @@ function hardware(model: RadioLinkModel) {
 
 export function assertRadioLinkBoard(boardId: number, boardRev: number, flashSize: number, blRev: number, model: RadioLinkModel) {
   if (boardId !== 3 || boardRev !== 0 || flashSize !== hardware(model).capacity || ![3, 4, 5].includes(blRev))
-    throw new GcsError('UNSUPPORTED', 'Unexpected board, revision, capacity or bootloader. Use RadioLink recovery.');
+    throw new GcsError('UNSUPPORTED', 'Unexpected board, revision, capacity or bootloader. Use RadioLink recovery.', { details: { recoveryRequired: 'radiolink' } });
 }
 
 // A plain CrossFlight USB label and 8836:1717 are family hints. An installed
@@ -52,7 +52,7 @@ export function radioLinkProbe(usbModel: RadioLinkModel, installedCrc: number, b
   const shared = usbModel === 'CrossFlight' && (installed?.model === 'CrossFlight-CE' ||
     (installed?.model === 'CrossRace-Pro' && capacity === hardware('CrossRace-Pro').capacity));
   if (installed && installed.model !== usbModel && !shared)
-    throw new GcsError('CONFLICT', 'Installed firmware conflicts with the USB model. Use RadioLink recovery.');
+    throw new GcsError('CONFLICT', 'Installed firmware conflicts with the USB model. Use RadioLink recovery.', { details: { recoveryRequired: 'radiolink' } });
   const model = radioLinkModels.find(m => m === installed?.model) ?? (usbModel === 'CrossFlight' ? undefined : usbModel);
   return { usbModel, model, installedCrc, blRev,
     installed: installed && { family: installed.family, version: installed.version } };

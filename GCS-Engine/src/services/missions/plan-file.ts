@@ -44,11 +44,15 @@ export function planItem(seq: number, command: number, latDeg: number, lonDeg: n
     param4: null, latDeg, lonDeg, altM };
 }
 
+const MISSION_FRAME_COMMANDS = new Set([
+  20, 93, 112, 113, 114, 115, 177, 178, 181, 182, 183, 184, 185, 189, 203, 205, 206, 601,
+]);
+
 export function importPlan(text: string) {
   const parsed = document.parse(normalizePlan(JSON.parse(text)));
   const { items, ...settings } = parsed.mission;
   const mission: MissionPlan = { type: 'mission', items: items.map((item,seq) => {
-    if ((![0,3,5,6,10,11].includes(item.frame) && !(item.frame===2 && [20,177,178,189,205,206].includes(item.command)))) {
+    if ((![0,3,5,6,10,11].includes(item.frame) && !(item.frame===2 && MISSION_FRAME_COMMANDS.has(item.command)))) {
       throw new GcsError('UNSUPPORTED','Unsupported coordinate frame or jump reference');
     }
     const [param1,param2,param3,param4,x,y,h] = item.params;

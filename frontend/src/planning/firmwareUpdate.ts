@@ -2,6 +2,14 @@ import { crossFlightUsb, vehicleFamily } from './firmwareTargets.ts';
 import type { Vehicle } from '../contracts.ts';
 import { isLive } from '../api/controllers.ts';
 import type { Restart, RebootOutcome } from './dfuse.ts';
+import {
+  parseFirmwareVersionIdentity,
+  type FirmwareVerificationOutcome,
+  type FirmwareVersionIdentity,
+} from './firmwareVersion.ts';
+
+export { parseFirmwareVersionIdentity } from './firmwareVersion.ts';
+export type { FirmwareVerificationOutcome, FirmwareVersionIdentity } from './firmwareVersion.ts';
 
 export type { RebootOutcome } from './dfuse.ts';
 export type Stack = 'ardupilot' | 'px4';
@@ -25,6 +33,10 @@ export interface Release {
   version: string;
   channel: 'Stable' | 'Beta' | 'Previous' | 'Development' | 'RadioLink';
   size?: number;
+  /** Publication timestamp when the upstream catalog provides one. */
+  publishedAtMs?: number;
+  /** Backend downgrade/channel risk warning for this release, when applicable. */
+  downgradeWarning?: string | null;
 }
 export interface Device {
   path: string;
@@ -84,6 +96,8 @@ export interface Package {
   hardwareRevision?: string;
   /** Structured recovery provenance for DFU installs; board-ID evidence is mandatory for these. */
   recoveryKind?: RecoveryKind;
+  /** Explicit DFU installation marker (typed replacement for channel-prefix checks). */
+  dfu?: boolean;
   /** Offline firmware-library package this image was staged from, when known. */
   libraryPackageId?: string;
 }
@@ -108,35 +122,14 @@ export interface Installed {
   installSessionId?: string;
 }
 /**
- * Shared firmware-version identity rules, mirroring the backend's
- * canonicalFirmwareVersion + exact matching in install-sessions.ts /
- * local-server.ts: accepts '4.7.3-beta1', '4.7.3beta1' and '4.7.3-beta.1';
- * `kind` strips build numbers ('beta1'/'beta.1' -> 'beta'), `exact` keeps
- * the full separator-normalized tag ('beta1').
+ * Firmware-version identity via the canonical shared parser
+ * (./firmwareVersion.ts, generated from the backend source). Kept as the
+ * frontend-facing name; returns the full shared identity.
  */
 export function firmwareVersionIdentity(
   raw?: string | null,
-): { series: string; kind: string; exact: string; build?: number } | undefined {
-  const m = raw?.match(/(\d+\.\d+\.\d+)(?:\.(\d+))?(?:-?([A-Za-z][0-9A-Za-z.-]*))?/);
-  if (!m) return undefined;
-  const build = m[2] !== undefined ? Number(m[2]) : undefined;
-  const base = build !== undefined ? `${m[1]}.${build}` : m[1]!;
-  const tagRaw = (m[3] ?? '').toLowerCase();
-  const exactTag = tagRaw.replace(/[.-]+/g, '');
-  const kind = !exactTag || exactTag === 'official'
-    ? 'official'
-    : tagRaw.replace(/[.-]+\d/g, '').replace(/[\d.-]+$/, '') || 'official';
-  return {
-    series: m[1]!,
-    ...(build !== undefined ? { build } : {}),
-    kind,
-    exact: exactTag && exactTag !== 'official' ? `${base}-${exactTag}` : base,
-  };
-}
-
-/** True only for rebootStatus's fully-confirmed outcome (exact version+board on the same serial). */
-export function isStartupConfirmedStatus(message: string | null | undefined): boolean {
-  return !!message && message.startsWith('Running version confirmed');
+): FirmwareVersionIdentity | undefined {
+  return parseFirmwareVersionIdentity(raw);
 }
 
 /**
@@ -148,13 +141,6 @@ export function isStartupConfirmedStatus(message: string | null | undefined): bo
  * session recovery) consumes the same parsed shape instead of ad-hoc
  * `{verified, detail}` literals.
  */
-export type FirmwareVerificationOutcome =
-  | 'exact'
-  | 'series-only'
-  | 'bootloader-verified'
-  | 'mismatch'
-  | 'unavailable'
-  | 'timeout';
 
 export interface FirmwareVerificationResult {
   verified: boolean;
@@ -191,12 +177,31 @@ export function verificationAttemptKey(id: VerificationAttemptIdentity): string 
 
 export const FIRMWARE_VERIFICATION_LABELS: Record<FirmwareVerificationOutcome, string> = {
   exact: 'Exact version confirmed',
-  'series-only': 'Series-only match confirmed',
+  'series-only': 'Series-only match confirmed (exact build not verified)',
   'bootloader-verified': 'Bootloader verified (version not checked)',
   mismatch: 'Version or identity mismatch',
   unavailable: 'Verification evidence unavailable',
   timeout: 'Verification timed out',
 };
+
+/** True when a startup assessment confirms running firmware (exact OR series-only). */
+export function isConfirmingAssessment(
+  assessment: StartupAssessment | null | undefined,
+): boolean {
+  return assessment?.kind === 'confirmed-exact' || assessment?.kind === 'series-only';
+}
+
+export function isSeriesOnlyOutcome(outcome: FirmwareVerificationOutcome | undefined): boolean {
+  return outcome === 'series-only';
+}
+
+export function isExactOutcome(outcome: FirmwareVerificationOutcome | undefined): boolean {
+  return outcome === 'exact';
+}
+
+export function isBootloaderOnlyOutcome(outcome: FirmwareVerificationOutcome | undefined): boolean {
+  return outcome === 'bootloader-verified';
+}
 
 /**
  * Parse/validate a verify-complete response into the contract shape.
@@ -305,18 +310,27 @@ export function optionsFor(releases: Release[], channel: string, family: string,
     .sort((a, b) => b.version.localeCompare(a.version, 'en', { numeric: true }));
   return { families, vehicle, models, variant, versions };
 }
+/** Typed startup assessment: workflow decisions use `kind`, never the
+ * human-readable `message` text. */
+export type StartupAssessmentKind = 'confirmed-exact' | 'series-only' | 'unconfirmed';
+export interface StartupAssessment {
+  kind: StartupAssessmentKind;
+  message: string;
+}
+const unconfirmed = (message: string): StartupAssessment => ({ kind: 'unconfirmed', message });
+
 export function rebootStatus(
   installed: Installed,
   devices: Device[],
-  ports: { radio: boolean; path: string; linkId: string }[],
+  ports: { radio?: boolean; path: string; linkId?: string }[],
   vehicles: Vehicle[],
-) {
+): StartupAssessment | null {
   const recordedSerials = [installed.serial, ...(installed.serialAliases ?? [])].filter(Boolean);
   const matches = (devices ?? []).filter((d) => recordedSerials.includes(d.serialNumber));
   if (matches.length === 0) return null;
   if (matches.length > 1) {
     // Identical controllers sharing a serial: never silently pick one after restart.
-    return 'Multiple controllers report a recorded USB serial number (' + matches.map((m) => m.serialNumber).join(', ') + '). Disconnect the extra controllers and confirm this controller by its exact USB port.';
+    return unconfirmed('Multiple controllers report a recorded USB serial number (' + matches.map((m) => m.serialNumber).join(', ') + '). Disconnect the extra controllers and confirm this controller by its exact USB port.');
   }
   const link = (ports ?? []).find((p) => !p.radio && p.path === matches[0]?.path);
   if (!link) return null;
@@ -327,7 +341,7 @@ export function rebootStatus(
       v.identity.linkId === link.linkId &&
       v.firstSeenAtMs >= installed.started,
   );
-  if (candidates.length > 1) return 'More than one controller responded. Check the USB connection.';
+  if (candidates.length > 1) return unconfirmed('More than one controller responded. Check the USB connection.');
   const vehicle = candidates[0];
   if (!vehicle) return null;
   const { firmwareFamily, firmwareVersion: version, hardware } = vehicle.identity;
@@ -335,7 +349,7 @@ export function rebootStatus(
   if (image.channel === 'RadioLink' && (matches[0]?.firmwareModel === 'mini-pix' ||
       matches[0]?.firmwareModel === 'conflict' ||
       !radioLinkMatches(crossFlightUsb(matches[0]), image.model)))
-    return 'RadioLink model differs after restart. Check the USB device.';
+    return unconfirmed('RadioLink model differs after restart. Check the USB device.');
   // Board evidence by stack: ArduPilot reports apjBoardId, PX4 reports
   // px4BoardId (same high-word board type in AUTOPILOT_VERSION).
   const reportedBoardId = hardware?.apjBoardId ?? hardware?.px4BoardId;
@@ -343,28 +357,32 @@ export function rebootStatus(
   // instead of mismatching every controller; they simply cannot confirm.
   if (firmwareFamily !== image.stack ||
       (image.boardId && reportedBoardId && reportedBoardId !== image.boardId))
-    return 'Controller identity differs after restart. Check the USB device.';
-  // DFU recoveries (structured recoveryKind, or legacy/generated 'DFU…'
-  // channel labels) require board-ID evidence: without a reported board
-  // ID the recovery stays unconfirmed even if the version matches.
-  // This mirrors the backend, which requires the recorded board ID.
-  if ((image.recoveryKind !== undefined || image.channel.startsWith('DFU')) && !reportedBoardId)
-    return 'Telemetry received. Board ID unavailable, so recovery remains unconfirmed.';
+    return unconfirmed('Controller identity differs after restart. Check the USB device.');
+  // DFU recoveries (structured recoveryKind, or the explicit dfu marker)
+  // require board-ID evidence: without a reported board ID the recovery
+  // stays unconfirmed even if the version matches. This mirrors the
+  // backend, which requires the recorded board ID.
+  if ((image.recoveryKind !== undefined || image.dfu === true) && !reportedBoardId)
+    return unconfirmed('Telemetry received. Board ID unavailable, so recovery remains unconfirmed.');
   if (image.stack === 'ardupilot' && image.family && image.family !== 'Custom') {
     const reported = vehicleFamily(vehicle.identity.mavType);
-    if (!reported) return 'Reconnected. Vehicle type unavailable. Check the installed firmware.';
+    if (!reported) return unconfirmed('Reconnected. Vehicle type unavailable. Check the installed firmware.');
     if (reported !== image.family)
-      return 'Vehicle mismatch. Expected ' + image.family + ', but the controller reports ' + reported + '.';
+      return unconfirmed('Vehicle mismatch. Expected ' + image.family + ', but the controller reports ' + reported + '.');
   }
   if (!version) return null;
   const expected = firmwareVersionIdentity(image.version);
-  if (!expected) return 'Reconnected · ' + version.formatted + '. This package has no release number to compare.';
+  if (!expected) return unconfirmed('Reconnected · ' + version.formatted + '. This package has no release number to compare.');
   const semver = [version.major, version.minor, version.patch].join('.');
   if (semver !== expected.series || version.releaseType !== expected.kind)
-    return 'Version mismatch. Controller reports ' + version.formatted + ' instead of ' + image.version + '.';
+    return unconfirmed('Version mismatch. Controller reports ' + version.formatted + ' instead of ' + image.version + '.');
   const reported = firmwareVersionIdentity(version.formatted);
   if (reported?.exact !== expected.exact || image.legacy)
-    return 'Release series matches · ' + version.formatted + '. Exact build unconfirmed.';
-  return 'Running version confirmed · ' + version.formatted +
-    (reportedBoardId ? '' : '. Board ID unavailable after restart.');
+    return { kind: 'series-only', message: 'Release series matches · ' + version.formatted + '. Exact build unconfirmed.' };
+  return {
+    kind: 'confirmed-exact',
+    message:
+      'Running version confirmed · ' + version.formatted +
+      (reportedBoardId ? '' : '. Board ID unavailable after restart.'),
+  };
 }

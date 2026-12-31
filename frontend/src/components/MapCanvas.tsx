@@ -32,6 +32,10 @@ interface MapCanvasProps {
   pack?: string;
   closed?: any;
   patternOverlay?: PatternOverlay | null;
+  /** Fly-view click picking (no drag): reports the clicked coordinate. */
+  onPick?: (latDeg: number, lonDeg: number) => void;
+  /** Persistent points of interest drawn as labelled diamond markers. */
+  pois?: { latDeg: number; lonDeg: number; name: string; category: string }[];
 }
 
 export default function MapCanvas({
@@ -53,6 +57,8 @@ export default function MapCanvas({
   pack,
   closed = false,
   patternOverlay = null,
+  onPick,
+  pois = [],
 }: MapCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const tileCacheRef = useRef(new Map());
@@ -343,6 +349,22 @@ export default function MapCanvas({
         ctx.fillStyle = '#09141e';
         ctx.fillText(String(i + 1), x, y + 4);
       });
+      for (const poi of pois) {
+        if (!Number.isFinite(poi.latDeg) || !Number.isFinite(poi.lonDeg)) continue;
+        const [x, y] = pixel(poi.latDeg, poi.lonDeg);
+        ctx.fillStyle = '#c084fc';
+        ctx.beginPath();
+        ctx.moveTo(x, y - 9);
+        ctx.lineTo(x + 9, y);
+        ctx.lineTo(x, y + 9);
+        ctx.lineTo(x - 9, y);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = 'rgba(240, 219, 255, 0.95)';
+        ctx.textAlign = 'left';
+        ctx.fillText(poi.name, x + 12, y + 4);
+        ctx.textAlign = 'center';
+      }
       if (plannedHome) {
         const [x, y] = pixel(plannedHome[0], plannedHome[1]);
         ctx.fillStyle = '#79edad';
@@ -435,6 +457,7 @@ export default function MapCanvas({
     pack,
     traffic,
     patternOverlay,
+    pois,
   ]);
 
   const local = (e: React.PointerEvent<HTMLElement>): [number, number] => {
@@ -476,6 +499,10 @@ export default function MapCanvas({
     const d = dragRef.current;
     dragRef.current = null;
     if (edit && d && !d.moved && e.type === 'mouseup') edit(d.index, d.index < 0 ? coordinate(e) : null);
+    else if (onPick && d && !d.moved && d.index < 0 && e.type === 'mouseup') {
+      const picked = coordinate(e);
+      onPick(picked.latDeg, picked.lonDeg);
+    }
   };
   const handleWheel = (e: any) => {
     e.preventDefault();

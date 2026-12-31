@@ -611,6 +611,7 @@ export class MockMavlinkVehicle {
         break;
 
       case 'OPEN_DRONE_ID_BASIC_ID': case 'OPEN_DRONE_ID_SYSTEM_UPDATE':
+      case 'LOGGING_ACK':
       case 'MANUAL_CONTROL': case 'OPEN_DRONE_ID_OPERATOR_ID': case 'OPEN_DRONE_ID_SELF_ID': case 'OPEN_DRONE_ID_SYSTEM':
         this.receivedInputs.push({name:pkt.msgName,fields:pkt.fields});
         break;

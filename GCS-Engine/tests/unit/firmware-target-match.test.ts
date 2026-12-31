@@ -76,16 +76,19 @@ describe('independentTargetEvidence', () => {
   });
 
   it('accepts a matching non-shared board ID when neither side names the target', () => {
-    expect(independentTargetEvidence(undefined, 50, 50)).toBe(true);
-    expect(independentTargetEvidence(undefined, 10, 50)).toBe(false);
-    expect(independentTargetEvidence(undefined, undefined, 50)).toBe(false);
+    expect(independentTargetEvidence(undefined, 140, 140)).toBe(true);
+    expect(independentTargetEvidence(undefined, 10, 140)).toBe(false);
+    expect(independentTargetEvidence(undefined, undefined, 140)).toBe(false);
   });
 
-  it('never accepts the shared board ID 3 as evidence', () => {
-    expect(isAmbiguousSharedBoardId(3)).toBe(true);
-    expect(isAmbiguousSharedBoardId(50)).toBe(false);
-    expect(independentTargetEvidence(undefined, 3, 3)).toBe(false);
-    // Image evidence still counts on board 3 — the name distinguishes.
+  it('never accepts any ambiguous shared board ID as independent evidence (Task 011)', () => {
+    for (const sharedId of [3, 9, 50, 143, 1038, 1048, 1054]) {
+      expect(isAmbiguousSharedBoardId(sharedId)).toBe(true);
+      expect(independentTargetEvidence(undefined, sharedId, sharedId)).toBe(false);
+    }
+    expect(isAmbiguousSharedBoardId(140)).toBe(false);
+    // Image evidence still counts on shared IDs — the name distinguishes.
     expect(independentTargetEvidence('Crossflight', 3, 3)).toBe(true);
+    expect(independentTargetEvidence('Pixhawk4', 50, 50)).toBe(true);
   });
 });

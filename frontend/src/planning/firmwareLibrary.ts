@@ -44,3 +44,60 @@ export function compatibleLibraryQuery(params: CompatibleQueryParams): string {
   if (params.mcu) q.set('mcu', params.mcu);
   return q.toString();
 }
+
+export interface LibraryConflictCandidate extends LibraryPackageMeta {
+  packageId: string;
+  stack: string;
+  target: string;
+  version: string;
+  sha256: string;
+}
+
+export interface LibraryPackageConflictGroup {
+  sha256: string;
+  conflictingFields: string[];
+  packages: LibraryConflictCandidate[];
+}
+
+const CONFLICT_FIELDS = [
+  'stack',
+  'target',
+  'version',
+  'manufacturer',
+  'boardId',
+  'hardwareRevision',
+  'vehicleType',
+  'mcu',
+] as const;
+
+/**
+ * Task 010: Detects offline library packages that share identical SHA-256 bytes
+ * while carrying conflicting metadata. Never collapses records; surfaces all
+ * conflicting groups so the operator must select by explicit package ID.
+ */
+export function findConflictingLibraryPackages(
+  packages: readonly LibraryConflictCandidate[],
+): LibraryPackageConflictGroup[] {
+  const norm = (v: unknown) => (v === undefined || v === null ? '' : String(v).trim().toLowerCase());
+  const byHash = new Map<string, LibraryConflictCandidate[]>();
+  for (const p of packages) {
+    const hash = p.sha256.trim().toLowerCase();
+    let bucket = byHash.get(hash);
+    if (!bucket) {
+      bucket = [];
+      byHash.set(hash, bucket);
+    }
+    bucket.push(p);
+  }
+  const conflicts: LibraryPackageConflictGroup[] = [];
+  for (const [sha256, group] of byHash) {
+    if (group.length < 2) continue;
+    const conflictingFields = CONFLICT_FIELDS.filter(
+      (f) => new Set(group.map((item) => norm(item[f]))).size > 1,
+    );
+    if (conflictingFields.length > 0) {
+      conflicts.push({ sha256, conflictingFields: [...conflictingFields], packages: [...group] });
+    }
+  }
+  return conflicts;
+}

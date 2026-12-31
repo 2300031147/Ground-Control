@@ -1,4 +1,4 @@
-import type { Fields } from '../contracts.ts';
+import type { DfuSeReport } from './firmwareContracts.ts';
 // STM32 DfuSe, ST AN3156. Application-only, full erase sectors, internal flash.
 // No mass erase, option-byte write or unprotect. Leave DFU only after verified readback.
 const flash = 0x08000000,
@@ -6,17 +6,44 @@ const flash = 0x08000000,
 function check(ok: unknown, reason: string): asserts ok {
   if (!ok) throw Error(reason);
 }
-const sleep = (ms: any) => new Promise((resolve) => setTimeout(resolve, ms));
-export async function digest(bytes: any) {
-  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (v) =>
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+export async function digest(bytes: Uint8Array | ArrayBuffer) {
+  const data: BufferSource = bytes instanceof Uint8Array ? Uint8Array.from(bytes) : bytes;
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), (v) =>
     v.toString(16).padStart(2, '0'),
   ).join('');
 }
+
+/** Structural WebUSB device surface the DFU transport uses. The browser
+ *  USB object is validated by the callers that enumerate interfaces
+ *  (storageRecovery/fpvDfu define their own narrowed views); this type
+ *  only names the transfer calls DfuTransport actually makes. */
+export interface DfuUsbDevice {
+  controlTransferIn(
+    setup: { requestType: string; recipient: string; index: number; request: number; value: number },
+    length: number,
+  ): Promise<{ status: string; data?: DataView }>;
+  controlTransferOut(
+    setup: { requestType: string; recipient: string; index: number; request: number; value: number },
+    data: Uint8Array,
+  ): Promise<{ status: string; bytesWritten?: number }>;
+}
+
+export interface FlashSector {
+  address: number;
+  bytes: number;
+}
+
+export interface ApplicationPlan {
+  address: number;
+  size: number;
+  sectors: FlashSector[];
+}
 export function applicationPlan(
   descriptor: string,
-  report: any,
+  report: DfuSeReport,
   bounds?: { applicationBase?: number; flashBytes?: number; reservedTailBytes?: number },
-) {
+): ApplicationPlan {
   // Application boundary and total capacity come from the verified board
   // profile when supplied; the historical fixed 128 KiB / 2 MiB defaults
   // only remain for callers without a resolved profile. The manufacturer-
@@ -35,7 +62,7 @@ export function applicationPlan(
       report.targets?.length === 1,
     'Require a digest-checked, single-element STM32 DfuSe image.',
   );
-  const { address, size, alternate } = report.targets[0];
+  const { address, size, alternate } = report.targets[0]!;
   check(
     alternate === 0 &&
       Number.isSafeInteger(address) &&
@@ -48,7 +75,7 @@ export function applicationPlan(
   const match = /^@Internal Flash\s*\/0x08000000\/([^/]+)$/i.exec(descriptor?.trim());
   check(match, 'Unknown internal flash descriptor.');
   let cursor = flash;
-  const sectors = [];
+  const sectors: FlashSector[] = [];
   for (const group of match[1]!.split(',')) {
     const part = /^\s*(\d{1,3})\*(\d{1,3})Kg\s*$/.exec(group);
     check(part && Number(part[1]) && Number(part[2]), 'Require readable, erasable, writable KiB sectors.');
@@ -146,21 +173,21 @@ function checkStart(
 }
 
 export class DfuTransport {
-  readonly device: Fields;
+  readonly device: DfuUsbDevice;
   readonly index: number;
-  constructor(device: Fields, index: number) {
+  constructor(device: DfuUsbDevice, index: number) {
     this.device = device;
     this.index = index;
   }
   setup(request: number, value = 0) {
     return { requestType: 'class', recipient: 'interface', index: this.index, request, value };
   }
-  async read(request: number, value: any, size: any) {
+  async read(request: number, value: number, size: number) {
     const r = await this.device.controlTransferIn(this.setup(request, value), size);
     check(r.status === 'ok' && r.data?.byteLength === size, 'DFU read failed or truncated.');
-    return new Uint8Array(r.data.buffer, r.data.byteOffset, size);
+    return new Uint8Array(r.data!.buffer, r.data!.byteOffset, size);
   }
-  async send(request: number, value: any, data: any) {
+  async send(request: number, value: number, data: Uint8Array) {
     const r = await this.device.controlTransferOut(this.setup(request, value), data);
     check(r.status === 'ok' && r.bytesWritten === data.length, 'DFU transfer rejected.');
   }
@@ -168,7 +195,7 @@ export class DfuTransport {
     const status = await this.read(3, 0, 6);
     check(status[0] === 0 && status[4] === 2, 'Reconnect in DFU idle state.');
   }
-  async command(data: any, block = 0) {
+  async command(data: Uint8Array, block = 0) {
     await this.send(1, block, data);
     for (let n = 0; n < 30; n++) {
       const s = await this.read(3, 0, 6);
@@ -225,10 +252,10 @@ export class DfuTransport {
   }
   async program(
     descriptor: string,
-    report: any,
+    report: DfuSeReport,
     file: Uint8Array<ArrayBuffer>,
-    backup: any,
-    approve: any,
+    backup: Uint8Array,
+    approve: () => boolean | Promise<boolean>,
     progress: (percent: number) => void = () => {},
     bounds?: { applicationBase?: number; flashBytes?: number; reservedTailBytes?: number },
   ) {

@@ -106,3 +106,19 @@ test('QuadPlane orbit screening keeps the original above-home frame eligibility'
   const ok = terrainProfile([approach, endRelative], flat, { ...config, padHeightM: 10, orbitRadiusM: 75 }, 12);
   assert.ok(ok.distance > 0);
 });
+
+test('turn smoothing preserves terrain-relative datum across mixed-frame corners', () => {
+  const ridge = tilesWithColumn(170);
+  const mixedTurn = [
+    { ...waypoint(0.499, 0.499, 140), frame: 0 },
+    { ...waypoint(0.5, 0.5, 40), frame: 10 },
+    { ...waypoint(0.5, 0.502, 40), frame: 10 },
+  ];
+  const p = terrainProfile(mixedTurn, ridge, { ...config, turnRadiusM: 25 }, 5);
+  // Corner at (0.5, 0.5) must stay exact at terrain + 40 = 210 m AMSL (not flattened).
+  const cornerSample = p.samples.find(
+    (s) => Math.abs(s.latDeg - 0.5) < 1e-6 && Math.abs(s.lonDeg - 0.5) < 1e-6,
+  );
+  assert.ok(cornerSample, 'mixed-frame corner must be preserved without tangent-arc flattening');
+  assert.ok(Math.abs(cornerSample.planned - 210) < 1e-3, `planned=${cornerSample.planned}`);
+});

@@ -15,8 +15,22 @@ import {
   getBetaflightBuildOptions,
 } from './betaflightCloud.js';
 import { probeMspStartup } from '../services/firmware-flash/msp-probe.js';
+import { compatibilityDashboardSummary } from '../services/firmware-flash/compatibility-dashboard.js';
+import { UdpRtcmForwarder } from '../services/rtk/udp-rtcm.js';
+import { UdpNmeaReceiver } from '../services/rtk/nmea-udp.js';
+import { RemoteIdService } from '../services/flight-control/remote-id-service.js';
+import { MavlinkForwarder } from '../services/flight-control/mavlink-forwarding.js';
+import { RedundantLinkManager, type FailoverDecision } from '../services/flight-control/redundant-links.js';
+import { detectLogFormat, parseDataFlashSummary, parseULogSummary } from '../services/playback/log-formats.js';
+import { MavlinkStreamParser } from '../protocol/index.js';
 import { radioLinkModelConsistent, usbFirmwareModel } from '../services/firmware-flash/compatibility.js';
 import { probeInavStartup } from '../services/firmware-flash/inav-probe.js';
+import { mediaDependencyReport } from '../services/camera/dependency-check.js';
+import { fetchCameraDefinitionXml } from '../services/camera/camera-definition-service.js';
+import { DroneCanSlcanClient } from '../services/firmware-flash/dronecan-transport.js';
+import { SikAtTransport } from '../services/firmware-flash/sik-transport.js';
+import { buildLogWindowIndex, paginateLogMessages, queryLogWindow } from '../services/playback/log-window.js';
+import { createDefaultSerialPort } from '../transport/index.js';
 import {
   beginFirmwareInstallSessionSchema,
   effectiveInstallPhase,
@@ -100,9 +114,17 @@ export class LocalApiServer {
   private readonly usb:UsbDiscovery;
   private readonly browserUsb: BrowserUsb;
   private readonly recovery:Recovery;
+  private readonly udpRtcm: UdpRtcmForwarder;
+  private readonly udpNmea: UdpNmeaReceiver;
+  private readonly remoteIdLifecycle: RemoteIdService;
+  private readonly mavlinkForwarder: MavlinkForwarder;
+  private readonly redundantLinks: RedundantLinkManager;
   private server: http.Server | null = null;
   private readonly wsClients = new Set<stream.Duplex>();
   private unsubBus: (() => void) | null = null;
+  private unsubForward: (() => void) | null = null;
+  private unsubLinks: (() => void) | null = null;
+  private readonly linkDecisions = new Map<string, FailoverDecision>();
   private boundPort: number | null = null;
   private readonly host: string;
   private readonly port: number;
@@ -120,6 +142,13 @@ export class LocalApiServer {
     this.browserUsb = new BrowserUsb(gcs, () => this.recovery.active || this.peripherals.busy);
     this.peripherals=new PeripheralUpdates(gcs,this.usb);
     this.recovery=new Recovery(this.usb);
+    this.udpRtcm = new UdpRtcmForwarder({
+      injectRtcm: (frame, options) => this.gcs.rtkTerrain.injectRtcm(frame, options),
+    });
+    this.udpNmea = new UdpNmeaReceiver();
+    this.remoteIdLifecycle = new RemoteIdService();
+    this.mavlinkForwarder = new MavlinkForwarder();
+    this.redundantLinks = new RedundantLinkManager();
     this.host = options.host ?? '127.0.0.1';
     this.port = options.port ?? 0;
     this.maxBodyBytes = options.maxBodyBytes ?? 524288;
@@ -189,6 +218,43 @@ export class LocalApiServer {
       socket.on('error', () => this.wsClients.delete(socket));
     });
 
+    // Task 088: pump live received frames into the MAVLink forwarder.
+    // Read-only: only 'rx' frames are forwarded, and only while at least
+    // one authorized destination exists (forward() itself enforces
+    // authorization, filtering, loop-token and started-socket checks).
+    // Task 089: keep redundant-link health/failover state in sync with
+    // live link lifecycle events instead of only polling on GET.
+    this.unsubLinks = this.gcs.engine.subscribe(['LinkConnected', 'LinkDisconnected', 'LinkStateChanged'], (env) => {
+      try {
+        const linkId = (env.payload as { linkId?: string }).linkId;
+        if (!linkId) return;
+        const vehicle = this.gcs.vehicles.listVehicles().find((v) => v.identity.linkId === linkId);
+        if (!vehicle) return;
+        const key = vehicle.identity.vehicleKey as VehicleKey;
+        if (env.type === 'LinkDisconnected') this.redundantLinks.markDisconnected(linkId);
+        else this.redundantLinks.markSeen(linkId, Date.now());
+        this.linkDecisions.set(key, this.redundantLinks.evaluateFailover(key));
+      } catch { /* identity conflicts surface on the next explicit GET/action */ }
+    });
+
+    // Task 089: command-path de-duplication + active-link routing guard.
+    this.gcs.flightControl.setRedundantGuard({
+      claim: (vehicleKey, commandId) => ({ claimed: this.redundantLinks.claimCommand(vehicleKey, commandId), id: `${commandId}@${Date.now()}` }),
+      release: (vehicleKey, commandId) => this.redundantLinks.releaseCommand(vehicleKey, commandId),
+      activeLinkId: (vehicleKey) => {
+        const active = this.redundantLinks.activeLink(vehicleKey);
+        return active?.connected ? active.linkId : null;
+      },
+    });
+
+    this.unsubForward = this.gcs.subscribeRawFrames((_linkId, direction, rawFrame, _ts, meta) => {
+      if (direction !== 'rx') return;
+      if (this.mavlinkForwarder.listDestinations().length === 0) return;
+      void this.mavlinkForwarder.forward(rawFrame, meta?.msgName ?? '').catch(() => {
+        // Per-destination send failures surface in forwarder stats.
+      });
+    });
+
     this.unsubBus = this.gcs.engine.subscribe(null, (env) => {
       if (this.wsClients.size === 0) return;
       const frame = encodeWsTextFrame(JSON.stringify(env));
@@ -213,7 +279,14 @@ export class LocalApiServer {
   }
 
   async stop(): Promise<void> {
+    this.unsubLinks?.();
+    this.unsubLinks = null;
+    this.unsubForward?.();
+    this.unsubForward = null;
     this.runtime.stop();
+    this.udpRtcm.stop();
+    this.udpNmea.stop();
+    this.mavlinkForwarder.stopAll();
     this.recovery.endSession();
     await this.browserUsb.stop();
     await this.usb.stop();
@@ -281,12 +354,18 @@ export class LocalApiServer {
     // Exact-build vs release-series verification level, set by the branch
     // that gathered the evidence before calling succeed().
     let matchLevel: FirmwareVersionMatchLevel = 'insufficient';
-    const done = (kind: string) =>
-      this.gcs.installSessions.completeWithStartupVerification(
-        sessionId,
-        rec.controllerSerial ? { controllerSerial: rec.controllerSerial } : {},
-        `startup-verified:${kind}-backend:${matchLevel}`,
-      );
+    const done = (kind: string, outcome: FirmwareVerificationOutcome) =>
+      outcome === 'bootloader-verified'
+        ? this.gcs.installSessions.completeWithBootloaderVerification(
+            sessionId,
+            rec.controllerSerial ? { controllerSerial: rec.controllerSerial } : {},
+            `bootloader-verified:${kind}-backend`,
+          )
+        : this.gcs.installSessions.completeWithStartupVerification(
+            sessionId,
+            rec.controllerSerial ? { controllerSerial: rec.controllerSerial } : {},
+            `startup-verified:${kind}-backend:${matchLevel}`,
+          );
     // Structured verification contract (Prompt 3): every outcome carries a
     // canonical FirmwareVerificationOutcome + reason code alongside the
     // legacy verified/kind/detail fields, so all frontend workflows share
@@ -303,7 +382,7 @@ export class LocalApiServer {
         (outcome === 'exact' ? 'confirmed-exact'
           : outcome === 'bootloader-verified' ? 'bootloader-verified'
           : 'confirmed-series-only');
-      return { verified: true, outcome, reasonCode, kind, detail, checks, matchLevel, confirmedSerials: this.gcs.installSessions.serialIdentitiesFor(sessionId), completion: done(kind) };
+      return { verified: true, outcome, reasonCode, kind, detail, checks, matchLevel, confirmedSerials: this.gcs.installSessions.serialIdentitiesFor(sessionId), completion: done(kind, outcome) };
     };
     const fail = (
       kind: string,
@@ -723,10 +802,18 @@ export class LocalApiServer {
           phase: updateFirmwareInstallSessionSchema.shape.phase,
           verificationStatus: updateFirmwareInstallSessionSchema.shape.verificationStatus,
           lastError: updateFirmwareInstallSessionSchema.shape.lastError,
+          bootRequested: updateFirmwareInstallSessionSchema.shape.bootRequested,
+          bootAcknowledged: updateFirmwareInstallSessionSchema.shape.bootAcknowledged,
+          rebootOutcome: updateFirmwareInstallSessionSchema.shape.rebootOutcome,
+          bootError: updateFirmwareInstallSessionSchema.shape.bootError,
         }).parse(await this.readJsonBody(req));
         this.sendJson(res, 200, this.gcs.installSessions.setPhase(body.sessionId, body.phase ?? 'prepared', {
           ...(body.verificationStatus ? { verificationStatus: body.verificationStatus } : {}),
           ...(body.lastError ? { lastError: body.lastError } : {}),
+          ...(body.bootRequested !== undefined ? { bootRequested: body.bootRequested } : {}),
+          ...(body.bootAcknowledged !== undefined ? { bootAcknowledged: body.bootAcknowledged } : {}),
+          ...(body.rebootOutcome !== undefined ? { rebootOutcome: body.rebootOutcome } : {}),
+          ...(body.bootError !== undefined ? { bootError: body.bootError } : {}),
         }));
         return;
       }
@@ -1037,11 +1124,240 @@ export class LocalApiServer {
         const body=await this.readJsonBody(req);
         this.sendJson(res,200,await (p==='/api/elevation'?terrainTile(body):stableImage(body)));return;
       }
+      if (method === 'GET' && p === '/api/video/dependencies') {
+        this.sendJson(res, 200, await mediaDependencyReport());
+        return;
+      }
+      if (method === 'POST' && p === '/api/video/camera-definition/fetch') {
+        const body = z.strictObject({
+          uri: z.string().min(1).max(2048),
+          allowPrivateHosts: z.boolean().optional(),
+        }).parse(await this.readJsonBody(req));
+        this.sendJson(res, 200, await fetchCameraDefinitionXml(body.uri, {
+          ...(body.allowPrivateHosts !== undefined ? { allowPrivateHosts: body.allowPrivateHosts } : {}),
+        }));
+        return;
+      }
+      if (method === 'POST' && p === '/api/camera/params/list') {
+        const body = z.strictObject({
+          vehicleKey: z.string().min(1).max(256),
+          targetCompId: z.number().int().min(1).max(255),
+          timeoutMs: z.number().int().min(100).max(10000).optional(),
+        }).parse(await this.readJsonBody(req));
+        const session = this.gcs.vehicles.getVehicle(body.vehicleKey as VehicleKey);
+        const svc = this.gcs.cameraParams(session.identity.linkId);
+        this.sendJson(res, 200, await svc.listParams(session.identity.systemId, body.targetCompId, {
+          ...(body.timeoutMs !== undefined ? { timeoutMs: body.timeoutMs } : {}),
+        }));
+        return;
+      }
+      if (method === 'POST' && p === '/api/camera/params/read') {
+        const body = z.strictObject({
+          vehicleKey: z.string().min(1).max(256),
+          targetCompId: z.number().int().min(1).max(255),
+          paramId: z.string().min(1).max(16).optional(),
+          paramIndex: z.number().int().min(0).max(65535).optional(),
+          timeoutMs: z.number().int().min(100).max(10000).optional(),
+        }).parse(await this.readJsonBody(req));
+        if (!body.paramId && body.paramIndex === undefined) {
+          throw new GcsError('VALIDATION_ERROR', 'Provide paramId or paramIndex');
+        }
+        const session = this.gcs.vehicles.getVehicle(body.vehicleKey as VehicleKey);
+        const svc = this.gcs.cameraParams(session.identity.linkId);
+        this.sendJson(res, 200, await svc.readParam(
+          session.identity.systemId,
+          body.targetCompId,
+          body.paramId ? { paramId: body.paramId } : { paramIndex: body.paramIndex! },
+          { ...(body.timeoutMs !== undefined ? { timeoutMs: body.timeoutMs } : {}) },
+        ));
+        return;
+      }
+      if (method === 'POST' && p === '/api/camera/params/set') {
+        const body = z.strictObject({
+          vehicleKey: z.string().min(1).max(256),
+          targetCompId: z.number().int().min(1).max(255),
+          paramId: z.string().min(1).max(16),
+          paramValue: z.string().max(128),
+          paramType: z.number().int().min(1).max(11).optional(),
+          verifyReadback: z.boolean().optional(),
+          timeoutMs: z.number().int().min(100).max(10000).optional(),
+          auth: AuthSchema,
+        }).parse(await this.readJsonBody(req));
+        if (!body.auth.authorized) {
+          throw new GcsError('UNAUTHORIZED', 'Camera parameter writes require authorization');
+        }
+        const session = this.gcs.vehicles.getVehicle(body.vehicleKey as VehicleKey);
+        const svc = this.gcs.cameraParams(session.identity.linkId);
+        this.sendJson(res, 200, await svc.setParam(
+          session.identity.systemId,
+          body.targetCompId,
+          {
+            paramId: body.paramId,
+            paramValue: body.paramValue,
+            ...(body.paramType !== undefined ? { paramType: body.paramType } : {}),
+          },
+          {
+            ...(body.verifyReadback !== undefined ? { verifyReadback: body.verifyReadback } : {}),
+            ...(body.timeoutMs !== undefined ? { timeoutMs: body.timeoutMs } : {}),
+          },
+        ));
+        return;
+      }
+      if (method === 'POST' && p === '/api/dronecan/slcan/discover') {
+        const body = z.strictObject({
+          port: z.string().min(1).max(256),
+          baudRate: z.number().int().min(9600).max(3000000).optional(),
+          bitrateCode: z.enum(['S0', 'S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8']).optional(),
+          nodeIds: z.array(z.number().int().min(1).max(127)).min(1).max(32),
+          timeoutMs: z.number().int().min(100).max(5000).optional(),
+        }).parse(await this.readJsonBody(req));
+        if (this.gcs.connections.serialInUse(body.port)) {
+          throw new GcsError('CONFLICT', `Serial port '${body.port}' is held by an active telemetry link.`);
+        }
+        const sp = createDefaultSerialPort({ id: 'dronecan-slcan', type: 'serial', path: body.port, baudRate: body.baudRate ?? 115200 });
+        const client = new DroneCanSlcanClient(sp, { bitrateCode: body.bitrateCode ?? 'S8' });
+        try {
+          await client.open();
+          const nodes = [];
+          const errors: Array<{ nodeId: number; error: string }> = [];
+          for (const nodeId of body.nodeIds) {
+            try {
+              nodes.push(await client.requestNodeInfo(nodeId, body.timeoutMs ?? 1000));
+            } catch (err) {
+              errors.push({ nodeId, error: err instanceof Error ? err.message : String(err) });
+            }
+          }
+          this.sendJson(res, 200, { nodes, statuses: client.listNodeStatuses(), errors });
+        } finally {
+          await client.close().catch(() => undefined);
+        }
+        return;
+      }
+      if (method === 'POST' && p === '/api/dronecan/slcan/param-read') {
+        const body = z.strictObject({
+          port: z.string().min(1).max(256),
+          baudRate: z.number().int().min(9600).max(3000000).optional(),
+          bitrateCode: z.enum(['S0', 'S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8']).optional(),
+          nodeId: z.number().int().min(1).max(127),
+          index: z.number().int().min(0).max(8191).optional(),
+          name: z.string().min(1).max(92).optional(),
+          timeoutMs: z.number().int().min(100).max(5000).optional(),
+        }).parse(await this.readJsonBody(req));
+        if (this.gcs.connections.serialInUse(body.port)) {
+          throw new GcsError('CONFLICT', `Serial port '${body.port}' is held by an active telemetry link.`);
+        }
+        const sp = createDefaultSerialPort({ id: 'dronecan-slcan', type: 'serial', path: body.port, baudRate: body.baudRate ?? 115200 });
+        const client = new DroneCanSlcanClient(sp, { bitrateCode: body.bitrateCode ?? 'S8' });
+        try {
+          await client.open();
+          this.sendJson(res, 200, await client.readParam({
+            nodeId: body.nodeId,
+            ...(body.index !== undefined ? { index: body.index } : {}),
+            ...(body.name !== undefined ? { name: body.name } : {}),
+            ...(body.timeoutMs !== undefined ? { timeoutMs: body.timeoutMs } : {}),
+          }));
+        } finally {
+          await client.close().catch(() => undefined);
+        }
+        return;
+      }
+      if (method === 'POST' && p === '/api/dronecan/slcan/param-write') {
+        const body = z.strictObject({
+          port: z.string().min(1).max(256),
+          baudRate: z.number().int().min(9600).max(3000000).optional(),
+          bitrateCode: z.enum(['S0', 'S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8']).optional(),
+          nodeId: z.number().int().min(1).max(127),
+          index: z.number().int().min(0).max(8191).optional(),
+          name: z.string().min(1).max(92).optional(),
+          value: z.union([
+            z.strictObject({ type: z.literal('integer'), value: z.number().int() }),
+            z.strictObject({ type: z.literal('real'), value: z.number().finite() }),
+            z.strictObject({ type: z.literal('boolean'), value: z.boolean() }),
+            z.strictObject({ type: z.literal('string'), value: z.string() }),
+          ]),
+          auth: AuthSchema,
+          timeoutMs: z.number().int().min(100).max(5000).optional(),
+        }).parse(await this.readJsonBody(req));
+        if (!body.auth.authorized) throw new GcsError('UNAUTHORIZED', 'DroneCAN parameter write requires authorization');
+        if (this.gcs.connections.serialInUse(body.port)) {
+          throw new GcsError('CONFLICT', `Serial port '${body.port}' is held by an active telemetry link.`);
+        }
+        const sp = createDefaultSerialPort({ id: 'dronecan-slcan', type: 'serial', path: body.port, baudRate: body.baudRate ?? 115200 });
+        const client = new DroneCanSlcanClient(sp, { bitrateCode: body.bitrateCode ?? 'S8' });
+        try {
+          await client.open();
+          this.sendJson(res, 200, await client.writeParam({
+            nodeId: body.nodeId,
+            ...(body.index !== undefined ? { index: body.index } : {}),
+            ...(body.name !== undefined ? { name: body.name } : {}),
+            value: body.value,
+            authorized: true,
+            ...(body.timeoutMs !== undefined ? { timeoutMs: body.timeoutMs } : {}),
+          }));
+        } finally {
+          await client.close().catch(() => undefined);
+        }
+        return;
+      }
+      if (method === 'POST' && p === '/api/sik/radio/read') {
+        const body = z.strictObject({
+          port: z.string().min(1).max(256),
+          baudRate: z.number().int().min(1200).max(921600).optional(),
+        }).parse(await this.readJsonBody(req));
+        if (this.gcs.connections.serialInUse(body.port)) {
+          throw new GcsError('CONFLICT', `Serial port '${body.port}' is held by an active telemetry link.`);
+        }
+        const sp = createDefaultSerialPort({ id: 'sik-at', type: 'serial', path: body.port, baudRate: body.baudRate ?? 57600 });
+        const transport = new SikAtTransport(sp);
+        try {
+          this.sendJson(res, 200, await transport.readRadioConfig());
+        } finally {
+          await transport.exitCommandMode().catch(() => undefined);
+        }
+        return;
+      }
+      if (method === 'POST' && p === '/api/sik/radio/apply') {
+        const sikSettingsSchema = z.strictObject({
+          netId: z.number().int().min(0).max(499),
+          airRateBps: z.number().int().positive(),
+          dutyCyclePct: z.number().min(10).max(100),
+          mavlink: z.boolean(),
+          serialBaud: z.number().int().positive(),
+          serialFlowControl: z.enum(['none', 'rtscts']),
+          eccEnabled: z.boolean(),
+          manchester: z.boolean(),
+        });
+        const body = z.strictObject({
+          port: z.string().min(1).max(256),
+          baudRate: z.number().int().min(1200).max(921600).optional(),
+          current: sikSettingsSchema,
+          next: sikSettingsSchema,
+          remote: sikSettingsSchema.partial(),
+          operatorConfirmed: z.literal(true),
+          rebootAfterSave: z.boolean().optional(),
+          auth: AuthSchema,
+        }).parse(await this.readJsonBody(req));
+        if (!body.auth.authorized) throw new GcsError('UNAUTHORIZED', 'SiK radio configuration write requires authorization');
+        if (this.gcs.connections.serialInUse(body.port)) {
+          throw new GcsError('CONFLICT', `Serial port '${body.port}' is held by an active telemetry link.`);
+        }
+        const sp = createDefaultSerialPort({ id: 'sik-at', type: 'serial', path: body.port, baudRate: body.baudRate ?? 57600 });
+        const transport = new SikAtTransport(sp);
+        this.sendJson(res, 200, await transport.applyRadioConfig(body.current, body.next, {
+          remote: body.remote,
+          operatorConfirmed: true,
+          ...(body.rebootAfterSave !== undefined ? { rebootAfterSave: body.rebootAfterSave } : {}),
+        }));
+        return;
+      }
       if(method==='POST'&&p==='/api/video/preview'){
         const {uri}=source.parse(await this.readJsonBody(req));
         const proc=this.gcs.videoStreams.preview(uri);
         this.applyCorsHeaders(res);
-        res.writeHead(200,{'Content-Type':'application/octet-stream','Cache-Control':'no-store'});
+        // Advertise the actual backend pipeline so the frontend can apply a
+        // buffering profile honestly (task 095); unknown when not ffmpeg UDP/RTSP.
+        const pipeline = /^udp:/i.test(uri) ? 'ffmpeg-udp' : /^rtsp:/i.test(uri) ? 'ffmpeg-rtsp' : 'ffmpeg-mjpeg';
+        res.writeHead(200,{'Content-Type':'application/octet-stream','Cache-Control':'no-store','X-Video-Pipeline':pipeline});
         res.on('close',()=>proc.kill('SIGKILL'));
         proc.once('error',()=>res.destroy());
         proc.stdout.pipe(res);return;
@@ -1114,6 +1430,421 @@ export class LocalApiServer {
       }
       if (method === 'GET' && p === '/api/security/events') {
         this.sendJson(res, 200, { events: this.gcs.engine.getSecurityEvents() });
+        return;
+      }
+      if (method === 'GET' && p === '/api/firmware/compatibility') {
+        this.sendJson(res, 200, compatibilityDashboardSummary());
+        return;
+      }
+      if (method === 'GET' && p === '/api/rtcm/udp/stats') {
+        this.sendJson(res, 200, { ...this.udpRtcm.stats(), filterWarnings: this.udpRtcm.filterWarnings() });
+        return;
+      }
+      if (method === 'POST' && p === '/api/rtcm/udp/start') {
+        const body = z.strictObject({
+          port: z.number().int().min(1).max(65535),
+          address: z.string().optional(),
+          vehicleKey: z.string().min(1),
+          allowedMessageTypes: z.array(z.number().int().min(1).max(4095)).optional(),
+          confirm: z.literal(true),
+        }).parse(await this.readJsonBody(req));
+        await this.udpRtcm.start({ port: body.port, address: body.address, vehicleKey: body.vehicleKey as VehicleKey, allowedMessageTypes: body.allowedMessageTypes });
+        this.sendJson(res, 200, this.udpRtcm.stats());
+        return;
+      }
+      if (method === 'POST' && p === '/api/rtcm/udp/filter') {
+        const body = z.strictObject({ allowedMessageTypes: z.array(z.number().int().min(1).max(4095)) }).parse(await this.readJsonBody(req));
+        this.udpRtcm.setAllowedMessageTypes(body.allowedMessageTypes);
+        this.sendJson(res, 200, { ...this.udpRtcm.stats(), filterWarnings: this.udpRtcm.filterWarnings() });
+        return;
+      }
+      if (method === 'POST' && p === '/api/rtcm/udp/stop') {
+        this.udpRtcm.stop();
+        this.sendJson(res, 200, this.udpRtcm.stats());
+        return;
+      }
+      if (method === 'GET' && p === '/api/nmea/udp/status') {
+        this.sendJson(res, 200, { fix: this.udpNmea.currentFix(), stats: this.udpNmea.stats() });
+        return;
+      }
+      if (method === 'POST' && p === '/api/nmea/udp/start') {
+        const body = z.strictObject({ port: z.number().int().min(1).max(65535), address: z.string().optional(), confirm: z.literal(true) }).parse(await this.readJsonBody(req));
+        await this.udpNmea.start(body.port, body.address);
+        this.sendJson(res, 200, { running: true });
+        return;
+      }
+      if (method === 'POST' && p === '/api/nmea/udp/stop') {
+        this.udpNmea.stop();
+        this.sendJson(res, 200, { running: false });
+        return;
+      }
+      if (method === 'GET' && p === '/api/remote-id/lifecycle') {
+        this.sendJson(res, 200, this.remoteIdLifecycle.diagnostics());
+        return;
+      }
+      if (method === 'POST' && p === '/api/remote-id/lifecycle/start') {
+        const body = z.strictObject({
+          vehicleKey: z.string().min(1),
+          config: z.record(z.string(), z.unknown()),
+          operatorConsent: z.literal(true),
+        }).parse(await this.readJsonBody(req));
+        const vehicle = this.gcs.vehicles.listVehicles().find((v) => v.identity.vehicleKey === body.vehicleKey);
+        if (!vehicle) throw new GcsError('PRECONDITION_FAILED', 'Vehicle not found for Remote ID lifecycle');
+        const diagnostics = this.remoteIdLifecycle.start({
+          vehicleKey: body.vehicleKey as VehicleKey,
+          sessionKey: `${body.vehicleKey}:${vehicle.firstSeenAtMs}`,
+          config: body.config,
+          operatorConsent: true,
+        });
+        this.sendJson(res, 200, diagnostics);
+        return;
+      }
+      if (method === 'POST' && p === '/api/remote-id/lifecycle/position') {
+        const body = z.strictObject({ position: z.record(z.string(), z.unknown()) }).parse(await this.readJsonBody(req));
+        this.sendJson(res, 200, this.remoteIdLifecycle.updatePosition(body.position));
+        return;
+      }
+      if (method === 'POST' && p === '/api/remote-id/lifecycle/transmit') {
+        const body = z.strictObject({ auth: z.unknown() }).parse(await this.readJsonBody(req));
+        const diagVehicleKey = this.remoteIdLifecycle.diagnostics().vehicleKey;
+        if (!diagVehicleKey) throw new GcsError('PRECONDITION_FAILED', 'Remote ID lifecycle is not running');
+        const result = await this.remoteIdLifecycle.transmit(async (config, position) => {
+          await this.gcs.inputs.remoteId(diagVehicleKey, {
+            auth: body.auth,
+            confirmBroadcast: true,
+            targetComponent: config.targetComponent,
+            operatorId: config.operatorId,
+            description: config.description,
+            locationType: position.source === 'fixed' ? 2 : 1,
+            latitude: position.latitude,
+            longitude: position.longitude,
+            altitudeGeoM: position.altitudeGeoM,
+            fixMs: position.fixMs,
+            ...(config.idType !== undefined && config.uaType !== undefined
+              ? { basic: { idType: config.idType, uaType: config.uaType, uasId: config.uasId } }
+              : {}),
+          });
+        });
+        this.sendJson(res, 200, { ...result, diagnostics: this.remoteIdLifecycle.diagnostics() });
+        return;
+      }
+      if (method === 'POST' && p === '/api/remote-id/lifecycle/stop') {
+        this.sendJson(res, 200, this.remoteIdLifecycle.stop());
+        return;
+      }
+      if (method === 'GET' && p === '/api/mavlink-forwarding') {
+        this.sendJson(res, 200, { destinations: this.mavlinkForwarder.listDestinations(), stats: this.mavlinkForwarder.stats() });
+        return;
+      }
+      if (method === 'POST' && p === '/api/mavlink-forwarding/destination') {
+        const body = z.strictObject({
+          id: z.string().min(1).max(64),
+          host: z.string().min(1).max(255),
+          port: z.number().int().min(1).max(65535),
+          messageFilter: z.array(z.string()).optional(),
+          confirm: z.literal(true),
+        }).parse(await this.readJsonBody(req));
+        const dest = this.mavlinkForwarder.addDestination({ id: body.id, host: body.host, port: body.port, authorized: true, messageFilter: body.messageFilter ?? [] });
+        this.sendJson(res, 200, { destination: dest, stats: this.mavlinkForwarder.stats() });
+        return;
+      }
+      if (method === 'POST' && p === '/api/mavlink-forwarding/control') {
+        const body = z.strictObject({ id: z.string().min(1), action: z.enum(['start', 'stop', 'remove']) }).parse(await this.readJsonBody(req));
+        if (body.action === 'start') this.mavlinkForwarder.startDestination(body.id);
+        else if (body.action === 'stop') this.mavlinkForwarder.stopDestination(body.id);
+        else this.mavlinkForwarder.removeDestination(body.id);
+        this.sendJson(res, 200, { destinations: this.mavlinkForwarder.listDestinations(), stats: this.mavlinkForwarder.stats() });
+        return;
+      }
+      if (method === 'GET' && p === '/api/links/redundant') {
+        const vehicles = this.gcs.vehicles.listVehicles();
+        const links = this.gcs.connections.listLinks();
+        const byVehicle = new Map<string, ReturnType<typeof this.redundantLinks.linksFor>>();
+        for (const v of vehicles) {
+          const key = v.identity.vehicleKey as VehicleKey;
+          const identity = `${v.identity.hardware?.vendorId ?? '?'}:${v.identity.hardware?.productId ?? '?'}:${v.identity.hardware?.boardVersion ?? '?'}:${v.identity.systemId}`;
+          for (const l of links.filter((x) => x.linkId === v.identity.linkId)) {
+            this.redundantLinks.upsert({
+              linkId: l.linkId,
+              kind: l.type === 'serial' ? 'serial' : l.type === 'tcp' ? 'tcp' : 'udp',
+              vehicleKey: key,
+              controllerIdentity: identity,
+              connected: l.state === 'connected',
+              lastSeenMs: l.lastActivityAtMs ?? 0,
+              latencyMs: l.estimatedLatencyMs,
+              packetLossPct: null,
+              preference: 0,
+            });
+          }
+          byVehicle.set(key, this.redundantLinks.linksFor(key));
+        }
+        // Group by verified controller identity too: links of one physical
+        // controller across transports are reported together without ever
+        // merging their vehicle sessions (task 089).
+        const byController = new Map<string, ReturnType<typeof this.redundantLinks.linksFor>>();
+        for (const vehicleLinks of byVehicle.values()) {
+          for (const l of vehicleLinks) {
+            const group = byController.get(l.controllerIdentity) ?? [];
+            if (!group.some((x) => x.linkId === l.linkId)) group.push(l);
+            byController.set(l.controllerIdentity, group);
+          }
+        }
+        this.sendJson(res, 200, {
+          vehicles: [...byVehicle.entries()].map(([vehicleKey, vehicleLinks]) => ({
+            vehicleKey,
+            links: vehicleLinks,
+            active: this.redundantLinks.activeLink(vehicleKey as VehicleKey),
+            preferred: this.redundantLinks.selectPreferred(vehicleKey as VehicleKey),
+            failoverCandidates: this.redundantLinks.findFailoverCandidates(vehicleKey as VehicleKey),
+            decision: this.linkDecisions.get(vehicleKey) ?? null,
+          })),
+          controllers: [...byController.entries()].map(([controllerIdentity, links]) => ({ controllerIdentity, links })),
+          physicalControllers: [...this.redundantLinks.groupByPhysicalController().entries()].map(([controllerIdentity, links]) => ({ controllerIdentity, links })),
+        });
+        return;
+      }
+      if (method === 'GET' && p === '/api/links/physical-controllers') {
+        const grouped = this.redundantLinks.groupByPhysicalController();
+        this.sendJson(res, 200, {
+          controllers: [...grouped.entries()].map(([controllerIdentity, links]) => ({ controllerIdentity, links })),
+        });
+        return;
+      }
+      if (method === 'POST' && p === '/api/links/redundant/action') {
+        const body = z.strictObject({
+          vehicleKey: z.string().min(1).max(256),
+          action: z.enum(['evaluate', 'select']),
+          linkId: z.string().min(1).max(128).optional(),
+        }).parse(await this.readJsonBody(req));
+        const key = body.vehicleKey as VehicleKey;
+        if (body.action === 'select') {
+          if (!body.linkId) throw new GcsError('VALIDATION_ERROR', 'linkId is required for select');
+          const active = this.redundantLinks.setActive(key, body.linkId);
+          const decision: FailoverDecision = { outcome: 'failover', activeLinkId: active.linkId, previousLinkId: this.linkDecisions.get(key)?.activeLinkId ?? null, reason: 'Operator-selected active link' };
+          this.linkDecisions.set(key, decision);
+          this.sendJson(res, 200, { decision, active });
+        } else {
+          const decision = this.redundantLinks.evaluateFailover(key);
+          this.linkDecisions.set(key, decision);
+          this.sendJson(res, 200, { decision, active: this.redundantLinks.activeLink(key) });
+        }
+        return;
+      }
+      if (method === 'POST' && p === '/api/logs/window') {
+        const body = z.strictObject({
+          samples: z.array(z.record(z.string(), z.unknown())).max(250_000),
+          format: z.string().optional(),
+          timeField: z.string().optional(),
+          timestampUnit: z.enum(['us', 'ms', 'unknown']).optional(),
+          startTime: z.number().finite().optional(),
+          endTime: z.number().finite().optional(),
+          messageType: z.string().optional(),
+          fields: z.array(z.string().min(1)).max(32).optional(),
+          maxBuckets: z.number().int().min(1).max(2000).optional(),
+        }).parse(await this.readJsonBody(req, 48 * 1024 * 1024));
+        const index = buildLogWindowIndex(body.samples, {
+          ...(body.format ? { format: body.format } : {}),
+          ...(body.timeField ? { timeField: body.timeField } : {}),
+          ...(body.timestampUnit ? { timestampUnit: body.timestampUnit } : {}),
+        });
+        const window = body.fields?.length
+          ? queryLogWindow(body.samples, {
+              fields: body.fields,
+              ...(body.format ? { format: body.format } : {}),
+              ...(body.timeField ? { timeField: body.timeField } : {}),
+              ...(body.timestampUnit ? { timestampUnit: body.timestampUnit } : {}),
+              ...(body.startTime !== undefined ? { startTime: body.startTime } : {}),
+              ...(body.endTime !== undefined ? { endTime: body.endTime } : {}),
+              ...(body.messageType ? { messageType: body.messageType } : {}),
+              ...(body.maxBuckets !== undefined ? { maxBuckets: body.maxBuckets } : {}),
+            })
+          : null;
+        this.sendJson(res, 200, { index, window });
+        return;
+      }
+      if (method === 'POST' && p === '/api/logs/messages') {
+        const body = z.strictObject({
+          samples: z.array(z.record(z.string(), z.unknown())).max(250_000),
+          format: z.string().optional(),
+          timeField: z.string().optional(),
+          timestampUnit: z.enum(['us', 'ms', 'unknown']).optional(),
+          offset: z.number().int().min(0).optional(),
+          limit: z.number().int().min(1).max(500).optional(),
+          messageType: z.string().optional(),
+          startTime: z.number().finite().optional(),
+          endTime: z.number().finite().optional(),
+        }).parse(await this.readJsonBody(req, 48 * 1024 * 1024));
+        this.sendJson(res, 200, paginateLogMessages(body.samples, {
+          ...(body.format ? { format: body.format } : {}),
+          ...(body.timeField ? { timeField: body.timeField } : {}),
+          ...(body.timestampUnit ? { timestampUnit: body.timestampUnit } : {}),
+          ...(body.offset !== undefined ? { offset: body.offset } : {}),
+          ...(body.limit !== undefined ? { limit: body.limit } : {}),
+          ...(body.messageType ? { messageType: body.messageType } : {}),
+          ...(body.startTime !== undefined ? { startTime: body.startTime } : {}),
+          ...(body.endTime !== undefined ? { endTime: body.endTime } : {}),
+        }));
+        return;
+      }
+      if (method === 'POST' && p === '/api/logs/parse-local') {
+        // Task 099: parse a locally selected log file (no controller
+        // needed) with the same backend parsers as onboard downloads.
+        const MAX_RAW_BYTES = 32 * 1024 * 1024;
+        const body = z.strictObject({
+          base64: z.string().min(1),
+          limit: z.coerce.number().int().min(1).max(10000).optional(),
+        }).parse(await this.readJsonBody(req, 48 * 1024 * 1024));
+        const canonical = body.base64.replace(/\s/g, '');
+        const raw = Buffer.from(canonical, 'base64');
+        if (raw.length === 0) throw new GcsError('VALIDATION_ERROR', 'Empty log data');
+        if (raw.length > MAX_RAW_BYTES) throw new GcsError('VALIDATION_ERROR', 'Log exceeds the 32 MiB local-parse cap');
+        if (raw.toString('base64').replace(/=+$/, '') !== canonical.replace(/=+$/, ''))
+          throw new GcsError('VALIDATION_ERROR', 'Invalid base64 payload');
+        const limit = body.limit ?? 2000;
+        const detected = detectLogFormat(raw);
+        if (detected.format === 'ulog') {
+          const summary = parseULogSummary(raw, { includeSamples: true, maxSamples: limit });
+          if (!summary) throw new GcsError('UNSUPPORTED', 'Unrecognized binary log format');
+          this.sendJson(res, 200, { format: 'ulog', extension: detected.extension, summary });
+          return;
+        }
+        if (detected.format === 'dataflash') {
+          const summary = parseDataFlashSummary(raw, { includeRecords: true, maxRecords: limit });
+          if (!summary.formatCount) throw new GcsError('UNSUPPORTED', 'Unrecognized binary log format');
+          this.sendJson(res, 200, { format: 'dataflash', extension: detected.extension, summary });
+          return;
+        }
+        // TLog: either plain concatenated frames (detected above) or the
+        // recorded form with an 8-byte big-endian microsecond timestamp
+        // before each frame (as written by PlaybackService recordings).
+        const parser = new MavlinkStreamParser(this.gcs.dialects);
+        const samples: Array<{ messageName: string; fields: Record<string, unknown> }> = [];
+        let packetCount = 0;
+        if (detected.format === 'tlog') {
+          const { packets } = parser.feed('local-parse', raw, 0);
+          packetCount = packets.length;
+          for (const pkt of packets.slice(0, limit))
+            samples.push({ messageName: pkt.msgName, fields: { ...pkt.fields, timestamp: pkt.receivedAtMs } });
+        } else if (raw.length > 9 && (raw[8] === 0xfe || raw[8] === 0xfd)) {
+          let pos = 0;
+          while (pos + 8 <= raw.length && samples.length < limit) {
+            const tsMs = Number(raw.readBigUInt64BE(pos) / 1000n);
+            pos += 8;
+            if (pos >= raw.length) break;
+            const stx = raw[pos]!;
+            let frameLen = 0;
+            if (stx === 0xfe && pos + 8 <= raw.length) frameLen = 6 + raw[pos + 1]! + 2;
+            else if (stx === 0xfd && pos + 12 <= raw.length) frameLen = 10 + raw[pos + 1]! + 2 + ((raw[pos + 2]! & 0x01) !== 0 ? 13 : 0);
+            else break;
+            if (pos + frameLen > raw.length) break;
+            const frame = raw.subarray(pos, pos + frameLen);
+            pos += frameLen;
+            const { packets } = parser.feed('local-parse', frame, tsMs);
+            packetCount += packets.length;
+            for (const pkt of packets) {
+              if (samples.length >= limit) break;
+              samples.push({ messageName: pkt.msgName, fields: { ...pkt.fields, timestamp: tsMs } });
+            }
+          }
+          if (packetCount === 0) throw new GcsError('UNSUPPORTED', 'Unrecognized binary log format');
+          this.sendJson(res, 200, { format: 'tlog', extension: '.tlog', summary: { samples, packetCount } });
+          return;
+        }
+        if (detected.format === 'tlog') {
+          this.sendJson(res, 200, { format: 'tlog', extension: detected.extension, summary: { samples, packetCount } });
+          return;
+        }
+        throw new GcsError('UNSUPPORTED', 'Unrecognized binary log format');
+      }
+      if (method === 'POST' && p === '/api/logs/flight-review-upload') {
+        // Task 097: consent-gated PX4 Flight Review upload via the backend
+        // (browser uploads would hit CORS). Nothing is sent unless the caller
+        // explicitly confirms consent + privacy acknowledgement; the local
+        // file is never modified. Defaults to the official Flight Review
+        // upload endpoint and can be overridden via
+        // AEROVHYN_FLIGHT_REVIEW_UPLOAD_URL.
+        const MAX_RAW_BYTES = 64 * 1024 * 1024;
+        const body = z.strictObject({
+          base64: z.string().min(1),
+          fileName: z.string().min(1).max(255),
+          consent: z.boolean(),
+          privacyAcknowledged: z.boolean(),
+          description: z.string().max(1000).optional(),
+          email: z.string().max(255).optional(),
+          type: z.enum(['personal', 'flightreport']).optional(),
+          allowForAnalysis: z.boolean().optional(),
+          obfuscation: z.boolean().optional(),
+          source: z.string().max(64).optional(),
+          public: z.boolean().optional(),
+          auth: z.strictObject({ actor: z.string().min(1), authorized: z.boolean() }),
+        }).parse(await this.readJsonBody(req, 96 * 1024 * 1024));
+        if (!body.auth.authorized) throw new GcsError('UNAUTHORIZED', 'Flight Review upload requires an authorized operator');
+        if (!body.consent) throw new GcsError('VALIDATION_ERROR', 'Flight Review upload requires explicit consent');
+        if (!body.privacyAcknowledged)
+          throw new GcsError('VALIDATION_ERROR', 'Flight Review upload requires privacy acknowledgement');
+        const canonical = body.base64.replace(/\s/g, '');
+        const raw = Buffer.from(canonical, 'base64');
+        if (raw.length === 0) throw new GcsError('VALIDATION_ERROR', 'Empty log data');
+        if (raw.length > MAX_RAW_BYTES) throw new GcsError('VALIDATION_ERROR', 'Log exceeds the 64 MiB Flight Review upload cap');
+        if (raw.toString('base64').replace(/=+$/, '') !== canonical.replace(/=+$/, ''))
+          throw new GcsError('VALIDATION_ERROR', 'Invalid base64 payload');
+        const detected = detectLogFormat(raw);
+        if (detected.format !== 'ulog')
+          throw new GcsError('UNSUPPORTED', `Flight Review accepts PX4 ULog files; detected format is ${detected.format}`);
+        const safeName = body.fileName.replace(/.*[/\\]/, '') || 'flight.ulg';
+        const endpoint =
+          process.env.AEROVHYN_FLIGHT_REVIEW_UPLOAD_URL ?? 'https://review.px4.io/upload';
+        const form = new FormData();
+        form.append('filearg', new Blob([raw], { type: 'application/octet-stream' }), safeName);
+        if (body.description !== undefined) form.append('description', body.description);
+        if (body.email !== undefined) form.append('email', body.email);
+        if (body.type !== undefined) form.append('type', body.type);
+        form.append('allowForAnalysis', body.allowForAnalysis ? 'true' : 'false');
+        form.append('obfuscation', body.obfuscation ? 'true' : 'false');
+        form.append('public', body.public ? 'true' : 'false');
+        form.append('source', body.source ?? 'aerovhyn-gcs');
+        let upstream: Response;
+        try {
+          upstream = await fetch(endpoint, { method: 'POST', body: form, signal: AbortSignal.timeout(120_000) });
+        } catch (err) {
+          throw new GcsError('TRANSPORT_ERROR', `Flight Review upload request failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        const text = (await upstream.text()).slice(0, 1_000_000);
+        const candidates = [...text.matchAll(/https?:\/\/[^\s"'<>\\)]+/g)].map((m) => m[0].replace(/[.,;]+$/, ''));
+        const resultUrl =
+          candidates.find((u) => /^https:\/\/(?:review|logs|flightreview)\.px4\.io(?:\/|$)/i.test(u)) ??
+          (candidates.length === 1 ? candidates[0]! : null);
+        this.sendJson(res, 200, {
+          state: upstream.ok ? (resultUrl ? 'processing' : 'uploaded') : 'failed',
+          httpStatus: upstream.status,
+          resultUrl,
+          candidateUrls: [...new Set(candidates)].slice(0, 10),
+          endpointHost: new URL(endpoint).host,
+        });
+        return;
+      }
+      if (method === 'GET' && p === '/api/security/signing') {
+        this.sendJson(res, 200, { links: this.gcs.connections.signingStatus() });
+        return;
+      }
+      if (method === 'POST' && p === '/api/security/signing') {
+        const body = z.strictObject({
+          linkId: z.string().min(1).max(128),
+          confirm: z.literal(true),
+          keyBase64: z.base64().optional(),
+          clear: z.boolean().optional(),
+        }).parse(await this.readJsonBody(req));
+        if (body.clear) {
+          if (body.keyBase64) throw new GcsError('VALIDATION_ERROR', 'Provide either a key or a clear request, not both');
+          this.gcs.connections.clearSigningKey(body.linkId);
+        } else {
+          if (!body.keyBase64) throw new GcsError('VALIDATION_ERROR', 'A 32-byte signing key (base64) is required');
+          const key = Buffer.from(body.keyBase64, 'base64');
+          if (key.length !== 32) throw new GcsError('VALIDATION_ERROR', 'MAVLink 2 signing key must be 32 bytes');
+          this.gcs.connections.setSigningKey(body.linkId, key);
+          key.fill(0);
+        }
+        this.sendJson(res, 200, { links: this.gcs.connections.signingStatus() });
         return;
       }
       if (method === 'GET' && p === '/api/serial-devices') {
@@ -1602,7 +2333,11 @@ export class LocalApiServer {
               : err.code === 'CONFLICT'
                 ? 409
                 : 400;
-        this.sendJson(res, status, { error: err.code, message: err.message });
+        this.sendJson(res, status, {
+          error: err.code,
+          message: err.message,
+          ...(err.details ? { details: err.details } : {}),
+        });
         return;
       }
       this.sendJson(res, 400, { error: 'BAD_REQUEST', message: err instanceof Error ? err.message : String(err) });

@@ -4,6 +4,10 @@ import { LiveInputs } from '../services/flight-control/inputs.js';
 import { FirmwareInstallSessionService } from '../services/firmware-flash/install-sessions.js';
 import { FirmwareLibraryService } from '../services/firmware-library.js';
 import { MessageInspector } from '../services/telemetry/inspector.js';
+import { CameraParamService, createCameraParamTransport } from '../services/camera/camera-definition-service.js';
+import { fetchCatalog } from '../services/parameters/reference.js';
+import { parseParameterXmlCatalog } from '../services/parameters/xml-catalog.js';
+import { createHash } from 'node:crypto';
 import {
   EngineLifecycle,
   ServiceRegistry,
@@ -25,7 +29,9 @@ import {
   MissionMicroservice,
   ParameterMicroservice,
   TimesyncMicroservice,
+  UlogStreamMicroservice,
   type AutopilotLogInfo,
+  type UlogStreamView,
   type ExtParamAckResult,
   type MavftpDirectoryEntry,
   type WireExtParamValue,
@@ -38,7 +44,7 @@ import type {
   ServiceHealth,
   VehicleKey,
 } from '../models/index.js';
-import { DialectRegistry, MavlinkRouter } from '../protocol/index.js';
+import { DialectRegistry, MavlinkRouter, type RawFrameListener } from '../protocol/index.js';
 import { SecurityManager, type SecurityEvent } from '../security/index.js';
 import {
   AnalyticsService,
@@ -117,6 +123,7 @@ export interface ConnectionService {
   listLinks(): LinkStats[];
   getLinkStats(linkId: string): LinkStats;
   setSigningKey(linkId: string, secretKey32: Uint8Array): void;
+  signingStatus(): Array<{ linkId: string; configured: boolean }>;
   clearSigningKey(linkId: string): void;
 }
 
@@ -137,6 +144,10 @@ export interface VehicleService {
   createDirectory(vehicleKey: VehicleKey, remotePath: string): Promise<void>;
   removeDirectory(vehicleKey: VehicleKey, remotePath: string): Promise<void>;
   calcFileCrc32(vehicleKey: VehicleKey, remotePath: string): Promise<number>;
+  startUlogStream(vehicleKey: VehicleKey): UlogStreamView;
+  stopUlogStream(vehicleKey: VehicleKey): UlogStreamView;
+  getUlogStream(vehicleKey: VehicleKey): UlogStreamView;
+  downloadUlogStream(vehicleKey: VehicleKey): { base64: string; partial: boolean; missingSeqs: number[]; bytes: number };
 }
 
 export interface TelemetryServiceApi {
@@ -247,6 +258,7 @@ export interface GcsBackendApi {
   readonly flightControl: FlightControlService;
   readonly inputs: LiveInputs;
   readonly camera: CameraGimbalService;
+  cameraParams(linkId: string): CameraParamService;
   readonly videoStreams: VideoStreamService;
   readonly firmwareFlash: FirmwareFlashService;
   readonly installSessions: FirmwareInstallSessionService;
@@ -256,6 +268,7 @@ export interface GcsBackendApi {
     setElevationProvider(provider: TerrainElevationProvider | null): void;
   };
   readonly analytics: { summarizeVehicle(vehicleKey: VehicleKey): FlightAnalyticsSummary };
+  readonly subscribeRawFrames: (listener: RawFrameListener) => () => void;
   readonly dialects: DialectRegistry;
   readonly storage: StorageDatabase;
 }
@@ -313,6 +326,8 @@ export function createGcsEngine(
     }),
   );
 
+  const msUlogStream = registry.register(new UlogStreamMicroservice(router, vehicles));
+
   const telemetry = registry.register(
     new TelemetryService(router, vehicles, eventBus, scheduler, {
       isSerial: id => transport.getLink(id).type === 'serial',
@@ -321,19 +336,47 @@ export function createGcsEngine(
       staleThresholdMs: config.telemetryStaleMs,
     }),
   );
-  const parameters = registry.register(new ParameterService(vehicles, msParams, security, repos, msFiles, async (vehicleKey) => {
-    try {
-      const linkId = vehicles.getSession(vehicleKey).identity.linkId;
-      const config = transport.getLink(linkId).config;
-      // Non-serial links have no backend USB identity to establish.
-      if (config.type !== 'serial') return null;
-      const devices = await transport.listSerialDevices();
-      // Serial link with no resolvable device serial: undefined (unresolved).
-      return devices.find((d) => d.path === config.path)?.serialNumber;
-    } catch {
-      return undefined;
-    }
-  }));
+  const parameters = registry.register(new ParameterService(
+    vehicles,
+    msParams,
+    security,
+    repos,
+    msFiles,
+    async (vehicleKey) => {
+      try {
+        const linkId = vehicles.getSession(vehicleKey).identity.linkId;
+        const config = transport.getLink(linkId).config;
+        // Non-serial links have no backend USB identity to establish.
+        if (config.type !== 'serial') return null;
+        const devices = await transport.listSerialDevices();
+        // Serial link with no resolvable device serial: undefined (unresolved).
+        return devices.find((d) => d.path === config.path)?.serialNumber;
+      } catch {
+        return undefined;
+      }
+    },
+    // Task 045/046: default exact-release metadata loader backed by official
+    // ArduPilot versioned XML catalogs (never substitutes nearby releases).
+    async (detected) => {
+      if (detected.family !== 'ardupilot') return null;
+      if (!['Copter', 'Plane', 'Rover', 'Sub'].includes(detected.vehicle)) return null;
+      const { xml, source } = await fetchCatalog(
+        detected.version,
+        detected.vehicle as 'Copter' | 'Plane' | 'Rover' | 'Sub',
+      );
+      const parsed = parseParameterXmlCatalog(xml);
+      return {
+        id: source,
+        family: 'ardupilot',
+        vehicle: detected.vehicle,
+        version: detected.version,
+        source: 'official-download',
+        sha256: createHash('sha256').update(xml).digest('hex'),
+        loadedAtMs: Date.now(),
+        parameterCount: parsed.length,
+      };
+    },
+  ));
   const calibration = registry.register(
     new CalibrationService(vehicles, router, msCommands, security, repos, eventBus),
   );
@@ -404,6 +447,7 @@ export function createGcsEngine(
     listLinks: () => transport.listLinks(),
     getLinkStats: (id) => transport.getLink(id).getStats(),
     setSigningKey: (id, key) => security.setSigningKey(id, key),
+    signingStatus: () => security.listSigningLinks().map((linkId) => ({ linkId, configured: true })),
     clearSigningKey: (id) => security.clearSigningKey(id),
   };
 
@@ -445,6 +489,10 @@ export function createGcsEngine(
         sizeBytes,
       });
     },
+    startUlogStream: (key) => msUlogStream.startSession(key),
+    stopUlogStream: (key) => msUlogStream.stopSession(key),
+    getUlogStream: (key) => msUlogStream.getSession(key),
+    downloadUlogStream: (key) => msUlogStream.downloadSession(key),
     downloadFile: async (key, remotePath) => {
       const s = vehicles.getSession(key);
       return msFiles.downloadFile({
@@ -520,6 +568,7 @@ export function createGcsEngine(
 
   return {
     config,
+    subscribeRawFrames: (listener) => router.onRawFrame(listener),
     engine: engineApi,
     connections: connectionsApi,
     vehicles: vehiclesApi,
@@ -535,6 +584,7 @@ export function createGcsEngine(
     flightControl,
     inputs,
     camera,
+    cameraParams: (linkId) => new CameraParamService(createCameraParamTransport(router, linkId)),
     videoStreams,
     firmwareFlash,
     installSessions,

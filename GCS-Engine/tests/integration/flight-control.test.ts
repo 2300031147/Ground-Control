@@ -150,4 +150,31 @@ describe('Flight Control & Mission Execution Service (Safety-Gated)', () => {
     await new Promise((r) => setTimeout(r, 25));
     expect(gcs.vehicles.getVehicle(pxKey).modeName).toBe('AUTO.MISSION');
   });
+
+  it('sends PX4 FOLLOW_TARGET only for fresh fixes and rejects stale fixes and ArduPilot', async () => {
+    const sim = createPx4Simulator({ sysId: 7 });
+    const port = await sim.startTcpServer(0);
+    const gcs = createGcsEngine({
+      dbPath: ':memory:', logLevel: 'silent', security: { allowFlightControlCommands: true },
+    });
+    await gcs.engine.start();
+    cleanups.push(async () => {
+      await gcs.engine.stop();
+      await sim.stop();
+    });
+    const key = 'pxf:7:1';
+    const auth = { authorized: true, actor: 'test' };
+    await gcs.connections.addLink({ id: 'pxf', type: 'tcp', mode: 'client', host: '127.0.0.1', port });
+    await gcs.connections.connect('pxf');
+    sim.emitHeartbeat();
+    await wait(75);
+
+    await expect(gcs.flightControl.followTarget(key, 47.1, 8.5, 500, Date.now(), auth)).resolves.toEqual({ sent: true });
+    await expect(gcs.flightControl.followTarget(key, 47.1, 8.5, 500, Date.now() - 30_000, auth))
+      .rejects.toThrow(/fresh operator fix/i);
+    await expect(gcs.flightControl.followTarget(key, 47.1, 8.5, 500, Date.now() + 60_000, auth))
+      .rejects.toThrow(/fresh operator fix/i);
+    await expect(gcs.flightControl.followTarget(key, 999, 8.5, 500, Date.now(), auth))
+      .rejects.toThrow(/Invalid follow-target/i);
+  });
 });

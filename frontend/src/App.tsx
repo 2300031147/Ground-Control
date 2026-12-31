@@ -2,8 +2,9 @@ import { applyRegionalFormat } from './api/locale.ts';
 import { MotorTestStatus, useControlStatus } from './components/MotorTestStatus.tsx';
 import MapCompass from './components/MapCompass.tsx';
 import MapInstrument from './components/MapInstrument.tsx';
-import type { Fields } from './contracts.ts';
+import type { Fields, StatusText } from './contracts.ts';
 import { transferLogs } from './api/logTransfer.ts';
+import { retainLocalPolicy } from './planning/logRetention.ts';
 import { Landscape } from './components/Landscape.tsx';
 import { empty as emptyPlan } from './planning/mission.ts';
 import { isLive } from './api/controllers.ts';
@@ -13,6 +14,17 @@ import Station from './components/Station.tsx';
 import FlightPanel from './components/FlightPanel.tsx';
 import { station } from './components/Tools.tsx';
 import { cancelRates, current, useFlightData } from './api/useFlightData.ts';
+import { joystickService } from './api/joystickService.ts';
+import { remoteIdService } from './api/remoteIdService.ts';
+import { partitionWarnings, acknowledgeWarnings } from './planning/alertState.ts';
+import { unhealthyEnabledSensors } from './planning/flightReadiness.ts';
+import {
+  vehicleSessionKey,
+  appendHistoryPoint,
+  appendTrailPoint,
+  type HistoryPoint,
+  type TrailPoint,
+} from './planning/vehicleSession.ts';
 import React, { useCallback, useEffect, useState } from 'react';
 import TopNavbar from './components/TopNavbar.tsx';
 import DockingSidebar from './components/DockingSidebar.tsx';
@@ -84,12 +96,13 @@ export default function App() {
     activeTab === 'calibration' && setupSection === 'motors',
   );
   const online = backendStatus === 'connected' && isLive(activeVehicle);
+  const [prefs, setPrefs] = useState<Fields>({});
   const liveTelemetry = useFlightData(
     activeVehicleKey,
     online,
     links.some((link) => link.linkId === activeVehicle?.identity.linkId && link.type === 'serial'),
+    prefs.telemetry?.displayHz,
   );
-  const [prefs, setPrefs] = useState<Fields>({});
   const [pack, selectPack] = useState(() => localStorage.getItem('offlinePack') || '');
   function setPack(value: string) {
     localStorage.setItem('offlinePack', value);
@@ -102,6 +115,7 @@ export default function App() {
     enabled: false,
     config: {
       obstacleBufferM: 5,
+      turnRadiusM: 30,
       padHeightM: 0,
       homeM: NaN,
       toleranceM: 0,
@@ -114,26 +128,49 @@ export default function App() {
   });
   const [draft, setDraft] = useState(emptyPlan);
   const id = online ? activeVehicleKey : null;
-  const [logFolder, selectLogFolder] = useState<{ id: string; handle: FileSystemDirectoryHandle } | null>(
-    null,
-  );
+  const sessionKey = vehicleSessionKey(id, activeVehicle?.firstSeenAtMs);
+  const [logFolder, selectLogFolder] = useState<{
+    id: string;
+    sessionKey: string | null;
+    handle: FileSystemDirectoryHandle;
+  } | null>(null);
+  const chooseLogFolder = (v: { id: string; handle: FileSystemDirectoryHandle } | null) =>
+    selectLogFolder(v ? { ...v, sessionKey } : null);
   const [transferStatus, reportTransfer] = useState('');
   useEffect(() => {
     if (
       !id ||
+      !sessionKey ||
       activeVehicle?.identity.firmwareFamily !== 'px4' ||
       activeVehicle.armed !== false ||
       !prefs.px4Logs?.autoDownload ||
-      logFolder?.id !== id
+      logFolder?.sessionKey !== sessionKey
     )
       return;
     let cancelled = false;
+    const retainLocal = prefs.px4Logs?.retainLocal;
     const start = setTimeout(async () => {
       try {
         reportTransfer('Checking onboard logs…');
         const { logs } = await station('vehicles/' + encodeURIComponent(id) + '/logs');
-        const saved = await transferLogs(id, logFolder.handle, logs, () => cancelled);
-        if (!cancelled) reportTransfer(saved + ' new logs saved');
+        const saved = await transferLogs(
+          { vehicleKey: id, firstSeenAtMs: activeVehicle!.firstSeenAtMs },
+          logFolder.handle,
+          logs,
+          () => cancelled,
+        );
+        if (!cancelled) {
+          // transferLogs size-verifies every saved/skipped copy, so a saved
+          // count here means the local copies are verified. With
+          // retainLocal off there is still no verified onboard-deletion
+          // path, so the onboard copies are retained and reported as such.
+          const policy = retainLocalPolicy(retainLocal, true);
+          reportTransfer(
+            retainLocal === false
+              ? saved + ' new logs saved. ' + policy.message
+              : saved + ' new logs saved',
+          );
+        }
       } catch (cause) {
         const e = cause instanceof Error ? cause : new Error(String(cause));
 
@@ -147,9 +184,11 @@ export default function App() {
     };
   }, [
     id,
+    sessionKey,
     activeVehicle?.identity.firmwareFamily,
     activeVehicle?.armed,
     prefs.px4Logs?.autoDownload,
+    prefs.px4Logs?.retainLocal,
     logFolder,
   ]);
 
@@ -202,15 +241,45 @@ export default function App() {
     localStorage.setItem('aerovhyn_theme', theme);
   }, [theme]);
 
-  const [warningsClearedAtMs, setWarningsClearedAtMs] = useState(0);
+  const [acknowledgedWarnings, setAcknowledgedWarnings] = useState<ReadonlySet<string>>(new Set());
 
   useEffect(() => {
     setDiagnostics([]);
     setHistory([]);
-    setWarningsClearedAtMs(0);
-  }, [activeVehicleKey]);
+    setTrail([]);
+    setAcknowledgedWarnings(new Set());
+    setGotoPick(null);
+    // Task 059/112: enforce joystick target lifetime at the app level even
+    // when Settings / GamepadInput is not mounted.
+    joystickService.setTarget(activeVehicleKey, activeVehicle?.firstSeenAtMs);
+    // Task 083/108: invalidate persistent Remote ID broadcast on vehicle/session switch.
+    remoteIdService.invalidateForSession(activeVehicleKey, sessionKey ?? null);
+  }, [activeVehicleKey, activeVehicle?.firstSeenAtMs, sessionKey]);
 
-  const videoStream = current(Object.values<Fields>(liveTelemetry?.videoStreams ?? {})[0]);
+  // Task 063/094: composite camera+stream selection ("compId:streamId") so
+  // two cameras reporting the same MAVLink stream_id never collide.
+  const [selectedVideoStreamId, setSelectedVideoStreamId] = useState<string | null>(null);
+  const [secondaryVideoStreamId, setSecondaryVideoStreamId] = useState<string | null>(null);
+  // Fly-view map picking for Go To (Task 051): a click without drag sets
+  // the target; nothing is sent until the operator uses Go to in FlightPanel.
+  const [gotoPick, setGotoPick] = useState<{ latDeg: number; lonDeg: number; atMs: number } | null>(null);
+  const videoStreamEntries = Object.entries<Fields>(liveTelemetry?.videoStreams ?? {});
+  const selectedVideoEntry =
+    videoStreamEntries.find(([streamKey]) => streamKey === selectedVideoStreamId) ??
+    videoStreamEntries[0];
+  const videoStream = current(selectedVideoEntry?.[1]);
+  useEffect(() => {
+    if (selectedVideoStreamId !== null && !videoStreamEntries.some(([id]) => id === selectedVideoStreamId))
+      setSelectedVideoStreamId(null);
+  }, [selectedVideoStreamId, liveTelemetry?.videoStreams]);
+  useEffect(() => {
+    if (
+      secondaryVideoStreamId !== null &&
+      (secondaryVideoStreamId === selectedVideoStreamId ||
+        !videoStreamEntries.some(([id]) => id === secondaryVideoStreamId))
+    )
+      setSecondaryVideoStreamId(null);
+  }, [secondaryVideoStreamId, selectedVideoStreamId, liveTelemetry?.videoStreams]);
   const gps = current(liveTelemetry?.gps?.[0]);
   const pos = current(liveTelemetry?.flight.globalPosition);
   const hud = current(liveTelemetry?.flight.vfrHud);
@@ -219,16 +288,15 @@ export default function App() {
 
   useEffect(() => {
     const seconds = prefs.fly?.trailSeconds;
-    if (!seconds || !fix || !liveTelemetry) {
+    if (!seconds || !fix || !liveTelemetry || !sessionKey) {
       setTrail([]);
       return;
     }
     const time = liveTelemetry.capturedAtMs;
-    setTrail((old) => [
-      ...old.filter((p) => p.id === id && p.time > time - seconds * 1000).slice(-4999),
-      { id, time, coords: [pos.latDeg, pos.lonDeg] },
-    ]);
-  }, [id, liveTelemetry, prefs.fly?.trailSeconds]);
+    setTrail((old) =>
+      appendTrailPoint(old as TrailPoint[], sessionKey, { id: sessionKey, time, coords: [pos.latDeg, pos.lonDeg] }, seconds * 1000),
+    );
+  }, [sessionKey, liveTelemetry, prefs.fly?.trailSeconds]);
   const warnings = [
     ...new Map<string, Fields>(
       (liveTelemetry?.recentStatusTexts || [])
@@ -242,20 +310,32 @@ export default function App() {
     const speech = new SpeechSynthesisUtterance(latestWarning);
     window.speechSynthesis.speak(speech);
   }, [latestWarning, id, prefs.general?.audio]);
+  const alertNowMs = liveTelemetry?.capturedAtMs ?? Date.now();
+  const alertPartition = partitionWarnings(warnings as StatusText[], acknowledgedWarnings, alertNowMs);
+  const sensorFaultWarnings = (() => {
+    const health = current(liveTelemetry?.systemHealth);
+    return health
+      ? unhealthyEnabledSensors(health).map((name) => ({
+          text: 'Controller reports unhealthy enabled sensor: ' + name,
+          severity: 2,
+          receivedAtMs: alertNowMs,
+        }))
+      : [];
+  })();
+  const activeFaultWarnings = [...alertPartition.activeFaults, ...sensorFaultWarnings];
   const messages = [
-    ...warnings
-      .filter((w) => (w.receivedAtMs ?? 0) > warningsClearedAtMs)
-      .map((w) => ({
-        title: activeVehicleKey,
-        message: w.text,
-        level: 'warn',
-        time: new Date(w.receivedAtMs).toLocaleTimeString(),
-      })),
+    ...alertPartition.notifications.map((w) => ({
+      title: activeVehicleKey,
+      message: w.text,
+      level: 'warn',
+      time: new Date(w.receivedAtMs).toLocaleTimeString(),
+    })),
     ...alerts,
   ];
   const handleClearAlerts = () => {
-    const latestWarningMs = warnings.reduce((max, w) => Math.max(max, w.receivedAtMs ?? 0), 0);
-    setWarningsClearedAtMs(Math.max(Date.now(), latestWarningMs));
+    // Acknowledge exactly the displayed instances. Active faults stay
+    // visible in fault surfaces until fresh evidence clears them.
+    setAcknowledgedWarnings(acknowledgeWarnings(warnings as StatusText[]));
     setAlerts([]);
   };
 
@@ -303,20 +383,19 @@ export default function App() {
     setDrawerMode(null);
   };
   useEffect(() => {
-    if (!online || !hud || !pos || !liveTelemetry) {
+    if (!online || !hud || !pos || !liveTelemetry || !sessionKey) {
       setHistory([]);
       return;
     }
-    setHistory((h) => [
-      ...(h.at(-1)?.key === activeVehicleKey ? h.slice(-99) : []),
-      {
-        key: activeVehicleKey,
+    setHistory((h) =>
+      appendHistoryPoint(h as HistoryPoint[], sessionKey, {
+        key: sessionKey,
         alt: pos.relativeAltM,
         speed: hud.groundspeedMS,
         time: liveTelemetry.capturedAtMs,
-      },
-    ]);
-  }, [online, liveTelemetry]);
+      }),
+    );
+  }, [online, liveTelemetry, sessionKey]);
   useEffect(() => {
     let cancelled = false;
     if (!online) {
@@ -338,7 +417,7 @@ export default function App() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [online, activeVehicleKey, activeTab, showToast]);
+  }, [online, activeVehicleKey, activeVehicle?.firstSeenAtMs, activeTab, showToast]);
   const hasConnections =
     backendStatus === 'connected' &&
     (links.some((link) => link.state === 'connected') || liveVehicles.some((v) => isLive(v)));
@@ -404,8 +483,9 @@ export default function App() {
         </React.Suspense>
       ) : activeTab === 'station' ? (
         <Station
-          logFolder={logFolder?.id === id ? logFolder?.handle : null}
-          selectLogFolder={selectLogFolder}
+          logFolder={sessionKey && logFolder?.sessionKey === sessionKey ? logFolder.handle : null}
+          logFolderStale={!!logFolder && logFolder.sessionKey !== sessionKey}
+          selectLogFolder={chooseLogFolder}
           transferStatus={transferStatus}
           family={activeVehicle?.identity.firmwareFamily}
           key={String(id) + ':' + activeVehicle?.firstSeenAtMs}
@@ -463,9 +543,10 @@ export default function App() {
                   controller={activeVehicle}
                   snap={liveTelemetry}
                   online={online}
-                  warnings={warnings}
+                  warnings={activeFaultWarnings}
                   prefs={prefs}
                   fix={fix}
+                  gotoPick={gotoPick}
                 />
               ) : (
                 <section className="station-card tools" style={{ cursor: 'default', padding: 16 }}>
@@ -501,6 +582,19 @@ export default function App() {
           </div>
 
           <main className="map-viewport" aria-label="Aerial Mission Map">
+            {liveVehicles.length > 1 && activeVehicle && (
+              <div
+                role="status"
+                style={{
+                  position: 'absolute', top: 8, left: '50%', transform: 'translateX(-50%)', zIndex: 5,
+                  background: '#111c', color: '#fff', padding: '4px 10px', borderRadius: 6, fontSize: 12,
+                }}
+              >
+                Operating aircraft: <strong>{activeVehicleKey}</strong> (Sys {activeVehicle.identity.systemId}:
+                {activeVehicle.identity.componentId} via {activeVehicle.identity.linkId ?? '—'}
+                {activeVehicle.armed ? ' · ARMED' : ''}) — all commands go to this aircraft only
+              </div>
+            )}
             <details className="tools terrain-overlay">
               <summary>3D view</summary>
               <Landscape
@@ -512,7 +606,7 @@ export default function App() {
               />
             </details>
             <MapCanvas
-              legs={[trail.filter((p) => p.id === id).map((p) => p.coords)]}
+              legs={[sessionKey ? trail.filter((p) => p.id === sessionKey).map((p) => p.coords) : []]}
               pack={pack}
               traffic={Object.values<Fields>(liveTelemetry?.adsbTraffic ?? {})
                 .map(current)
@@ -527,6 +621,7 @@ export default function App() {
               headingDeg={heading}
               panOffset={panOffset}
               onPanChange={setPanOffset}
+              onPick={(latDeg, lonDeg) => setGotoPick({ latDeg, lonDeg, atMs: Date.now() })}
             />
 
             {prefs.fly?.showTelemetry !== false && (
@@ -535,6 +630,16 @@ export default function App() {
                 imperial={prefs.general?.units === 'imperial'}
                 snapshot={liveTelemetry}
                 videoStream={videoStream}
+                streamOptions={videoStreamEntries.map(([streamKey, m]) => ({
+                  streamId: streamKey,
+                  name: String(current(m)?.name ?? ''),
+                  uri: String(current(m)?.uri ?? ''),
+                }))}
+                selectedStreamId={selectedVideoEntry ? selectedVideoEntry[0] : null}
+                onSelectStream={setSelectedVideoStreamId}
+                secondaryStreamId={secondaryVideoStreamId}
+                onSelectSecondaryStream={setSecondaryVideoStreamId}
+                lowLatency={prefs.video?.lowLatency === true}
               />
             )}
 
@@ -572,7 +677,7 @@ export default function App() {
                 imperial={prefs.general?.units === 'imperial'}
               />
             )}
-            <SpeedAltitudeChart series={online ? history.filter((p) => p.key === id) : []} />
+            <SpeedAltitudeChart series={online && sessionKey ? history.filter((p) => p.key === sessionKey) : []} />
           </main>
         </div>
       ) : activeTab === 'calibration' ? (
@@ -616,7 +721,7 @@ export default function App() {
                     id: activeVehicleKey,
                     name: activeVehicleKey,
                     status: liveTelemetry?.flight.modeName ?? 'Offline',
-                    batteryPct: warnings.some((w) => /battery/i.test(w.text))
+                    batteryPct: activeFaultWarnings.some((w) => /battery/i.test(w.text))
                       ? '—'
                       : (current(liveTelemetry?.batteries?.[0])?.remainingPct ?? '—'),
                     drone: {

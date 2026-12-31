@@ -15,15 +15,16 @@ export function externalImage(doc: Record<string, unknown>) {
     throw new GcsError('VALIDATION_ERROR', 'External image length or encoding is invalid');
   try {
     const packed = Buffer.from(doc.extf_image, 'base64');
-    const result = inflateSync(packed, { maxOutputLength: Math.max(1, n), info: true }) as unknown as {
-      buffer: Buffer;
-      engine: { bytesWritten: number };
-    };
-    if (result.buffer.length !== n || result.engine.bytesWritten !== packed.length) throw Error('length');
+    // rejectGarbageAfterEnd makes the typed zlib call fail on any trailing
+    // bytes after the compressed stream — the same whole-input consumption
+    // guarantee the previous info-object length check enforced, without
+    // casting the (untyped) info result shape.
+    const buffer = inflateSync(packed, { maxOutputLength: Math.max(1, n), rejectGarbageAfterEnd: true });
+    if (buffer.length !== n) throw Error('length');
     if (n === 0) return;
     if (n % 4 !== 0 || (doc.mav_autopilot !== 3 && doc.magic !== 'APJFWv1'))
       throw Error('Expected a word-aligned ArduPilot extension');
-    return result.buffer;
+    return buffer;
   } catch {
     throw new GcsError('VALIDATION_ERROR', 'External image is malformed or unsupported');
   }

@@ -4,6 +4,7 @@ import { mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promis
 import path from 'node:path';
 import { z } from 'zod';
 import { GcsError } from '../models/index.js';
+import { offlinePackageIdentityKey } from './firmware-flash/compatibility.js';
 
 // Self-contained offline firmware library. Persistence is behind the narrow
 // FirmwareLibraryRepository interface below (parent implements it over
@@ -451,9 +452,39 @@ export class FirmwareLibraryService {
       });
     }
 
-    // Dedupe on (stack, target, sha256): identical bytes already library-resident.
+    // Task 010: dedupe only when BOTH bytes (sha256) AND identity metadata
+    // match (stack, target, version, boardId, manufacturer, hardwareRevision,
+    // vehicleType, mcu). Identical bytes with conflicting metadata are preserved
+    // as separate records so operators can review the conflict explicitly.
+    const incomingKey = offlinePackageIdentityKey({
+      packageId: '',
+      sha256,
+      stack: input.stack,
+      target: input.target,
+      version: input.version,
+      boardId: input.boardId,
+      manufacturer: input.manufacturer,
+      hardwareRevision: input.hardwareRevision,
+      vehicleType: input.vehicleType,
+      mcu: input.mcu,
+    });
     const candidates = await this.repo.listPackages({ stack: input.stack, target: input.target });
-    const existing = candidates.find((p) => p.sha256 === sha256 && p.stack === input.stack && p.target === input.target);
+    const existing = candidates.find(
+      (p) =>
+        p.sha256 === sha256 &&
+        offlinePackageIdentityKey({
+          packageId: p.packageId,
+          sha256: p.sha256,
+          stack: p.stack,
+          target: p.target,
+          version: p.version,
+          boardId: p.boardId,
+          manufacturer: p.manufacturer,
+          hardwareRevision: p.hardwareRevision,
+          vehicleType: p.vehicleType,
+          mcu: p.mcu,
+        }) === incomingKey,
+    );
     if (existing) {
       const atMs = this.now();
       await this.repo.touchPackage(existing.packageId, atMs);

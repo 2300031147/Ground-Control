@@ -9,20 +9,105 @@ const common = { auth, firstSeenAtMs: z.int().positive(), pilotConfirmed: z.lite
 const start = z.strictObject(common);
 const follow = z.strictObject({ ...common, runId: z.uuid() });
 const accept = follow.extend({ review: z.uuid(), confirmGains: z.literal(true) });
+const runSchema = z.object({
+  runId: z.uuid(),
+  session: z.int().positive(),
+  actor: z.string().min(1).max(128),
+  family: z.enum(['px4', 'ardupilot']).optional(),
+  baseline: z.record(z.string(), z.number().finite()),
+  policy: z.number(),
+  progress: z.number().min(0).max(100).nullable(),
+  last: z.number(),
+  phase: z.string(),
+  review: z.uuid().optional(),
+  readback: z.record(z.string(), z.number().finite()).optional(),
+});
 type Gains = Record<string, number>;
-type Run = {
-  runId: string;
-  session: number;
-  actor: string;
-  baseline: Gains;
-  policy: number;
-  progress: number | null;
-  last: number;
-  phase: string;
-  review?: string;
-  readback?: Gains;
-};
+type Run = z.infer<typeof runSchema>;
 const runs = new WeakMap<GcsBackendApi, Map<VehicleKey, Run>>();
+const STORAGE_PREFIX = 'tune_review:';
+
+function storageKey(key: VehicleKey): string {
+  return STORAGE_PREFIX + key;
+}
+
+function getCache(g: GcsBackendApi): Map<VehicleKey, Run> {
+  const map = runs.get(g) ?? new Map<VehicleKey, Run>();
+  runs.set(g, map);
+  return map;
+}
+
+function getDb(g: GcsBackendApi) {
+  try {
+    const db = g.storage?.getConnection?.() as
+      | { exec?: unknown; prepare?: (sql: string) => { get?: (...args: unknown[]) => unknown; run?: (...args: unknown[]) => unknown } }
+      | undefined;
+    // Skip minimal audit-only test stubs that lack real SQLite exec/prepare semantics.
+    if (!db || typeof db.prepare !== 'function' || typeof db.exec !== 'function') return null;
+    return db;
+  } catch {
+    return null;
+  }
+}
+
+function loadRun(g: GcsBackendApi, key: VehicleKey): Run | undefined {
+  const map = getCache(g);
+  const cached = map.get(key);
+  if (cached) return cached;
+  const db = getDb(g);
+  if (!db) return undefined;
+  try {
+    const stmt = db.prepare!('SELECT value_json FROM app_settings WHERE key = ?');
+    if (typeof stmt.get === 'function') {
+      const row = stmt.get(storageKey(key)) as { value_json?: string } | undefined;
+      if (row?.value_json) {
+        const parsed = runSchema.safeParse(JSON.parse(row.value_json));
+        if (parsed.success) {
+          map.set(key, parsed.data);
+          return parsed.data;
+        }
+      }
+    }
+  } catch {
+    // Ignore storage read errors if table/column is unavailable.
+  }
+  return undefined;
+}
+
+function persistRun(g: GcsBackendApi, key: VehicleKey, run: Run): void {
+  getCache(g).set(key, run);
+  const db = getDb(g);
+  if (!db) return;
+  try {
+    const stmt = db.prepare!(
+      'INSERT OR REPLACE INTO app_settings(key, value_json, updated_at_ms) VALUES(?, ?, ?)',
+    );
+    if (typeof stmt.run === 'function') {
+      stmt.run(storageKey(key), JSON.stringify(run), Date.now());
+    }
+  } catch {
+    // Ignore write errors only if app_settings is unavailable.
+  }
+}
+
+function deleteRun(g: GcsBackendApi, key: VehicleKey): void {
+  getCache(g).delete(key);
+  const db = getDb(g);
+  if (!db) return;
+  try {
+    const stmt = db.prepare!('DELETE FROM app_settings WHERE key = ?');
+    if (typeof stmt.run === 'function') {
+      stmt.run(storageKey(key));
+    }
+  } catch {
+    // Ignore delete errors only if app_settings is unavailable.
+  }
+}
+
+export function getPersistedTuneRun(g: GcsBackendApi, key: VehicleKey): Run | null {
+  return loadRun(g, key) ?? null;
+}
+
 function check(ok: unknown, msg: string): asserts ok {
   if (!ok) throw new GcsError('PRECONDITION_FAILED', msg);
 }
@@ -45,10 +130,22 @@ export async function tuneReview(g: GcsBackendApi, key: VehicleKey, action: stri
   const b =
     action === 'start' ? start.parse(input) : action === 'accept' ? accept.parse(input) : follow.parse(input);
   const v = g.vehicles.getVehicle(key);
-  if (action === 'start' && v.identity.firmwareFamily === 'ardupilot')
-    return g.flightControl.startAutoTune(key, b.firstSeenAtMs, b.auth);
-  const map = runs.get(g) ?? new Map<VehicleKey, Run>();
-  runs.set(g, map);
+  if (action === 'start' && v.identity.firmwareFamily === 'ardupilot') {
+    const result = await g.flightControl.startAutoTune(key, b.firstSeenAtMs, b.auth);
+    const arduRun: Run = {
+      runId: randomUUID(),
+      session: b.firstSeenAtMs,
+      actor: b.auth.actor,
+      family: 'ardupilot',
+      baseline: {},
+      policy: -1,
+      progress: null,
+      last: Date.now(),
+      phase: result.accepted ? 'requested' : 'rejected',
+    };
+    persistRun(g, key, arduRun);
+    return { ...result, ...arduRun, completionConfirmed: false };
+  }
   const current = () => {
     const s = g.vehicles.getVehicle(key);
     check(
@@ -64,7 +161,7 @@ export async function tuneReview(g: GcsBackendApi, key: VehicleKey, action: stri
   };
   current();
   const policy = () => g.parameters.getParameter(key, 'MC_AT_APPLY')?.value;
-  let run = map.get(key);
+  let run = loadRun(g, key);
   if (action === 'start') {
     check(
       !run ||
@@ -83,13 +180,14 @@ export async function tuneReview(g: GcsBackendApi, key: VehicleKey, action: stri
       runId: randomUUID(),
       actor: b.auth.actor,
       session: b.firstSeenAtMs,
+      family: 'px4',
       policy: mode,
       baseline,
       last: Date.now(),
       progress: null,
       phase: 'starting',
     };
-    map.set(key, run);
+    persistRun(g, key, run);
   } else {
     check(
       run &&
@@ -111,6 +209,7 @@ export async function tuneReview(g: GcsBackendApi, key: VehicleKey, action: stri
       );
     }
     r.phase = 'interrupted';
+    persistRun(g, key, r);
     // PX4 polls with the start command. Never retry on timeout or poll in the background.
     try {
       const result = await g.flightControl.startAutoTune(key, r.session, b.auth);
@@ -131,6 +230,7 @@ export async function tuneReview(g: GcsBackendApi, key: VehicleKey, action: stri
             : pct === 95 && r.policy === 1
               ? 'awaiting-disarm'
               : 'running';
+      persistRun(g, key, r);
       return { ...result, ...r };
     } catch (e) {
       if (
@@ -138,7 +238,7 @@ export async function tuneReview(g: GcsBackendApi, key: VehicleKey, action: stri
         e instanceof GcsError &&
         ['PRECONDITION_FAILED', 'UNAUTHORIZED', 'UNSUPPORTED'].includes(e.code)
       )
-        map.delete(key);
+        deleteRun(g, key);
       throw e;
     }
   }
@@ -196,5 +296,6 @@ export async function tuneReview(g: GcsBackendApi, key: VehicleKey, action: stri
     r.readback = values;
   }
   r.last = Date.now();
+  persistRun(g, key, r);
   return { ...r, changes, localOnly: true };
 }

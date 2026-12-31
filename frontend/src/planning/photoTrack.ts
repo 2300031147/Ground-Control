@@ -58,14 +58,20 @@ export function photoTime(jpeg: string) {
   const date = String(dict.Exif?.[36867] ?? dict['0th']?.[306] ?? '');
   const parts = /^(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)/.exec(date);
   if (!parts) throw Error('JPEG has no capture timestamp.');
-  const zone = String(dict.Exif?.[36881] ?? 'Z');
+  const zone = String(dict.Exif?.[36881] ?? '').trim() || 'Z';
   const ms = Date.parse(
     parts[1] + '-' + parts[2] + '-' + parts[3] + 'T' + parts[4] + ':' + parts[5] + ':' + parts[6] + zone,
   );
   if (!Number.isFinite(ms)) throw Error('Invalid camera clock.');
   return ms;
 }
-export function taggedCopy(jpeg: string, fix: Fix) {
+export function taggedCopy(jpeg: string, fix: Fix): Uint8Array {
+  if (!Number.isFinite(fix.latitude) || Math.abs(fix.latitude) > 90)
+    throw Error('Invalid GPS latitude.');
+  if (!Number.isFinite(fix.longitude) || Math.abs(fix.longitude) > 180)
+    throw Error('Invalid GPS longitude.');
+  if (!Number.isFinite(fix.altitudeMslM))
+    throw Error('Invalid GPS altitude.');
   const meta = exif.load(jpeg);
   meta.GPS = {
     0: [2, 3, 0, 0],
@@ -76,5 +82,8 @@ export function taggedCopy(jpeg: string, fix: Fix) {
     5: fix.altitudeMslM < 0 ? 1 : 0,
     6: [Math.round(Math.abs(fix.altitudeMslM) * 1000), 1000],
   };
-  return Uint8Array.from(exif.insert(exif.dump(meta), jpeg), (s) => s.charCodeAt(0));
+  const inserted = exif.insert(exif.dump(meta), jpeg);
+  const copy = new Uint8Array(inserted.length);
+  for (let i = 0; i < inserted.length; i++) copy[i] = inserted.charCodeAt(i) & 0xff;
+  return copy;
 }

@@ -62,8 +62,8 @@ export function workflows(family: string, parameters: Fields) {
   }
   return result;
 }
-export function checkChanges(parameters: Fields, changes: any) {
-  const val = (n: any) => changes[n] ?? parameters[n]?.value;
+export function checkChanges(parameters: Fields, changes: Record<string, number>) {
+  const val = (n: string): number => changes[n] ?? parameters[n]?.value ?? Number.NaN;
   for (const [key, value] of Object.entries<number>(changes)) {
     const p = parameters[key],
       m = p?.metadata;
@@ -77,7 +77,7 @@ export function checkChanges(parameters: Fields, changes: any) {
       throw Error('Invalid value for ' + key);
     const servo = key.match(/^(SERVO\d+)_/);
     if (servo) {
-      const [min, trim, max] = ['MIN', 'TRIM', 'MAX'].map((x) => val(servo[1] + '_' + x));
+      const [min = Number.NaN, trim = Number.NaN, max = Number.NaN] = ['MIN', 'TRIM', 'MAX'].map((x) => val(servo[1] + '_' + x));
       if (min >= max || trim < min || trim > max) throw Error('Check minimum, trim and maximum for ' + servo[1]);
     }
     const pwm = key.match(/^(PWM_(?:MAIN|AUX))_\w+?(\d+)$/);
@@ -86,8 +86,13 @@ export function checkChanges(parameters: Fields, changes: any) {
   }
 }
 
-export function onboardFrames(entries: any) {
-  const candidates = new Map();
+export interface OnboardEntry {
+  kind: string;
+  name: string;
+}
+
+export function onboardFrames(entries: readonly OnboardEntry[]) {
+  const candidates = new Map<number, string | null>();
   for (const item of entries) {
     if (item.kind !== 'file') continue;
     const match = /^(\d{1,8})_([A-Za-z0-9_+-]+)$/.exec(item.name);
@@ -95,5 +100,5 @@ export function onboardFrames(entries: any) {
     const value = Number(match[1]);
     candidates.set(value, candidates.has(value) ? null : match[2]!.replaceAll('_', ' '));
   }
-  return [...candidates].filter(([, label]) => label).sort(([a], [b]) => a - b);
+  return [...candidates].filter((e): e is [number, string] => Boolean(e[1])).sort(([a], [b]) => a - b);
 }

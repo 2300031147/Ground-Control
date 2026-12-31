@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readyForInspection, currentReview } from '../src/planning/firmwareReview.ts';
+import { readyForInspection, currentReview, type InspectionReview } from '../src/planning/firmwareReview.ts';
 const device = {
   radioAdapter: false,
   path: '/dev/ttyACM0',
@@ -34,13 +34,18 @@ test('USB firmware checks exclude radios, active links and invalid packages', ()
     assert.equal(readyForInspection({ ...ready, ...patch }), false);
 });
 test('review only applies to the same USB identity before expiration', () => {
-  const r = {
+  const r: InspectionReview = {
     port: device.path,
     serial: 'A',
     vendorId: device.vendorId,
     productId: device.productId,
     ticket: 't',
     expires: 100,
+    boardId: 11,
+    boardRev: 3,
+    imageSize: 1024,
+    flashSize: 2048,
+    sha256: 'A'.repeat(64),
   };
   assert.ok(currentReview(r, device, 99));
   assert.equal(currentReview(r, device, 100), false);

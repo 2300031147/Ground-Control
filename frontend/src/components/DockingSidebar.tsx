@@ -83,6 +83,13 @@ export default function DockingSidebar({
                     {v.connectionStatus === 'connected' ? 'LINKED' : 'OFFLINE'}
                   </span>
                 </div>
+                <div className="station-meta-row">
+                  <span style={{ fontSize: 10, color: '#9CA3AF' }}>via {v.identity.linkId ?? '—'}</span>
+                  <span style={{ fontSize: 10, color: v.armed ? '#F87171' : '#9CA3AF' }}>
+                    {v.armed ? 'ARMED' : 'DISARMED'}
+                  </span>
+                  {isSelected && <span style={{ fontSize: 10, color: '#4ADE80' }}>OPERATING</span>}
+                </div>
               </div>
             );
           })}

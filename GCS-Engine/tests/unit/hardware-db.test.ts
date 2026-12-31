@@ -30,6 +30,28 @@ const REQUIRED_MANUFACTURERS = [
 ];
 
 describe('hardware compatibility database', () => {
+  it('includes the FMUv2-v4pro PX4 reference boards and expanded Betaflight coverage (tasks 018/019)', () => {
+    expect(getHardwareBoardById('px4:fmu-v2')?.targets.px4).toMatchObject({ target: 'px4_fmu-v2', boardId: 9 });
+    expect(getHardwareBoardById('px4:fmu-v3')?.targets.px4).toMatchObject({ target: 'px4_fmu-v3', boardId: 9 });
+    expect(getHardwareBoardById('px4:fmu-v4')?.targets.px4).toMatchObject({ target: 'px4_fmu-v4', boardId: 11 });
+    expect(getHardwareBoardById('px4:fmu-v4pro')?.targets.px4).toMatchObject({ target: 'px4_fmu-v4pro', boardId: 13 });
+    expect(hardwareCompatibilityDb.processors['STM32F469']).toMatchObject({ flashBytes: 2097152, firstSector: 32768 });
+    expect(getHardwareBoardById('px4:fmu-v4pro')?.processor).toBe('STM32F469');
+    const bfBoards = listHardwareBoards({ stack: 'betaflight' });
+    expect(bfBoards.length).toBeGreaterThanOrEqual(20);
+    for (const b of bfBoards) {
+      expect(b.targets.betaflight?.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(b.targets.betaflight?.manufacturer).toHaveLength(4);
+    }
+    expect(getHardwareBoardById('happymodel:crazybee-f4fr')?.targets.betaflight).toMatchObject({
+      target: 'CRAZYBEEF4FR', manufacturer: 'HAMO', mcu: 'STM32F411',
+    });
+    expect(getHardwareBoardById('happymodel:crazybee-f4sx1280')?.targets.betaflight).toMatchObject({
+      target: 'CRAZYBEEF4SX1280', manufacturer: 'HAMO',
+    });
+    expect(hardwareCompatibilityDb.processors['STM32F411']).toMatchObject({ flashBytes: 524288, firstSector: 16384 });
+  });
+
   it('covers all 10 target manufacturers with verified metadata', () => {
     const summary = getHardwareDbSummary();
     expect(summary.totalBoards).toBeGreaterThanOrEqual(80);

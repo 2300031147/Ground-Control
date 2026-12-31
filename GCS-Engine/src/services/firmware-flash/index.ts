@@ -204,9 +204,14 @@ export class FirmwareFlashService implements ManagedService {
       baudRate: opts.baudRate ?? 115200,
     });
 
-    // Best-effort persistent install-session tracking: absent opts mean no
-    // session work, and a session-service failure must never fail the flash.
+    // Persistent install-session tracking (Task 014): phase updates during
+    // an active erase/program must not abort the physical write (to avoid
+    // stranding the controller mid-flash), but failures are NEVER silently
+    // swallowed — they are recorded, emitted via onProgress, and returned
+    // on the result so callers and operators know the recovery record is out
+    // of sync.
     let eraseHappened = false;
+    const sessionPersistenceErrors: string[] = [];
     const markSession = (
       phase: Parameters<FirmwareInstallSessionService['setPhase']>[1],
       details?: Parameters<FirmwareInstallSessionService['setPhase']>[2],
@@ -214,8 +219,14 @@ export class FirmwareFlashService implements ManagedService {
       if (!opts.installSessions || !opts.installSessionId) return;
       try {
         opts.installSessions.setPhase(opts.installSessionId, phase, details);
-      } catch {
-        /* persistence is best-effort; the flash itself is authoritative */
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        sessionPersistenceErrors.push(`phase '${phase}': ${msg}`);
+        opts.onProgress?.({
+          phase: phase === 'erasing' ? 'erase' : phase === 'verifying' ? 'verify' : phase === 'restart-requested' ? 'boot' : 'program',
+          progressPct: phase === 'restart-requested' ? 100 : 50,
+          message: `Warning: failed to persist install-session phase '${phase}': ${msg}`,
+        });
       }
     };
 
@@ -512,7 +523,7 @@ export class FirmwareFlashService implements ManagedService {
         await writeBytes(new Uint8Array([BL_BOOT, BL_EOC]));
         bootRequested = true;
         rebootOutcome = 'requested';
-        markSession('restart-requested');
+        markSession('restart-requested', { bootRequested: true, bootAcknowledged: false, rebootOutcome: 'requested' });
         await getSync(1500);
         bootAcknowledged = true;
         rebootOutcome = 'acknowledged';
@@ -532,7 +543,13 @@ export class FirmwareFlashService implements ManagedService {
       // session stays in restart-requested until the running firmware is
       // confirmed after restart (telemetry/MSP startup verification, which
       // completes the session via completeWithStartupVerification).
-      markSession('restart-requested', { verificationStatus: 'flash-readback-verified' });
+      markSession('restart-requested', {
+        verificationStatus: 'flash-readback-verified',
+        bootRequested,
+        bootAcknowledged,
+        rebootOutcome,
+        ...(bootError ? { bootError } : {}),
+      });
       return {
         boardId,
         boardRev,
@@ -547,13 +564,19 @@ export class FirmwareFlashService implements ManagedService {
         rebootOutcome,
         bootError,
         crcVerified: true,
+        ...(sessionPersistenceErrors.length ? { sessionPersistenceErrors } : {}),
       };
     } catch (err) {
       if (opts.installSessions && opts.installSessionId) {
         try {
           opts.installSessions.fail(opts.installSessionId, err, !eraseHappened);
-        } catch {
-          /* best-effort; the original flash error is authoritative */
+        } catch (persistErr) {
+          const origMsg = err instanceof Error ? err.message : String(err);
+          const persistMsg = persistErr instanceof Error ? persistErr.message : String(persistErr);
+          throw new GcsError(
+            err instanceof GcsError ? err.code : 'PROTOCOL_ERROR',
+            `${origMsg} (additionally failed to persist failure state on session ${opts.installSessionId}: ${persistMsg})`,
+          );
         }
       }
       throw err;

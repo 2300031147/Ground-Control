@@ -13,7 +13,26 @@ import { FirmwareSetup } from './FirmwareSetup.tsx';
 import { copter } from '../planning/firmware.ts';
 import { FramePicker, Px4FramePicker } from './SetupTools.tsx';
 import React, { memo, useEffect, useMemo, useState } from 'react';
-import { Download, RefreshCw, Search, Database, History, ListFilter } from 'lucide-react';
+import { Download, RefreshCw, Search, Database, History, ListFilter, FolderTree, Star } from 'lucide-react';
+import { buildParameterTree, type ParamTreeNode } from '../planning/paramTree.ts';
+import {
+  addToCollection,
+  collectionsForFamily,
+  createCollection,
+  deleteCollection,
+  exportCollections,
+  importCollections,
+  moveInCollection,
+  removeFromCollection,
+  renameCollection,
+  type FavouriteCollection,
+} from '../planning/paramFavourites.ts';
+import {
+  buildMigrationPreview,
+  summarizeMigrationPreview,
+  type MigrationRules,
+} from '../planning/paramMigrationPreview.ts';
+import { saveBytes } from '../api/browserFiles.ts';
 import { loadSetup, vehicleRequest } from '../api/gcsClient.ts';
 import './parameters.css';
 
@@ -25,7 +44,27 @@ const views = [
   ['Parameter List', ListFilter],
   ['Change History', History],
   ['Backups', Database],
+  ['Tree', FolderTree],
+  ['Favourites', Star],
 ] as const;
+
+const FAVOURITES_STORAGE_KEY = 'aerovhyn.paramFavourites.v1';
+function loadFavouriteCollections(): FavouriteCollection[] {
+  try {
+    const raw = localStorage.getItem(FAVOURITES_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as FavouriteCollection[]) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+function storeFavouriteCollections(collections: FavouriteCollection[]): void {
+  try {
+    localStorage.setItem(FAVOURITES_STORAGE_KEY, JSON.stringify(collections));
+  } catch {
+    // Storage unavailable (private mode/quota): favourites remain session-local.
+  }
+}
 const pageSize = 75;
 
 interface ParameterWorkspaceProps {
@@ -76,6 +115,33 @@ interface WorkspaceProps {
   onRefresh: () => void;
 }
 
+
+function renderParamTree(node: ParamTreeNode, onPick: (name: string) => void): React.ReactNode {
+  return (
+    <div key={node.prefix || 'root'}>
+      {node.children.map((child) => (
+        <details key={child.prefix}>
+          <summary>
+            {child.prefix} ({child.count})
+          </summary>
+          {child.rows.map((r) => (
+            <button key={r.name} onClick={() => onPick(r.name)}>
+              {r.name}
+            </button>
+          ))}
+          {renderParamTree(child, onPick)}
+        </details>
+      ))}
+      {node.prefix === '' &&
+        node.rows.map((r) => (
+          <button key={r.name} onClick={() => onPick(r.name)}>
+            {r.name}
+          </button>
+        ))}
+    </div>
+  );
+}
+
 function Workspace({ openParameters, category, id, trusted, disarmed, onRefresh }: WorkspaceProps) {
   const [data, setData] = useState<Setup | null>(null);
   const [reference, setReference] = useState<Fields | null>(null);
@@ -97,12 +163,77 @@ function Workspace({ openParameters, category, id, trusted, disarmed, onRefresh 
   const [restoreConfirmed, setRestoreConfirmed] = useState(false);
   const [restoreReport, setRestoreReport] = useState<Fields | null>(null);
   const [pending, stage] = useState<Fields>({});
+  const [favouriteCollections, setFavouriteCollections] = useState<FavouriteCollection[]>(loadFavouriteCollections);
+  const [newCollectionName, setNewCollectionName] = useState('');
+  const [targetCollectionId, setTargetCollectionId] = useState('');
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [importNote, setImportNote] = useState('');
+  const [migrationRulesText, setMigrationRulesText] = useState('');
+  const [migrationRulesError, setMigrationRulesError] = useState('');
+  const persistFavourites = (collections: FavouriteCollection[]) => {
+    setFavouriteCollections(collections);
+    storeFavouriteCollections(collections);
+  };
   const [different, setDifferent] = useState(false);
   const [reboot, setReboot] = useState(false);
   const [review, setReview] = useState<Fields | null>(null);
   const request = <T extends string>(route: T, body?: unknown) =>
     vehicleRequest<T extends 'setup' ? Setup : Fields>(id, route, body);
   const params = useMemo(() => Object.values<ParameterRow & Fields>(data?.parameters ?? {}), [data]);
+  const migrationRules = useMemo<MigrationRules>(() => {
+    if (!migrationRulesText.trim()) {
+      return {};
+    }
+    try {
+      const parsed = JSON.parse(migrationRulesText) as MigrationRules;
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }, [migrationRulesText]);
+  const migrationPreviewRows = useMemo(() => {
+    if (!restorePlan) return [];
+    const entries = (restorePlan.entries as Fields[]) ?? [];
+    const backupNames = new Set(entries.map((e) => String(e.name)));
+    const changed = entries
+      .filter(
+        (e) =>
+          (e.status === 'restorable' || e.status === 'excluded') &&
+          typeof e.backupValue === 'number' &&
+          typeof e.currentValue === 'number' &&
+          e.backupValue !== e.currentValue,
+      )
+      .map((e) => ({
+        name: String(e.name),
+        previousValue: Number(e.backupValue),
+        currentValue: Number(e.currentValue),
+        delta: Number(e.currentValue) - Number(e.backupValue),
+        identitySensitive: ['identity', 'calibration', 'actuator', 'safety'].includes(String(e.category)),
+      }));
+    const missingInCurrent = entries
+      .filter((e) => e.status === 'missing-in-current' && typeof e.backupValue === 'number')
+      .map((e) => ({
+        name: String(e.name),
+        previousValue: Number(e.backupValue),
+      }));
+    const addedInCurrent = params
+      .filter((p) => !backupNames.has(p.name) && Number.isFinite(p.value))
+      .map((p) => ({ name: p.name, currentValue: p.value }));
+    return buildMigrationPreview(
+      {
+        changed,
+        missingInCurrent,
+        addedInCurrent,
+        unchangedCount: Number((restorePlan.counts as Fields)?.unchanged ?? 0),
+      },
+      migrationRules,
+    );
+  }, [restorePlan, params, migrationRules]);
+  const migrationSummary = useMemo(
+    () => summarizeMigrationPreview(migrationPreviewRows),
+    [migrationPreviewRows],
+  );
   const choices = useMemo(() => {
     const catalog = catalogFor(data?.vehicle.identity);
     return Object.fromEntries(params.map((p) => [p.name, choicesFor(p, catalog)]));
@@ -925,6 +1056,245 @@ function Workspace({ openParameters, category, id, trusted, disarmed, onRefresh 
           </>
         )
       )}
+      {!review && view === 3 && (
+        <section className="param-scroll">
+          <p>
+            Hierarchical tree generated from parameter name prefixes. Selecting a parameter opens it in
+            the list editor with its current value, choices and history intact.
+          </p>
+          {renderParamTree(buildParameterTree(params), (name) => {
+            setQuery(name);
+            setPage(0);
+            select(name);
+            setView(0);
+          })}
+        </section>
+      )}
+      {!review && view === 4 && (() => {
+        const family = data?.vehicle.identity.firmwareFamily ?? 'unknown';
+        const familyCollections = collectionsForFamily(favouriteCollections, family);
+        const activeCollection =
+          familyCollections.find((c) => c.id === targetCollectionId) ?? familyCollections[0];
+        return (
+          <section className="param-scroll">
+            <p>
+              Favourite collections are scoped to the connected firmware family ({family}); collections
+              for other families are quarantined on import and never mixed in.
+            </p>
+            <div className="param-actions">
+              <input
+                aria-label="New collection name"
+                placeholder="New collection name"
+                value={newCollectionName}
+                onChange={(e) => setNewCollectionName(e.target.value)}
+              />
+              <button
+                className="btn-ghost"
+                disabled={!!busy || !newCollectionName.trim()}
+                onClick={() => {
+                  const idVal = 'fav-' + family + '-' + Date.now();
+                  const next = [
+                    ...favouriteCollections,
+                    createCollection({ id: idVal, name: newCollectionName.trim(), family, paramNames: [] }),
+                  ];
+                  persistFavourites(next);
+                  setTargetCollectionId(idVal);
+                  setNewCollectionName('');
+                  setNotice('Created collection.');
+                }}
+              >
+                Create collection
+              </button>
+              {familyCollections.length > 0 && (
+                <select
+                  aria-label="Target favourite collection"
+                  value={activeCollection?.id ?? ''}
+                  onChange={(e) => setTargetCollectionId(e.target.value)}
+                >
+                  {familyCollections.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                className="btn-primary"
+                disabled={!!busy || !param}
+                onClick={() => {
+                  let collections = favouriteCollections;
+                  let target = activeCollection;
+                  if (!target) {
+                    const idVal = 'fav-' + family + '-' + Date.now();
+                    target = createCollection({ id: idVal, name: 'Favourites', family, paramNames: [] });
+                    collections = [...collections, target];
+                    setTargetCollectionId(idVal);
+                  }
+                  persistFavourites(addToCollection(collections, target.id, param!.name));
+                  setNotice(param!.name + ' added to ' + target.name + '.');
+                }}
+              >
+                Add {param?.name ?? 'selected parameter'} to {activeCollection?.name ?? 'favourites'}
+              </button>
+              {familyCollections.length > 0 && (
+                <button
+                  className="btn-ghost"
+                  onClick={() =>
+                    saveBytes(
+                      'favourites-' + family + '.json',
+                      new TextEncoder().encode(exportCollections(familyCollections)),
+                    )
+                  }
+                >
+                  Export all ({family})
+                </button>
+              )}
+              <label className="btn-ghost" style={{ cursor: 'pointer' }}>
+                Import JSON
+                <input
+                  hidden
+                  type="file"
+                  accept=".json"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    const result = importCollections(await file.text(), { expectedFamily: family });
+                    if (result.imported.length) {
+                      const existingIds = new Set(favouriteCollections.map((c) => c.id));
+                      const merged = [
+                        ...favouriteCollections,
+                        ...result.imported.map((c) =>
+                          existingIds.has(c.id) ? { ...c, id: c.id + '-' + Date.now() } : c,
+                        ),
+                      ];
+                      persistFavourites(merged);
+                    }
+                    setImportNote(
+                      `Imported ${result.imported.length}, quarantined ${result.quarantined.length} (different firmware family), rejected ${result.rejected.length}.`,
+                    );
+                  }}
+                />
+              </label>
+            </div>
+            {importNote && <p role="status">{importNote}</p>}
+            {familyCollections.map((c) => (
+              <div key={c.id} className="tools" style={{ marginTop: 12 }}>
+                <div className="param-actions">
+                  {renamingId === c.id ? (
+                    <>
+                      <input
+                        aria-label={'Rename ' + c.name}
+                        value={renameDraft}
+                        onChange={(e) => setRenameDraft(e.target.value)}
+                      />
+                      <button
+                        className="btn-primary"
+                        disabled={!renameDraft.trim()}
+                        onClick={() => {
+                          persistFavourites(renameCollection(favouriteCollections, c.id, renameDraft));
+                          setRenamingId(null);
+                          setRenameDraft('');
+                        }}
+                      >
+                        Save name
+                      </button>
+                      <button className="btn-ghost" onClick={() => setRenamingId(null)}>
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <h3>
+                        {c.name} ({c.paramNames.length})
+                      </h3>
+                      <button
+                        className="btn-ghost"
+                        onClick={() => {
+                          setRenamingId(c.id);
+                          setRenameDraft(c.name);
+                        }}
+                      >
+                        Rename
+                      </button>
+                    </>
+                  )}
+                  <button
+                    className="btn-ghost"
+                    onClick={() =>
+                      saveBytes(
+                        c.name.replaceAll(' ', '_') + '.json',
+                        new TextEncoder().encode(exportCollections([c])),
+                      )
+                    }
+                  >
+                    Export
+                  </button>
+                  <button
+                    className="btn-ghost"
+                    onClick={() => {
+                      if (!confirm('Delete favourite collection "' + c.name + '"?')) return;
+                      persistFavourites(deleteCollection(favouriteCollections, c.id));
+                      if (targetCollectionId === c.id) setTargetCollectionId('');
+                    }}
+                  >
+                    Delete
+                  </button>
+                </div>
+                {c.paramNames.length === 0 ? (
+                  <p>No parameters in this collection yet.</p>
+                ) : (
+                  <ol>
+                    {c.paramNames.map((name, idx) => (
+                      <li key={name} className="param-actions">
+                        <button
+                          onClick={() => {
+                            setQuery(name);
+                            setPage(0);
+                            select(name);
+                            setView(0);
+                          }}
+                        >
+                          {name}
+                        </button>
+                        <button
+                          className="btn-ghost"
+                          aria-label={'Move ' + name + ' up'}
+                          disabled={idx === 0}
+                          onClick={() =>
+                            persistFavourites(moveInCollection(favouriteCollections, c.id, name, idx - 1))
+                          }
+                        >
+                          ↑
+                        </button>
+                        <button
+                          className="btn-ghost"
+                          aria-label={'Move ' + name + ' down'}
+                          disabled={idx === c.paramNames.length - 1}
+                          onClick={() =>
+                            persistFavourites(moveInCollection(favouriteCollections, c.id, name, idx + 1))
+                          }
+                        >
+                          ↓
+                        </button>
+                        <button
+                          className="btn-ghost"
+                          aria-label={'Remove ' + name}
+                          onClick={() =>
+                            persistFavourites(removeFromCollection(favouriteCollections, c.id, name))
+                          }
+                        >
+                          ×
+                        </button>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </div>
+            ))}
+          </section>
+        );
+      })()}
       {!review && view === 1 && (
         <section className="param-scroll">
           <table>
@@ -1033,10 +1403,81 @@ function Workspace({ openParameters, category, id, trusted, disarmed, onRefresh 
                 {exact(restorePlan.backupFamily)}) · Current firmware: {exact(restorePlan.currentFirmwareVersion)} (
                 {exact(restorePlan.currentFamily)})
               </p>
-              <p role={restorePlan.compatible ? 'status' : 'alert'}>
+              <p role={restorePlan.compatible && restorePlan.boardIdentityStatus !== 'unverified' ? 'status' : 'alert'}>
                 {restorePlan.compatible ? 'Backup is compatible with current firmware.' : 'Backup is not fully compatible.'}{' '}
                 {exact(restorePlan.note)}
               </p>
+              {restorePlan.boardIdentityStatus === 'unverified' && (
+                <p role="alert">
+                  Hardware board identity unverified:{' '}
+                  {((restorePlan.boardIdentityWarnings as string[]) ?? []).join('; ') ||
+                    'Live telemetry did not report the board ID recorded in this backup.'}
+                </p>
+              )}
+              <details className="tools">
+                <summary>
+                  Migration review ({migrationSummary.total} rows · rename {migrationSummary.rename} · removed{' '}
+                  {migrationSummary.removed} · unit-changed {migrationSummary['unit-changed']} · uncertain{' '}
+                  {migrationSummary.uncertain})
+                </summary>
+                <p>
+                  Uncertain, removed, renamed, unit-changed, and identity-sensitive rows require manual review and
+                  are never auto-applied.
+                </p>
+                <label>
+                  Optional rename / unit-change rules (JSON)
+                  <textarea
+                    rows={3}
+                    placeholder='{"renames":{"OLD_PARAM":"NEW_PARAM"},"unitChanges":{"PARAM":{"fromUnit":"deg","toUnit":"rad","conversionFactor":0.017453}}}'
+                    value={migrationRulesText}
+                    onChange={(ev) => {
+                      const text = ev.target.value;
+                      setMigrationRulesText(text);
+                      if (!text.trim()) {
+                        setMigrationRulesError('');
+                        return;
+                      }
+                      try {
+                        JSON.parse(text);
+                        setMigrationRulesError('');
+                      } catch {
+                        setMigrationRulesError('Invalid JSON rules.');
+                      }
+                    }}
+                  />
+                </label>
+                {migrationRulesError && <p role="alert">{migrationRulesError}</p>}
+                {migrationPreviewRows.some((r) => r.requiresApproval) ? (
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Parameter</th>
+                        <th>Action</th>
+                        <th>Backup</th>
+                        <th>Current</th>
+                        <th>Target</th>
+                        <th>Detail</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {migrationPreviewRows
+                        .filter((r) => r.requiresApproval)
+                        .map((r) => (
+                          <tr key={r.name + ':' + r.action}>
+                            <td>{r.name}</td>
+                            <td>{r.action}</td>
+                            <td>{exact(r.previousValue)}</td>
+                            <td>{exact(r.currentValue)}</td>
+                            <td>{exact(r.targetName)}</td>
+                            <td>{r.detail}</td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <p>No migration rows requiring extra approval.</p>
+                )}
+              </details>
               <p>
                 Restorable: {exact((restorePlan.counts as Fields)?.restorable)} · Unchanged:{' '}
                 {exact((restorePlan.counts as Fields)?.unchanged)} · Excluded:{' '}

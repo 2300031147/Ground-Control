@@ -54,8 +54,9 @@ export function normalizePayload(session: VehicleSession, pkt: ParsedMavlinkPack
 
     case 'VIDEO_STREAM_INFORMATION': {
       const id = Number(f.stream_id ?? 0);
+      const key = `${pkt.compId}:${id}`;
       s.videoStreams.set(
-        id,
+        key,
         s.makeMeasurement({
           instance: id,
           sourceMessage: pkt.msgName,
@@ -65,6 +66,7 @@ export function normalizePayload(session: VehicleSession, pkt: ParsedMavlinkPack
           quality: 'raw',
           value: {
             streamId: id,
+            compId: pkt.compId,
             name: String(f.name ?? ''),
             uri: String(f.uri ?? ''),
             framerate: Number(f.framerate ?? 0),
@@ -76,7 +78,7 @@ export function normalizePayload(session: VehicleSession, pkt: ParsedMavlinkPack
           },
         }),
       );
-      return `videoStream.${id}`;
+      return `videoStream.${key}`;
     }
 
     case 'CAMERA_SETTINGS': {

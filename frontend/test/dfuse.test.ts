@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applicationPlan, DfuTransport, digest } from '../src/planning/dfuse.ts';
+import type { DfuSeReport, DfuSeTarget } from '../src/planning/firmwareContracts.ts';
 const address = 0x08020000,
   descriptor = '@Internal Flash /0x08000000/04*016Kg,01*064Kg,02*002Kg';
-const report = {
+const report: DfuSeReport = {
   format: 'DfuSe',
+  sha256: '0'.repeat(64),
   dfuVersion: '011a',
   vendorId: '0483',
   productId: 'df11',
@@ -67,10 +69,10 @@ function fixture() {
 }
 test('rejects bootloader, partial sector, wrong device, unsupported flash or missing checksum', () => {
   const target = report.targets[0];
-  for (const change of [{ address: 0x8000000 }, { size: 1024 }, { alternate: 1 }, { size: 8192 }])
-    assert.throws(() => applicationPlan(descriptor, { ...report, targets: [{ ...target, ...change }] }));
-  for (const change of [{ vendorId: 'ffff' }, { digestChecked: false }, { targets: [] }, { format: 'DFU' }])
-    assert.throws(() => applicationPlan(descriptor, { ...report, ...change }));
+  for (const change of [{ address: 0x8000000 }, { size: 1024 }, { alternate: 1 }, { size: 8192 }] as Partial<DfuSeTarget>[])
+    assert.throws(() => applicationPlan(descriptor, Object.assign({}, report, { targets: [Object.assign({}, target, change)] })));
+  for (const change of [{ vendorId: 'ffff' }, { digestChecked: false }, { targets: [] }, { format: 'DFU' }] as Partial<DfuSeReport>[])
+    assert.throws(() => applicationPlan(descriptor, Object.assign({}, report, change)));
   assert.throws(() => applicationPlan('@Option Bytes /0x08000000/01*256Kg', report));
 });
 test('requires unchanged backup and final approval, rewrites only complete sectors and verifies the readback', async () => {

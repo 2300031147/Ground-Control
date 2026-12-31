@@ -1,5 +1,7 @@
 # Aerovhyn GCS for Windows and Linux
 
+> Feature-status truth table (implemented / partial / unsupported / physically unverified, per task): [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md). If this guide and that document disagree, the source code wins.
+
 Use Node.js 24 LTS with npm. Extract the project into a writable local folder. Internet access is needed on first launch to install dependencies. Do not copy node_modules from another machine.
 
 - On Windows, double click **start-local.cmd**.

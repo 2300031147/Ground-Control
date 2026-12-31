@@ -77,6 +77,10 @@ export const boardEntrySchema = z.strictObject({
   flashBytes: z.int().positive(),
   firstSector: z.int().positive(),
   recoveryStatus: z.enum(['supported', 'blocked']),
+  // Validation provenance (Tasks 018/019/026). Absent means the combination
+  // is only software-reviewed against official release metadata; it must
+  // never be presented as physically validated.
+  validationStatus: z.enum(['documented', 'software-reviewed', 'physically-validated']).optional(),
   blockReason: z.string().min(1).optional(),
   docsUrl: z.url(),
   bootloader: z.strictObject({
@@ -131,7 +135,7 @@ function loadAndValidateDb(): HardwareDb {
       if (!b.blockReason) throw Error(`Blocked board ${b.id} missing blockReason`);
     } else {
       if (!proc.dfuCapable) throw Error(`Supported DFU board ${b.id} references non-DFU processor ${b.processor}`);
-      const hasRecoveryPkg = !!(b.targets.betaflight || b.targets.inav || b.targets.ardupilot);
+      const hasRecoveryPkg = !!(b.targets.betaflight || b.targets.inav || b.targets.ardupilot || b.targets.px4);
       if (!hasRecoveryPkg) throw Error(`Supported board ${b.id} has no verified recovery packages`);
       if (b.targets.ardupilot) {
         const ap = b.targets.ardupilot;
@@ -151,6 +155,26 @@ function loadAndValidateDb(): HardwareDb {
 
 export const hardwareCompatibilityDb: HardwareDb = loadAndValidateDb();
 
+export type FirmwareFamilyKey = 'ardupilot' | 'px4' | 'betaflight' | 'inav';
+
+export interface BoardAvailableVersion {
+  stack: FirmwareFamilyKey;
+  target: string;
+  version: string;
+  family?: string;
+  /** 'pinned' = exact version pinned on the board entry; 'reviewed-catalog' = reviewed baseline from releases map. */
+  source: 'pinned' | 'reviewed-catalog';
+}
+
+export function listBoardFirmwareFamilies(board: HardwareBoard): FirmwareFamilyKey[] {
+  const families: FirmwareFamilyKey[] = [];
+  if (board.targets.betaflight) families.push('betaflight');
+  if (board.targets.inav) families.push('inav');
+  if (board.targets.ardupilot) families.push('ardupilot');
+  if (board.targets.px4) families.push('px4');
+  return families;
+}
+
 export function listSupportedTargetLabels(board: HardwareBoard): string[] {
   const labels: string[] = [];
   if (board.targets.betaflight) labels.push(`Betaflight: ${board.targets.betaflight.target}`);
@@ -160,12 +184,174 @@ export function listSupportedTargetLabels(board: HardwareBoard): string[] {
   return labels;
 }
 
+/** Canonical installation methods derived from the board's reviewed targets and bootloader mechanism (deduplicated). */
+export function listBoardInstallationMethods(board: HardwareBoard): string[] {
+  if (board.recoveryStatus === 'blocked') {
+    return board.bootloader.mechanism === 'vendor-utility' ? ['vendor-utility (external)'] : ['blocked'];
+  }
+  const proc = hardwareCompatibilityDb.processors[board.processor];
+  const methods = new Set<string>();
+  if (board.targets.ardupilot || board.targets.px4) {
+    methods.add('usb-serial-bootloader');
+  }
+  if (proc?.dfuCapable && (board.targets.betaflight || board.targets.inav || board.bootloader.mechanism === 'dfu-combined-hex' || board.bootloader.mechanism === 'dfu-direct-app')) {
+    methods.add('usb-dfu');
+  }
+  if (board.bootloader.mechanism === 'vendor-utility') {
+    methods.add('vendor-utility');
+  }
+  return [...methods];
+}
+
+/** Canonical recovery methods derived from the board's reviewed recovery status and processor spec. */
+export function listBoardRecoveryMethods(board: HardwareBoard): string[] {
+  if (board.recoveryStatus !== 'supported') return [];
+  const proc = hardwareCompatibilityDb.processors[board.processor];
+  const methods = new Set<string>([board.bootloader.mechanism]);
+  if (proc?.dfuCapable) methods.add('dfu');
+  return [...methods];
+}
+
+/** Available firmware versions per stack/target/family for a board (Task 026). */
+export function listBoardAvailableVersions(board: HardwareBoard): BoardAvailableVersion[] {
+  const out: BoardAvailableVersion[] = [];
+  if (board.targets.betaflight) {
+    out.push({
+      stack: 'betaflight',
+      target: board.targets.betaflight.target,
+      version: board.targets.betaflight.version,
+      source: 'pinned',
+    });
+  }
+  if (board.targets.inav) {
+    out.push({
+      stack: 'inav',
+      target: board.targets.inav.target,
+      version: board.targets.inav.version,
+      source: 'pinned',
+    });
+  }
+  if (board.targets.ardupilot) {
+    for (const fam of board.targets.ardupilot.families) {
+      out.push({
+        stack: 'ardupilot',
+        target: board.targets.ardupilot.target,
+        version: fam.version,
+        family: fam.family,
+        source: 'pinned',
+      });
+    }
+  }
+  if (board.targets.px4) {
+    out.push({
+      stack: 'px4',
+      target: board.targets.px4.target,
+      version: hardwareCompatibilityDb.releases.px4,
+      source: 'reviewed-catalog',
+    });
+  }
+  return out;
+}
+
 export function getHardwareBoardById(id: string): HardwareBoard | undefined {
   return hardwareCompatibilityDb.boards.find((b) => b.id === id);
 }
 
 export function getHardwareBoardByModel(model: string): HardwareBoard | undefined {
   return hardwareCompatibilityDb.boards.find((b) => b.model === model);
+}
+
+/** Canonical case-insensitive lookup by firmware stack + target name (Task 025). */
+export function getHardwareBoardByTarget(stack: FirmwareFamilyKey, target: string): HardwareBoard | undefined {
+  const wanted = target.trim().toUpperCase();
+  if (!wanted) return undefined;
+  return hardwareCompatibilityDb.boards.find((b) => {
+    const entry = b.targets[stack];
+    return !!entry && entry.target.trim().toUpperCase() === wanted;
+  });
+}
+
+/** Canonical lookup of every board associated with a numeric APJ/PX4/bootloader board ID (Task 025). */
+export function getHardwareBoardsByBoardId(boardId: number): HardwareBoard[] {
+  if (!Number.isSafeInteger(boardId) || boardId <= 0) return [];
+  return hardwareCompatibilityDb.boards.filter(
+    (b) =>
+      b.bootloader.boardId === boardId ||
+      b.targets.ardupilot?.boardId === boardId ||
+      b.targets.px4?.boardId === boardId,
+  );
+}
+
+/** Canonical target metadata lookup for one board + firmware stack (Task 025). */
+export function getTargetMetadataForBoard(board: HardwareBoard, stack: FirmwareFamilyKey) {
+  if (stack === 'betaflight' && board.targets.betaflight) {
+    return {
+      stack,
+      target: board.targets.betaflight.target,
+      version: board.targets.betaflight.version,
+      manufacturer: board.targets.betaflight.manufacturer,
+      mcu: board.targets.betaflight.mcu,
+      sha256: board.targets.betaflight.sha256,
+    };
+  }
+  if (stack === 'inav' && board.targets.inav) {
+    return {
+      stack,
+      target: board.targets.inav.target,
+      version: board.targets.inav.version,
+      manufacturer: board.manufacturer,
+      boardIdentifier: board.targets.inav.boardIdentifier,
+      sha256: board.targets.inav.sha256,
+    };
+  }
+  if (stack === 'ardupilot' && board.targets.ardupilot) {
+    return {
+      stack,
+      target: board.targets.ardupilot.target,
+      boardId: board.targets.ardupilot.boardId,
+      offset: board.targets.ardupilot.offset,
+      families: board.targets.ardupilot.families,
+    };
+  }
+  if (stack === 'px4' && board.targets.px4) {
+    return {
+      stack,
+      target: board.targets.px4.target,
+      boardId: board.targets.px4.boardId,
+      bootloaderTarget: board.targets.px4.bootloaderTarget,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Fail-closed revision verification helper (Task 016): when a board requires
+ * hardware revision confirmation, a missing or unlisted revision blocks.
+ */
+export function checkBoardRevisionRequirement(
+  boardOrModel: HardwareBoard | string | undefined,
+  revision: string | undefined,
+): { required: boolean; ok: boolean; reason?: string } {
+  const board = typeof boardOrModel === 'string' ? getHardwareBoardByModel(boardOrModel) : boardOrModel;
+  if (!board) return { required: false, ok: true };
+  if (!board.requiresRevisionConfirm) return { required: false, ok: true };
+  const trimmed = revision?.trim();
+  if (!trimmed) {
+    return {
+      required: true,
+      ok: false,
+      reason: `Hardware revision is required for ${board.manufacturer} ${board.model} (known revisions: ${board.revisions.join(', ')}).`,
+    };
+  }
+  const norm = (v: string) => v.trim().toLowerCase().replace(/[^a-z0-9.]+/g, '');
+  if (!board.revisions.some((r) => norm(r) === norm(trimmed))) {
+    return {
+      required: true,
+      ok: false,
+      reason: `Hardware revision '${trimmed}' is not a reviewed revision for ${board.manufacturer} ${board.model} (expected one of: ${board.revisions.join(', ')}).`,
+    };
+  }
+  return { required: true, ok: true };
 }
 
 export function listHardwareBoards(filter?: {

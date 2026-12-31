@@ -1,6 +1,6 @@
 import { apiFetch } from '../api/gcsClient.ts';
 import { describeWebUsbError } from './dfuAccess.ts';
-import { DfuTransport, digest, pointer, type Restart, type SramBounds } from './dfuse.ts';
+import { DfuTransport, digest, pointer, type DfuUsbDevice, type Restart, type SramBounds } from './dfuse.ts';
 import { flashBase, inspectFpv, internalLayout, parseInternalFlashDescriptor, prepareFpv, type FpvRelease, type Layout, type LayoutDiagnostic } from './fpvImage.ts';
 import { recoverySelection, type RecoveryProfile } from './fpvRecovery.ts';
 
@@ -12,7 +12,7 @@ interface Alternate {
   interfaceProtocol: number;
   interfaceName: string;
 }
-interface DfuDevice {
+interface DfuDevice extends DfuUsbDevice {
   serialNumber: string;
   vendorId: number;
   productId: number;
@@ -30,9 +30,33 @@ const filter = { vendorId: 0x0483, productId: 0xdf11 };
 const call = <T>(command: string, payload: unknown) =>
   apiFetch<T>('/api/recovery/fpv-' + command, { method: 'POST', body: JSON.stringify(payload) });
 
+/** Discriminated recovery approval handed to the backend DFU session:
+ *  a reviewed-image recovery (recoveryApproval) or a bootloader install
+ *  that carries its own explicit operator confirmations. */
+export interface BootloaderRecoveryApproval {
+  mode: 'bootloader' | 'combined';
+  targetId: string;
+  stack: 'px4' | 'radiolink';
+  target: string;
+  sha256: string;
+  serial: string;
+  backupHash: string;
+  state: 'missing' | 'damaged' | 'blank' | 'unidentified';
+  flashBytes: number;
+  firstSector: number;
+  sectorCount: number;
+  familyHint?: LayoutDiagnostic['familyHint'];
+  dualBank?: boolean;
+  confirmModel: true;
+  confirmRevision?: true;
+  confirmBootloader: true;
+}
+
+export type DfuRecoveryApproval = ReturnType<typeof recoveryApproval> | BootloaderRecoveryApproval;
+
 async function withDfu<T>(device: DfuDevice, writing: boolean,
   operation: (io: DfuTransport, descriptor: string, session: string) => Promise<T>,
-  recovery?: ReturnType<typeof recoveryApproval>) {
+  recovery?: DfuRecoveryApproval) {
   if (device.vendorId !== filter.vendorId || device.productId !== filter.productId ||
       !/^[a-f0-9]{8,32}$/i.test(device.serialNumber) || /^0+$/.test(device.serialNumber))
     throw Error('A supported DFU device with a stable USB serial number is required.');
@@ -115,7 +139,7 @@ export async function installBootloaderDfu(
     throw Error('Select the exact backup downloaded from this controller.');
   if (board.diagnostic?.protectedFlags.length)
     throw Error('Memory protection is active. Aerovhyn never bypasses readout/write protection.');
-  const approval = {
+  const approval: BootloaderRecoveryApproval = {
     mode: req.mode,
     targetId: req.targetId,
     stack: req.stack,
@@ -149,7 +173,7 @@ export async function installBootloaderDfu(
       (label, percent) => progress(label, percent),
       { fullBackup: before, sramRanges: req.sramRanges, allowUnalignedSp: req.stack === 'px4' },
     );
-  }, approval as any);
+  }, approval);
 }
 
 export interface Review {

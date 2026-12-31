@@ -127,6 +127,7 @@ export type CalibrationType =
   | 'esc'
   | 'gyroscope'
   | 'compass'
+  | 'compassmot'
   | 'level_horizon'
   | 'radio'
   | 'barometer'

@@ -1,14 +1,30 @@
-import type { Fields } from '../contracts.ts';
 import { CompassControls } from './CompassCalibration.tsx';
 import React, { useState } from 'react';
 import { workflows, checkChanges } from '../planning/firmware.ts';
 import { Section } from './Tools.tsx';
+import type { FlightMap } from '../planning/quickCompass.ts';
+import { CompatibilityDashboardPanel } from './firmware/CompatibilityDashboardPanel.tsx';
 
-export function FirmwareSetup({ data, busy, review }: { data: any; busy: boolean; review: any }) {
-  const family = data.vehicle.identity.firmwareFamily;
+interface ParameterMeta {
+  min?: number;
+  max?: number;
+  defaultValue?: number | null;
+  description?: string;
+  units?: string;
+  enumValues?: Record<string, string>;
+  readOnly?: boolean;
+}
+
+interface FirmwareSetupData {
+  vehicle: { identity: { firmwareFamily?: string; vehicleKey?: string; componentId?: number } };
+  parameters: Record<string, { value: number; metadata?: ParameterMeta }>;
+}
+
+export function FirmwareSetup({ data, busy, review }: { data: FirmwareSetupData; busy: boolean; review: (build: () => Record<string, number>) => void }) {
+  const family = data.vehicle.identity.firmwareFamily ?? '';
   const groups = workflows(family, data.parameters);
   const [selected, select] = useState(''),
-    [edits, set] = useState<Fields>({});
+    [edits, set] = useState<Record<string, number>>({});
   const title = groups[selected] ? selected : Object.keys(groups)[0];
   if (!title) return <p>No matching firmware groups in this snapshot.</p>;
   const changes = Object.fromEntries(
@@ -54,7 +70,9 @@ export function FirmwareSetup({ data, busy, review }: { data: any; busy: boolean
         </p>
         <div className="tool-grid" style={{ maxHeight: 230, overflow: 'auto' }}>
           {groups[title]!.map((name: string) => {
-            const { metadata: m, value } = data.parameters[name],
+            const row = data.parameters[name];
+            if (!row) return null;
+            const { metadata: m, value } = row,
               v = edits[name] ?? value;
             const update = (x: number) => set({ ...edits, [name]: x });
             return (
@@ -103,11 +121,24 @@ export function FirmwareSetup({ data, busy, review }: { data: any; busy: boolean
   );
 }
 
+interface CalibrationSetupData {
+  vehicle: { identity: { firmwareFamily?: string; vehicleKey?: string; componentId?: number } };
+  parameters: Record<string, { value: number }>;
+  calibrations: Array<{ type: string; supported: boolean; reason?: string }>;
+}
+
+interface CompassSpareProps {
+  flightMap: FlightMap;
+  receivers: readonly unknown[];
+  blocked: string;
+  gpsPage?: boolean;
+}
+
 interface CalibrationChoicesProps {
-  setup: Fields;
+  setup: CalibrationSetupData | undefined;
   disabled: boolean;
-  start: any;
-  compassProps: any;
+  start: (type: string, options?: Record<string, unknown>) => void;
+  compassProps: CompassSpareProps;
 }
 
 export function CalibrationChoices({ setup, disabled, start, compassProps }: CalibrationChoicesProps) {
@@ -122,7 +153,7 @@ export function CalibrationChoices({ setup, disabled, start, compassProps }: Cal
           Choose a supported procedure. Follow live firmware prompts and check the final result. Disconnect
           propulsion before bench calibration.
         </p>
-        {setup?.calibrations.map(({ type, supported, reason }: { type: string; supported: any; reason: any }) => {
+        {setup?.calibrations.map(({ type, supported, reason }) => {
           if (type === 'fixed_yaw_compass' && supported)
             return (
               <CompassControls
@@ -144,7 +175,7 @@ export function CalibrationChoices({ setup, disabled, start, compassProps }: Cal
                     <option value={0}>All eligible compasses</option>
                     {[1, 2, 3].map((n) => {
                       const device = setup.parameters['COMPASS_DEV_ID' + (n === 1 ? '' : n)]?.value;
-                      return device > 0 ? (
+                      return (device ?? 0) > 0 ? (
                         <option key={n} value={1 << (n - 1)}>
                           Compass {n} · device {device}
                         </option>
@@ -187,6 +218,12 @@ export function CalibrationChoices({ setup, disabled, start, compassProps }: Cal
           );
         })}
       </Section>
+      <CompatibilityDashboard />
     </div>
   );
+}
+
+/** Task 026: compatibility view generated from the backend hardware database. */
+export function CompatibilityDashboard() {
+  return <CompatibilityDashboardPanel />;
 }

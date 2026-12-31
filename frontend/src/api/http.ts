@@ -1,6 +1,7 @@
 export class ApiError extends Error {
   readonly status: number;
   readonly code?: string;
+  readonly details?: Record<string, unknown>;
 
   constructor(status: number, body: unknown) {
     const data: Record<string, unknown> =
@@ -16,6 +17,8 @@ export class ApiError extends Error {
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.details =
+      data.details && typeof data.details === 'object' ? (data.details as Record<string, unknown>) : undefined;
   }
 }
 

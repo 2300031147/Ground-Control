@@ -28,6 +28,23 @@ export function Terrain({
   const { tiles, config, enabled } = state;
   const [error, report] = useState(''),
     [busy, wait] = useState(false);
+  const savedCtx = state.savedContext as
+    | {
+        datasetRefs?: string[];
+        obstacleSources?: string[];
+        coverageSummary?: string;
+        homeElevationMslM?: number | null;
+      }
+    | undefined;
+  const missingSavedTiles = savedCtx?.datasetRefs?.filter((k) => !(tiles instanceof Map && tiles.has(k))) ?? [];
+  const savedObstaclesMissing = Boolean(savedCtx?.obstacleSources?.length && !state.buildings);
+  const hasTerrainItems = items.some((p) => p.frame === 10 || p.frame === 11);
+  const canConfirmRevalidate =
+    Boolean(state.needsRevalidation) &&
+    !missingSavedTiles.length &&
+    !savedObstaclesMissing &&
+    Boolean(profile.pass) &&
+    Number.isFinite(controllerHome?.altM);
   const samples = profile.samples || [];
   const low = Math.min(...samples.flatMap((s: any) => [s.ground, s.planned, s.target])),
     high = Math.max(...samples.flatMap((s: any) => [s.ground, s.planned, s.target]));
@@ -49,13 +66,40 @@ export function Terrain({
         <span>
           <input
             type="checkbox"
-            disabled={!!state.buildings}
-            checked={enabled || !!state.buildings}
+            disabled={!!state.buildings || hasTerrainItems}
+            checked={enabled || !!state.buildings || hasTerrainItems}
             onChange={(e) => change({ ...state, enabled: e.target.checked })}
           />{' '}
           Require terrain checks for mission upload
+          {hasTerrainItems ? ' (required for terrain-frame waypoints)' : ''}
         </span>
       </label>
+      {savedCtx && (
+        <div className={state.needsRevalidation ? 'warning' : ''} style={{ fontSize: 11, margin: '6px 0' }}>
+          <strong>
+            Saved terrain context {state.needsRevalidation ? '— revalidation required' : '— revalidated'}
+          </strong>
+          <div>
+            Saved tiles: {savedCtx.datasetRefs?.join(', ') || 'None'}
+            {missingSavedTiles.length > 0 && ` · Missing: ${missingSavedTiles.join(', ')}`}
+          </div>
+          <div>
+            Saved home: {savedCtx.homeElevationMslM != null ? `${fmt(savedCtx.homeElevationMslM)} m AMSL` : 'Not set'} ·
+            Saved obstacles: {savedCtx.coverageSummary || 'None'}
+            {savedObstaclesMissing ? ' (reload obstacle dataset to revalidate)' : ''}
+          </div>
+          {state.needsRevalidation && (
+            <button
+              type="button"
+              disabled={!canConfirmRevalidate}
+              onClick={() => change({ ...state, needsRevalidation: false, enabled: true })}
+              style={{ marginTop: 4 }}
+            >
+              Confirm terrain revalidated
+            </button>
+          )}
+        </div>
+      )}
       <p>
         Load local SRTM .hgt tiles. Use the same vertical datum for planned home. Mixed heights convert to
         relative-home metres when applying. Checks sample straight legs and the planned landing orbit. They exclude
@@ -136,6 +180,7 @@ export function Terrain({
         titles={{
           homeM: 'Home AMSL (m)',
           obstacleBufferM: 'Obstacle buffer (m)',
+          turnRadiusM: 'Waypoint turn radius (m)',
           padHeightM: 'Surveyed VTOL pad elevation relative to home (m)',
           clearanceM: 'Minimum clearance (m)',
           intervalM: 'Sample spacing (m)',
@@ -182,6 +227,7 @@ export function Terrain({
           <strong className={profile.pass ? '' : 'warning'}>
             Minimum sampled clearance {fmt(profile.min)} m · {profile.excess} rate violations
           </strong>
+          {profile.obstacleNote && <p className="warning">{profile.obstacleNote}</p>}
           <button
             onClick={() =>
               download(

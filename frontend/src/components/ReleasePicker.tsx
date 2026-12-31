@@ -194,7 +194,13 @@ export function ReleasePicker({
           </>
         )}
       </fieldset>
-      {!local && channel !== 'Stable' && (
+      {!local && selected?.downgradeWarning && (
+        <p role="alert">{selected.downgradeWarning}</p>
+      )}
+      {!local && selected?.publishedAtMs !== undefined && (
+        <p>Published {new Date(selected.publishedAtMs).toLocaleDateString()}</p>
+      )}
+      {!local && channel !== 'Stable' && !selected?.downgradeWarning && (
         <p role="alert">
           {channel === 'Previous'
             ? 'Check parameter compatibility before downgrading.'

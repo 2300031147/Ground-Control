@@ -14,6 +14,8 @@ export interface Release {
   size?: number;
   bytes?: number;
   file?: string;
+  /** Publication timestamp when the upstream catalog provides one (never synthesized). */
+  publishedAtMs?: number;
 }
 const families: Record<string, string> = {
   arducopter: 'Copter',

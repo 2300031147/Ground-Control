@@ -205,6 +205,7 @@ export class ArduPilotAdapter implements FirmwareAdapter {
       case 'simple_accelerometer':
       case 'accelerometer':
       case 'compass':
+      case 'compassmot':
       case 'airspeed':
         return { type, supported: true, requiresControlledHardwareValidation: true };
       case 'gyroscope':

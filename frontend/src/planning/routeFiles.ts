@@ -37,6 +37,37 @@ export function routeDraft(coords: Coord[], defaultM: number) {
     }),
   };
 }
+export interface RouteFileMeta {
+  name?: string;
+  attributes: Record<string, string>;
+  /** Information that cannot be represented in the destination format (Task 071). */
+  losses: string[];
+}
+
+function decodeXmlEntities(v: string): string {
+  return v
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+export function readKmlRoute(text: string): { coords: Coord[]; meta: RouteFileMeta } {
+  const meta: RouteFileMeta = { attributes: {}, losses: [] };
+  // Placemark name + ExtendedData attributes are preserved when present.
+  const nameMatch = /<name>([^<]*)<\/name>/.exec(text);
+  if (nameMatch?.[1]?.trim()) meta.name = decodeXmlEntities(nameMatch[1].trim());
+  for (const m of text.matchAll(/<Data\s+name="([^"]+)"\s*>\s*<value>([^<]*)<\/value>\s*<\/Data>/g))
+    meta.attributes[decodeXmlEntities(m[1]!)] = decodeXmlEntities(m[2]!);
+  for (const m of text.matchAll(/<SimpleData\s+name="([^"]+)"\s*>([^<]*)<\/SimpleData>/g))
+    meta.attributes[decodeXmlEntities(m[1]!)] = decodeXmlEntities(m[2]!);
+  const placemarkCount = (text.match(/<Placemark[\s>]/g) ?? []).length;
+  if (placemarkCount > 1)
+    meta.losses.push('Multiple placemarks were present; only the first geometry is imported as one route.');
+  return { coords: readKml(text), meta };
+}
+
 export function readKml(text: string): Coord[] {
   if (/<!DOCTYPE|<!ENTITY/i.test(text)) throw Error('External XML declarations are unsupported.');
   const doc = new DOMParser().parseFromString(text, 'application/xml');
@@ -111,7 +142,25 @@ export function readShp(bytes: ArrayBuffer): Coord[] {
   }
   return result;
 }
-export function routeExport(items: Waypoint[], home: number, format: 'kml' | 'shp') {
+export function routeExportLosses(meta: RouteFileMeta | undefined, format: 'kml' | 'shp'): string[] {
+  if (!meta) return [];
+  const losses: string[] = [];
+  if (format === 'shp') {
+    const dropped = Object.keys(meta.attributes);
+    if (dropped.length)
+      losses.push('SHP/DBF export preserves only the route name; these attributes are not written: ' + dropped.join(', ') + '.');
+    if (meta.name && meta.name.length > 32)
+      losses.push('Route name exceeds the 32-character DBF field and will be truncated.');
+  }
+  return losses;
+}
+
+export function routeExport(
+  items: Waypoint[],
+  home: number,
+  format: 'kml' | 'shp',
+  meta?: RouteFileMeta,
+) {
   if (items.length < 2 || items.length > 5000) throw Error('Select a route of 2–5000 waypoints.');
   const xyz = items.map((p) => {
     if (p.command !== 16 || ![0, 3, 5, 6].includes(p.frame))
@@ -121,12 +170,25 @@ export function routeExport(items: Waypoint[], home: number, format: 'kml' | 'sh
     check([p.lonDeg, p.latDeg, z]);
     return [p.lonDeg, p.latDeg, z] as const;
   });
-  if (format === 'kml')
+  if (format === 'kml') {
+    const esc = (v: string) =>
+      v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const nameXml = meta?.name ? '<name>' + esc(meta.name) + '</name>' : '';
+    const attrs = meta ? Object.entries(meta.attributes) : [];
+    const extXml = attrs.length
+      ? '<ExtendedData>' +
+        attrs.map(([k, v]) => '<Data name="' + esc(k) + '"><value>' + esc(v) + '</value></Data>').join('') +
+        '</ExtendedData>'
+      : '';
     return (
-      '<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Placemark><LineString><altitudeMode>absolute</altitudeMode><coordinates>' +
+      '<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Placemark>' +
+      nameXml +
+      extXml +
+      '<LineString><altitudeMode>absolute</altitudeMode><coordinates>' +
       xyz.map((p) => p.join(',')).join(' ') +
       '</coordinates></LineString></Placemark></kml>'
     );
+  }
   const n = xyz.length,
     size = 64 + 24 * n;
   const bounds = xyz[0]!.map((_, k) => xyz.map((p) => p[k]!)).map((a) => [Math.min(...a), Math.max(...a)]);
@@ -155,12 +217,29 @@ export function routeExport(items: Waypoint[], home: number, format: 'kml' | 'sh
     shp.setFloat64(164 + 16 * j, y, true);
     shp.setFloat64(172 + 16 * n + 8 * j, z, true);
   });
-  const dbf = new Uint8Array(68);
-  dbf.set([3, 100, 1, 1, 1, 0, 0, 0, 65, 0, 2, 0]);
-  dbf.set(strToU8('ID'), 32);
-  dbf[43] = 78;
-  dbf[48] = 1;
-  dbf.set([13, 32, 49, 26], 64);
+  // DBF III with ID (N) and NAME (C,32) fields so the route name survives
+  // in tools that read the .dbf; other attributes are reported as losses.
+  const dbfFields = [
+    { name: 'ID', type: 78, len: 1 },
+    { name: 'NAME', type: 67, len: 32 },
+  ];
+  const dbfHeaderLen = 32 + 32 * dbfFields.length + 1;
+  const dbfRecordLen = 1 + dbfFields.reduce((sum, f) => sum + f.len, 0);
+  const dbf = new Uint8Array(dbfHeaderLen + dbfRecordLen + 1);
+  dbf.set([3, 100, 1, 1, 1, 0, 0, 0, 65 + dbfHeaderLen, 0, dbfRecordLen, 0]);
+  dbfFields.forEach((f, fi) => {
+    const off = 32 + 32 * fi;
+    dbf.set(strToU8(f.name), off);
+    dbf[off + 11] = f.type;
+    dbf[off + 16] = f.len;
+  });
+  dbf[32 + 32 * dbfFields.length] = 13;
+  const recordOff = dbfHeaderLen;
+  dbf[recordOff] = 32; // not deleted
+  dbf.set(strToU8('1'), recordOff + 1);
+  const routeName = meta?.name ? meta.name.slice(0, 32) : '';
+  dbf.set(strToU8(routeName), recordOff + 2);
+  dbf[dbf.length - 1] = 26;
   const prj =
     'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]';
   return zipSync({

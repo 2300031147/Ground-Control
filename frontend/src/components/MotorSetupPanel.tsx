@@ -29,6 +29,15 @@ export function MotorSetupPanel({
   active,
 }: MotorSetupProps) {
   const canPulse = ready && !active && (quad || !!rows.length) && motorPropsRemoved && !activeMotors.length;
+  const caRev = p('CA_R_REV');
+  const revRotors: number[] = [];
+  if (typeof caRev === 'number' && Number.isFinite(caRev) && caRev > 0) {
+    for (let i = 0; i < 32; i++) if (caRev & (1 << i)) revRotors.push(i + 1);
+  }
+  const bidirHint =
+    revRotors.length > 0 ||
+    (typeof p('DSHOT_BIDIR_EN') === 'number' && (p('DSHOT_BIDIR_EN') ?? 0) > 0) ||
+    typeof p('SERVO_BLH_OTYPE') === 'number';
   return (
     <div className="cal-panel-stack">
       <div className="cal-header-row">
@@ -40,6 +49,28 @@ export function MotorSetupPanel({
           Frame class {p('FRAME_CLASS') ?? '—'} · Type {p('FRAME_TYPE') ?? '—'}
         </span>
       </div>
+      {bidirHint && (
+        <div
+          role="alert"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '8px 12px',
+            borderRadius: 8,
+            background: 'rgba(244, 63, 94, 0.12)',
+            border: '1px solid rgba(244, 63, 94, 0.35)',
+            fontSize: 11.5,
+          }}
+        >
+          <ShieldAlert size={16} color="#F43F5E" />
+          <span>
+            {revRotors.length
+              ? `Reversible motors detected (CA_R_REV rotor(s) ${revRotors.join(', ')}). Verify neutral/stop pulse and remove propellers before pulsing — thrust direction may reverse.`
+              : 'Bidirectional / BLHeli ESC configuration detected (DSHOT_BIDIR_EN / SERVO_BLH_OTYPE). Confirm ESC reversal and stop-pulse settings externally before testing.'}
+          </span>
+        </div>
+      )}
 
       <div className="cal-grid-2">
         <div

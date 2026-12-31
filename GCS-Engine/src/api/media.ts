@@ -42,6 +42,13 @@ export async function media(g: GcsBackendApi, route: string, body: unknown) {
           'SELECT pack,count(*) AS tiles,min(z) AS minZoom,max(z) AS maxZoom,sum(length(data)) AS bytes FROM offline_tiles GROUP BY pack',
         )
         .all();
+    case 'POST maps/list': {
+      // Coordinates only (no bytes): lets the frontend build/export map-pack
+      // manifests and reuse already-downloaded tiles without moving bulk data.
+      return db
+        .prepare('SELECT z,x,y FROM offline_tiles WHERE pack=? ORDER BY z,x,y')
+        .all(z.strictObject({ pack }).parse(body).pack);
+    }
     case 'POST maps/read': {
       const t = tile.parse(body);
       const row = db

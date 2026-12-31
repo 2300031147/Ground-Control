@@ -10,6 +10,7 @@ const mapping = z.strictObject({
     .optional(),
   reverse: z.boolean(),
   deadband: z.number().min(0).max(0.3),
+  curve: z.number().min(0.3).max(3).optional(),
 });
 export const stickConfig = z
   .strictObject({
@@ -71,12 +72,15 @@ export class StickState {
     };
     const normalized = (m: z.infer<typeof mapping>) => {
       const n = calibrated(m);
-      return (Math.sign(n) * Math.max(0, Math.abs(n) - m.deadband)) / (1 - m.deadband);
+      const base = (Math.sign(n) * Math.max(0, Math.abs(n) - m.deadband)) / (1 - m.deadband);
+      const exponent = m.curve ?? 1;
+      return exponent === 1 ? base : Math.sign(base) * Math.pow(Math.abs(base), exponent);
     };
     const pitch = normalized(c.pitch),
       roll = normalized(c.roll),
       yaw = normalized(c.yaw);
-    const throttle = (1 + calibrated(c.throttle)) / 2;
+    const throttleRaw = Math.min(1, Math.max(0, (1 + calibrated(c.throttle)) / 2));
+    const throttle = Math.pow(throttleRaw, c.throttle.curve ?? 1);
     if (!this.engaged && (throttle > 0.05 || Math.max(Math.abs(pitch), Math.abs(roll), Math.abs(yaw)) > 0.1)) {
       this.held = false;
       return;

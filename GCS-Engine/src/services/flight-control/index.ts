@@ -48,8 +48,18 @@ const GotoSchema = z.object({
  * Intentionally separated from MissionDataService (data management) and strictly gated
  * by both AuthorizationContext and SecurityPolicy.allowFlightControlCommands (false by default).
  */
+export interface RedundantGuard {
+  /** Task 089 command de-duplication across redundant links. */
+  claim(vehicleKey: VehicleKey, commandId: string): { claimed: boolean; id: string };
+  /** Release a claim after a rejected or failed command so explicit retries succeed. */
+  release?(vehicleKey: VehicleKey, commandId: string): void;
+  /** Active redundant link for this vehicle, or null to use the session link. */
+  activeLinkId(vehicleKey: VehicleKey): string | null;
+}
+
 export class FlightControlService implements ManagedService {
   public readonly name = 'svc-flight-control';
+  private redundantGuard: RedundantGuard | null = null;
 
   constructor(
     private readonly vehicles: VehicleRegistry,
@@ -60,6 +70,11 @@ export class FlightControlService implements ManagedService {
     private readonly eventBus: TypedEventBus,
     private readonly approveMotor?: (key: VehicleKey, motor: number, percent: number, durationMs: number) => Promise<boolean>,
   ) {}
+
+  /** Wired by the API layer, which owns the RedundantLinkManager (task 089). */
+  setRedundantGuard(guard: RedundantGuard | null): void {
+    this.redundantGuard = guard;
+  }
 
   private assertFlightControlAllowed(vehicleKey: VehicleKey, action: string, auth: AuthorizationContext, motorApproved = false): void {
     this.security.assertAuthorized(auth, action, vehicleKey);
@@ -91,19 +106,64 @@ export class FlightControlService implements ManagedService {
     auth: AuthorizationContext,
     motorApproved = false,
     signal?: AbortSignal,
+    operationId?: string,
   ): Promise<FlightControlResult> {
     this.assertFlightControlAllowed(vehicleKey, action, auth, motorApproved && (command === 209 || command === 310));
     const session = this.vehicles.getSession(vehicleKey);
-    const res = await this.msCommands.execute({
-      vehicleKey,
-      linkId: session.identity.linkId,
-      targetSystem: session.identity.systemId,
-      targetComponent: session.identity.componentId,
-      command,
-      params,
-      idempotent: false,
-      signal,
-    });
+    // Task 089: de-duplicate retransmissions across redundant links/failover
+    // replay without suppressing safety-critical stop/disarm actions or
+    // deliberate retries after unsuccessful commands. When an operationId is
+    // supplied it uniquely identifies a single operation; otherwise the
+    // action+params signature is claimed only while in-flight/accepted and
+    // released immediately on rejection or failure.
+    const safetyCriticalStop = action === 'bench:motor:stop' || action === 'flight:disarm';
+    let claimedId: string | null = null;
+    if (this.redundantGuard && (!safetyCriticalStop || operationId !== undefined)) {
+      const commandId = operationId !== undefined ? `op:${operationId}` : `${action}#${JSON.stringify(params)}`;
+      const claim = this.redundantGuard.claim(vehicleKey, commandId);
+      if (!claim.claimed) {
+        const suppressed: FlightControlResult = {
+          txId: claim.id,
+          vehicleKey,
+          action,
+          accepted: false,
+          resultCode: -1,
+          resultName: 'DUPLICATE_SUPPRESSED',
+          message: `${action} already sent within the de-duplication window; not resent on another link`,
+        };
+        this.repos.appendAudit({
+          action,
+          vehicleKey,
+          actor: auth.actor,
+          authorized: true,
+          outcome: 'duplicate_suppressed',
+          details: { command, commandId },
+          createdAtMs: Date.now(),
+        });
+        return suppressed;
+      }
+      claimedId = commandId;
+    }
+    const activeLinkId = this.redundantGuard?.activeLinkId(vehicleKey) ?? null;
+    let res: Awaited<ReturnType<CommandMicroservice['execute']>>;
+    try {
+      res = await this.msCommands.execute({
+        vehicleKey,
+        linkId: activeLinkId ?? session.identity.linkId,
+        targetSystem: session.identity.systemId,
+        targetComponent: session.identity.componentId,
+        command,
+        params,
+        idempotent: false,
+        signal,
+      });
+    } catch (err) {
+      if (claimedId && operationId === undefined) this.redundantGuard?.release?.(vehicleKey, claimedId);
+      throw err;
+    }
+    if (!res.accepted && claimedId && operationId === undefined) {
+      this.redundantGuard?.release?.(vehicleKey, claimedId);
+    }
 
     const outcome: FlightControlResult = {
       txId: res.txId,
@@ -476,6 +536,57 @@ export class FlightControlService implements ManagedService {
       [-1, 1, 0, Number.NaN, latDeg, lonDeg, altM],
       auth,
     );
+  }
+
+  /**
+   * PX4 Follow Me target stream point (task 053): sends one FOLLOW_TARGET
+   * message (fields per the repo's generated MAVLink definitions) carrying
+   * only position. The caller streams this at ~1 Hz with fresh operator
+   * fixes; stale or future timestamps are rejected here as well as in the UI.
+   */
+  async followTarget(
+    vehicleKey: VehicleKey,
+    latDeg: number,
+    lonDeg: number,
+    altM: number,
+    timestampMs: number,
+    auth: AuthorizationContext,
+  ): Promise<{ sent: true }> {
+    if (
+      !Number.isFinite(latDeg) || Math.abs(latDeg) > 90 ||
+      !Number.isFinite(lonDeg) || Math.abs(lonDeg) > 180 ||
+      !Number.isFinite(altM) || altM < -500 || altM > 20000
+    ) throw new GcsError('VALIDATION_ERROR', 'Invalid follow-target coordinates');
+    const now = Date.now();
+    if (!Number.isFinite(timestampMs) || timestampMs > now + 1000 || now - timestampMs > 5000)
+      throw new GcsError('VALIDATION_ERROR', 'Follow target requires a fresh operator fix timestamp (within 5 s)');
+    this.assertFlightControlAllowed(vehicleKey, 'flight:follow-target', auth);
+    const session = this.vehicles.getSession(vehicleKey);
+    if (session.identity.firmwareFamily !== 'px4')
+      throw new GcsError('PRECONDITION_FAILED', 'FOLLOW_TARGET streaming is only supported for PX4 vehicles');
+    await this.router.sendMessage(session.identity.linkId, 'FOLLOW_TARGET', {
+      timestamp: Math.floor(timestampMs),
+      custom_state: 0,
+      lat: Math.round(latDeg * 1e7),
+      lon: Math.round(lonDeg * 1e7),
+      alt: altM,
+      vel: [0, 0, 0],
+      acc: [0, 0, 0],
+      attitude_q: [0, 0, 0, 0],
+      rates: [0, 0, 0],
+      position_cov: [0, 0, 0],
+      est_capabilities: 1, // FOLLOW_TARGET_CAP_FLAGS_POS only
+    });
+    this.repos.appendAudit({
+      action: 'flight:follow-target',
+      vehicleKey,
+      actor: auth.actor,
+      authorized: true,
+      outcome: 'sent',
+      details: { latDeg, lonDeg, altM, timestampMs },
+      createdAtMs: now,
+    });
+    return { sent: true };
   }
 
   getHealth(): ServiceHealth {

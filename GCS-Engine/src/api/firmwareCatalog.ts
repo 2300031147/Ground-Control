@@ -4,6 +4,10 @@ import { Worker } from 'node:worker_threads';
 import { z } from 'zod';
 import { GcsError } from '../models/index.js';
 import { parseFirmwareImage } from '../services/firmware-flash/index.js';
+import {
+  normalizeHistoricalReleaseMetadata,
+  type NormalizedHistoricalRelease,
+} from '../services/firmware-flash/catalog-history.js';
 import { download, verifiedReleaseAsset } from './downloads.js';
 import type { Release } from './manifest.js';
 import px4 from './px4Targets.json' with { type: 'json' };
@@ -17,25 +21,27 @@ const releaseKey = (r: Release) =>
     .digest('hex');
 const cache = new Map<string, { expires: number; data: Promise<Release[]> }>();
 
-async function ardupilot(): Promise<Release[]> {
+async function ardupilot(): Promise<Array<Release & NormalizedHistoricalRelease>> {
   const bytes = await download('https://firmware.ardupilot.org/manifest.json.gz', 16 * 1024 * 1024);
   const worker = new Worker(
     new URL(import.meta.url.endsWith('.ts') ? './manifest.ts' : './manifest.js', import.meta.url),
     { workerData: { kind: 'ap-manifest', bytes } },
   );
-  return new Promise((resolve, reject) => {
+  const entries = await new Promise<Release[]>((resolve, reject) => {
     worker.once('message', resolve);
     worker.once('error', reject);
     worker.once('exit', (code) => reject(Error('Catalog worker stopped (' + code + ')')));
   });
+  return entries.map((entry) => normalizeHistoricalReleaseMetadata(entry));
 }
-export function px4Releases(data: unknown): Release[] {
+export function px4Releases(data: unknown): Array<Release & NormalizedHistoricalRelease> {
   const rows = z
     .array(
       z.object({
         tag_name: z.string(),
         draft: z.boolean(),
         prerelease: z.boolean(),
+        published_at: z.string().nullish(),
         assets: z.array(z.object({ name: z.string(), size: z.number(), digest: z.string().nullish() })),
       }),
     )
@@ -43,7 +49,7 @@ export function px4Releases(data: unknown): Release[] {
   const stable = rows
     .filter((r) => !r.draft && !r.prerelease && /^v\d+\.\d+\.\d+$/.test(r.tag_name))
     .sort((a, b) => b.tag_name.localeCompare(a.tag_name, 'en', { numeric: true }))[0];
-  const results: Release[] = [];
+  const results: Array<Release & NormalizedHistoricalRelease> = [];
   const mapping: Record<string, number> = px4.targets;
   for (const row of rows) {
     if (row.draft || !(row.prerelease ? /^v\d+\.\d+\.\d+-(beta|rc)\d+$/ : /^v\d+\.\d+\.\d+$/).test(row.tag_name))
@@ -60,31 +66,37 @@ export function px4Releases(data: unknown): Release[] {
       )
         continue;
       const model = file.replace(/_default\.px4$/, '');
-      results.push({
-        stack: 'px4',
-        boardId,
-        model,
-        family: 'PX4',
-        file,
-        version: row.tag_name,
-        channel: row.prerelease ? 'Beta' : row === stable ? 'Stable' : 'Previous',
-        sha256: asset.digest.slice(7),
-        bytes: asset.size,
-        url: 'https://github.com/PX4/PX4-Autopilot/releases/download/' + row.tag_name + '/' + file,
-      });
+      const publishedMs = row.published_at ? Date.parse(row.published_at) : NaN;
+      results.push(
+        normalizeHistoricalReleaseMetadata({
+          stack: 'px4',
+          boardId,
+          model,
+          family: 'PX4',
+          file,
+          version: row.tag_name,
+          ...(Number.isFinite(publishedMs) ? { publishedAtMs: publishedMs } : {}),
+          channel: row.prerelease ? 'Beta' : row === stable ? 'Stable' : 'Previous',
+          sha256: asset.digest.slice(7),
+          bytes: asset.size,
+          url: 'https://github.com/PX4/PX4-Autopilot/releases/download/' + row.tag_name + '/' + file,
+        }),
+      );
     }
   }
   for (const [file, boardId] of Object.entries(mapping)) {
-    results.push({
-      stack: 'px4',
-      boardId,
-      model: file.replace(/_default\.px4$/, ''),
-      family: 'PX4',
-      file,
-      version: 'main',
-      channel: 'Development',
-      url: 'https://px4-travis.s3.amazonaws.com/Firmware/master/' + file,
-    });
+    results.push(
+      normalizeHistoricalReleaseMetadata({
+        stack: 'px4',
+        boardId,
+        model: file.replace(/_default\.px4$/, ''),
+        family: 'PX4',
+        file,
+        version: 'main',
+        channel: 'Development',
+        url: 'https://px4-travis.s3.amazonaws.com/Firmware/master/' + file,
+      }),
+    );
   }
   return results;
 }
@@ -141,15 +153,36 @@ async function catalog(stack: Release['stack']) {
   }
 }
 export async function listFirmware(body: unknown) {
-  if (body && typeof body === 'object' && 'stack' in body && body.stack === 'radiolink') return listRadioLink(body);
+  if (body && typeof body === 'object' && 'stack' in body && body.stack === 'radiolink') {
+    return {
+      releases: listRadioLink(body).releases.map((entry) => {
+        const { stack: _stack, ...normalized } = normalizeHistoricalReleaseMetadata({
+          ...entry,
+          stack: 'ardupilot',
+        });
+        return normalized;
+      }),
+    };
+  }
   const { stack, boardId, refresh } = request.extend({ refresh: z.boolean().optional() }).parse(body);
   const existing = cache.get(stack);
   if (refresh && existing && existing.expires - Date.now() < 14 * 60000) cache.delete(stack);
   const entries = (await catalog(stack)).filter((r) => r.boardId === boardId);
   return {
     releases: entries.map((entry) => {
-      const { model, family, channel, version, size } = entry;
-      return { model, family, channel, version, size, id: releaseKey(entry) };
+      const normalized = normalizeHistoricalReleaseMetadata(entry);
+      const { model, family, channel, version, size, publishedAtMs, isDowngrade, downgradeWarning } = normalized;
+      return {
+        model,
+        family,
+        channel,
+        version,
+        size,
+        id: releaseKey(entry),
+        ...(publishedAtMs !== undefined ? { publishedAtMs } : {}),
+        isDowngrade,
+        downgradeWarning,
+      };
     }),
   };
 }

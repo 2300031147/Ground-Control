@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { auth, vehicle } from './Tools.tsx';
+import { auth } from './Tools.tsx';
 import { gcsApi } from '../api/gcsClient.ts';
-import { gamepadSample, type Mapping, type Range } from '../planning/gamepad.ts';
+import { joystickService } from '../api/joystickService.ts';
+import type { Mapping, Range } from '../planning/gamepad.ts';
 
 export function GamepadInput({ id, mapping }: { id: string; mapping: Mapping }) {
   const [index, choose] = useState(0),
@@ -9,7 +10,9 @@ export function GamepadInput({ id, mapping }: { id: string; mapping: Mapping }) 
   const [ranges, setRanges] = useState<Range[]>([]);
   const [capture, calibrate] = useState(false),
     [error, report] = useState('');
-  const [live, enable] = useState<{ firstSeen: number; device: string } | null>(null);
+  const [jsState, setJsState] = useState(joystickService.getState());
+  const live = jsState.running && jsState.vehicleKey === id ? jsState : null;
+  useEffect(() => joystickService.subscribe(setJsState), []);
   const pad = pads.find((p) => p.index === index);
   useEffect(() => {
     const timer = setInterval(
@@ -19,7 +22,12 @@ export function GamepadInput({ id, mapping }: { id: string; mapping: Mapping }) 
     return () => clearInterval(timer);
   }, []);
   useEffect(() => {
-    enable(null);
+    joystickService.setTarget(id);
+  }, [id]);
+  useEffect(() => {
+    if (joystickService.getState().running) joystickService.stop('configuration-changed');
+  }, [index, pad?.id, mapping]);
+  useEffect(() => {
     calibrate(false);
     setRanges([]);
   }, [id, index, pad?.id, mapping]);
@@ -33,47 +41,6 @@ export function GamepadInput({ id, mapping }: { id: string; mapping: Mapping }) 
         })),
       );
   }, [capture, pad, pads]);
-  useEffect(() => {
-    if (!live) return;
-    let stopped = false,
-      busy = false;
-    const stop = () => {
-      stopped = true;
-      enable(null);
-    };
-    const timer = setInterval(async () => {
-      if (stopped) return;
-      const device = navigator.getGamepads()[index];
-      try {
-        if (!device || device.id !== live.device || document.hidden || !document.hasFocus())
-          throw Error('Gamepad unavailable');
-        const axes = gamepadSample(device, mapping, ranges);
-        if (busy) return;
-        busy = true;
-        await vehicle(id, 'joystick', {
-          ...axes,
-          deadman: true,
-          sampleMs: Date.now(),
-          firstSeenAtMs: live.firstSeen,
-          auth,
-        });
-        busy = false;
-      } catch (e) {
-        stop();
-        report(String(e));
-      }
-    }, 50);
-    window.addEventListener('blur', stop);
-    window.addEventListener('gamepaddisconnected', stop);
-    document.addEventListener('visibilitychange', stop);
-    return () => {
-      stopped = true;
-      clearInterval(timer);
-      window.removeEventListener('blur', stop);
-      window.removeEventListener('gamepaddisconnected', stop);
-      document.removeEventListener('visibilitychange', stop);
-    };
-  }, [live, id, mapping, index, ranges]);
   async function start() {
     try {
       if (!pad) return;
@@ -90,13 +57,16 @@ export function GamepadInput({ id, mapping }: { id: string; mapping: Mapping }) 
         )
       )
         return;
-      const current = navigator.getGamepads()[index];
-      if (!current || current.id !== pad.id) throw Error('Gamepad changed');
-      const a = gamepadSample(current, mapping, ranges);
-      if (a.throttle > 0.05 || Math.max(Math.abs(a.roll), Math.abs(a.pitch), Math.abs(a.yaw)) > 0.1)
-        throw Error('Center sticks and lower throttle');
       report('');
-      enable({ firstSeen: controller.firstSeenAtMs, device: pad.id });
+      joystickService.start({
+        vehicleKey: id,
+        firstSeenAtMs: controller.firstSeenAtMs,
+        deviceIndex: index,
+        deviceId: pad.id,
+        mapping,
+        ranges,
+        auth,
+      });
     } catch (e) {
       report(String(e));
     }
@@ -132,10 +102,14 @@ export function GamepadInput({ id, mapping }: { id: string; mapping: Mapping }) 
       <button disabled={!pad || !ranges.length || capture || !!live} onClick={start}>
         Enable gamepad
       </button>
-      <button disabled={!live} onClick={() => enable(null)}>
+      <button disabled={!live} onClick={() => joystickService.stop('operator')}>
         Stop gamepad
       </button>
-      <p role="status">{live ? 'Live · release deadman to stop input' : error || 'Stopped'}</p>
+      <p role="status">
+        {live
+          ? 'Live · release deadman to stop input'
+          : error || (jsState.stopReason === 'error' && jsState.lastError ? jsState.lastError : 'Stopped')}
+      </p>
     </fieldset>
   );
 }

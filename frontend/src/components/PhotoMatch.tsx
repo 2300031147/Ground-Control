@@ -68,8 +68,9 @@ export function PhotoMatch() {
               log.size > 256 * 1024 * 1024
             )
               throw Error('Check offset. Select up to 120 MB of photos and a log up to 256 MB.');
-            const fixes = trackFromTlog(await log.arrayBuffer()),
-              photos = [];
+            const fixes = trackFromTlog(await log.arrayBuffer());
+            const photos: Array<{ name: string; utcMs: number }> = [];
+            const missingTimestamp = new Set<string>();
             if (new Set(files.map((f) => f.name)).size !== files.length) throw Error('Duplicate photo names');
             for (const file of files) {
               try {
@@ -78,10 +79,10 @@ export function PhotoMatch() {
                   utcMs: photoTime(atob(await base64(file))) + Math.round(offset * 1000),
                 });
               } catch {
-                photos.push({ name: file.name, utcMs: 0 });
+                missingTimestamp.add(file.name);
               }
             }
-            const matches: Match[] = [];
+            const matches: Match[] = [...missingTimestamp].map((name) => ({ name, matched: false }));
             for (let i = 0; i < photos.length; i += 200) {
               const group = photos.slice(i, i + 200),
                 times = group.map((p) => p.utcMs);

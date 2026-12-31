@@ -167,12 +167,38 @@ export const gcsApi = {
 
   supportedCalibrations: (key: string) =>
     apiFetch(`/api/vehicles/${encodeURIComponent(key)}/calibration/supported`),
-  startCalibration: (key: string, type: string, actor = getActiveActor()) =>
+  startCalibration: (
+    key: string,
+    type: string,
+    actor = getActiveActor(),
+    options?: { motorsAuthorized?: boolean; propellersRemoved?: boolean },
+  ) =>
     apiFetch(`/api/vehicles/${encodeURIComponent(key)}/calibration/start`, {
       method: 'POST',
-      body: JSON.stringify({ type, auth: { authorized: true, actor } }),
+      body: JSON.stringify({ type, auth: { authorized: true, actor }, ...options }),
     }),
   getCalibrationSession: (sessionId: string) => apiFetch(`/api/calibration/${encodeURIComponent(sessionId)}`),
+  listFiles: (key: string, path: string) =>
+    apiFetch(`/api/vehicles/${encodeURIComponent(key)}/files?path=${encodeURIComponent(path)}`),
+  downloadFile: (key: string, path: string) =>
+    apiFetch(`/api/vehicles/${encodeURIComponent(key)}/files/download?path=${encodeURIComponent(path)}`),
+  fileCrc: (key: string, path: string) =>
+    apiFetch(`/api/vehicles/${encodeURIComponent(key)}/files/crc?path=${encodeURIComponent(path)}`),
+  uploadFile: (key: string, path: string, base64: string, actor = getActiveActor()) =>
+    apiFetch(`/api/vehicles/${encodeURIComponent(key)}/files/upload`, {
+      method: 'POST',
+      body: JSON.stringify({ auth: { authorized: true, actor }, path, base64 }),
+    }),
+  removeFile: (key: string, path: string, actor = getActiveActor()) =>
+    apiFetch(`/api/vehicles/${encodeURIComponent(key)}/files/remove`, {
+      method: 'POST',
+      body: JSON.stringify({ auth: { authorized: true, actor }, path }),
+    }),
+  createDirectory: (key: string, path: string, actor = getActiveActor()) =>
+    apiFetch(`/api/vehicles/${encodeURIComponent(key)}/files/mkdir`, {
+      method: 'POST',
+      body: JSON.stringify({ auth: { authorized: true, actor }, path }),
+    }),
   confirmCalibration: (sessionId: string, action: unknown) =>
     apiFetch(`/api/calibration/${encodeURIComponent(sessionId)}/confirm`, {
       method: 'POST',

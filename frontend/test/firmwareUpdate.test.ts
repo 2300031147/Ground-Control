@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isStartupConfirmedStatus, optionsFor, parseFirmwareVerificationResponse, rebootStatus, verificationAttemptKey, type Installed } from '../src/planning/firmwareUpdate.ts';
+import { optionsFor, parseFirmwareVerificationResponse, rebootStatus, verificationAttemptKey, type Installed } from '../src/planning/firmwareUpdate.ts';
 import type { Vehicle } from '../src/contracts.ts';
 test('matching requires a fresh controller on the same USB serial and firmware stack', () => {
   const installed: Installed = {
@@ -43,8 +43,8 @@ test('matching requires a fresh controller on the same USB serial and firmware s
   assert.equal(status({ ...vehicle, firstSeenAtMs: 180 }), null);
   assert.equal(status(vehicle, 'other'), null);
   assert.equal(status(vehicle, 'N', true), null);
-  assert.match(status(vehicle)!, /confirmed/);
-  assert.match(status({...vehicle, identity:{...vehicle.identity, mavType:2}})!, /Vehicle mismatch/);
+  assert.match(status(vehicle)!.message, /confirmed/);
+  assert.match(status({...vehicle, identity:{...vehicle.identity, mavType:2}})!.message, /Vehicle mismatch/);
   // RadioLink legacy four-component package identity (Prompt 17): the
   // full version is preserved; build-less telemetry confirms series only.
   installed.image.version = '4.3.7.6';
@@ -52,12 +52,12 @@ test('matching requires a fresh controller on the same USB serial and firmware s
     ...vehicle,
     identity: { ...vehicle.identity, firmwareVersion: { major: 4, minor: 3, patch: 7, formatted: '4.3.7', releaseType: 'official' } },
   };
-  assert.match(status(legacyVehicle)!, /Release series matches.*Exact build unconfirmed/);
+  assert.match(status(legacyVehicle)!.message, /Release series matches.*Exact build unconfirmed/);
   installed.image.version = '4.7.3-beta1';
-  assert.match(status({...vehicle, identity:{...vehicle.identity, mavType:0}})!, /unavailable/);
-  assert.match(status({...vehicle, identity:{...vehicle.identity, hardware:{apjBoardId:56}}})!, /differs/);
+  assert.match(status({...vehicle, identity:{...vehicle.identity, mavType:0}})!.message, /unavailable/);
+  assert.match(status({...vehicle, identity:{...vehicle.identity, hardware:{apjBoardId:56}}})!.message, /differs/);
   installed.image.version = '4.7.3-beta1';
-  assert.match(status(vehicle)!, /mismatch/);
+  assert.match(status(vehicle)!.message, /mismatch/);
   // Numbered prereleases use the backend's shared normalization: exact
   // build (with or without dash / with separators) confirms; a different
   // build number is series-only.
@@ -65,19 +65,19 @@ test('matching requires a fresh controller on the same USB serial and firmware s
     ...vehicle,
     identity: { ...vehicle.identity, firmwareVersion: { major: 4, minor: 7, patch: 3, formatted, releaseType: 'beta' } },
   });
-  assert.match(status(betaVehicle('4.7.3-beta1'))!, /Running version confirmed/);
-  assert.match(status(betaVehicle('4.7.3beta1'))!, /Running version confirmed/);
-  assert.match(status(betaVehicle('4.7.3-beta.1'))!, /Running version confirmed/);
-  assert.match(status(betaVehicle('4.7.3-beta2'))!, /Release series matches/);
+  assert.match(status(betaVehicle('4.7.3-beta1'))!.message, /Running version confirmed/);
+  assert.match(status(betaVehicle('4.7.3beta1'))!.message, /Running version confirmed/);
+  assert.match(status(betaVehicle('4.7.3-beta.1'))!.message, /Running version confirmed/);
+  assert.match(status(betaVehicle('4.7.3-beta2'))!.message, /Release series matches/);
   installed.image.version = '4.7.2';
-  assert.match(status(vehicle)!, /mismatch/);
+  assert.match(status(vehicle)!.message, /mismatch/);
   const radioLink = { ...installed, image: { ...installed.image, boardId: 3, version: '4.7.3',
     model: 'CrossFlight', channel: 'RadioLink' } };
   const ports = [{ radio: false, linkId: 'new', path: 'COM8' }];
   const ce = { path: 'COM8', serialNumber:'N', vendorId: '8836', productId: '1717', friendlyName: 'CrossFlight-CE' };
-  assert.match(rebootStatus(radioLink, [ce], ports, [vehicle])!, /model differs/);
+  assert.match(rebootStatus(radioLink, [ce], ports, [vehicle])!.message, /model differs/);
   radioLink.image.model = 'CrossFlight-CE';
-  assert.match(rebootStatus(radioLink, [ce], ports, [vehicle])!, /confirmed/);
+  assert.match(rebootStatus(radioLink, [ce], ports, [vehicle])!.message, /confirmed/);
 
   // DFU recoveries require board-ID evidence (structured recoveryKind and
   // generated 'DFU …' channels alike): a version match without a reported
@@ -86,13 +86,13 @@ test('matching requires a fresh controller on the same USB serial and firmware s
     ...installed,
     image: { ...installed.image, version: '4.7.3', boardId: 1009, channel: 'DFU multi-region', recoveryKind: 'dfu-multi-region' },
   };
-  assert.match(rebootStatus(dfuInstalled, [{ path: 'COM8', serialNumber: 'N', vendorId: 'fff0' }], ports, [vehicle])!,
+  assert.match(rebootStatus(dfuInstalled, [{ path: 'COM8', serialNumber: 'N', vendorId: 'fff0' }], ports, [vehicle])!.message,
     /Board ID unavailable, so recovery remains unconfirmed/);
   const withBoard = {
     ...vehicle,
     identity: { ...vehicle.identity, hardware: { apjBoardId: 1009 } },
   };
-  assert.match(rebootStatus(dfuInstalled, [{ path: 'COM8', serialNumber: 'N', vendorId: 'fff0' }], ports, [withBoard])!,
+  assert.match(rebootStatus(dfuInstalled, [{ path: 'COM8', serialNumber: 'N', vendorId: 'fff0' }], ports, [withBoard])!.message,
     /Running version confirmed/);
 
   // PX4 DFU recovery needs the PX4 board ID (px4BoardId), not apjBoardId:
@@ -111,13 +111,13 @@ test('matching requires a fresh controller on the same USB serial and firmware s
       hardware: {},
     },
   };
-  assert.match(rebootStatus(px4Installed, [{ path: 'COM8', serialNumber: 'N', vendorId: 'fff0' }], ports, [px4Vehicle] as any)!,
+  assert.match(rebootStatus(px4Installed, [{ path: 'COM8', serialNumber: 'N', vendorId: 'fff0' }], ports, [px4Vehicle] as any)!.message,
     /Board ID unavailable, so recovery remains unconfirmed/);
   const px4WithBoard = { ...px4Vehicle, identity: { ...px4Vehicle.identity, hardware: { px4BoardId: 50 } } };
-  assert.match(rebootStatus(px4Installed, [{ path: 'COM8', serialNumber: 'N', vendorId: 'fff0' }], ports, [px4WithBoard] as any)!,
+  assert.match(rebootStatus(px4Installed, [{ path: 'COM8', serialNumber: 'N', vendorId: 'fff0' }], ports, [px4WithBoard] as any)!.message,
     /Running version confirmed/);
   const px4WrongBoard = { ...px4Vehicle, identity: { ...px4Vehicle.identity, hardware: { px4BoardId: 140 } } };
-  assert.match(rebootStatus(px4Installed, [{ path: 'COM8', serialNumber: 'N', vendorId: 'fff0' }], ports, [px4WrongBoard] as any)!,
+  assert.match(rebootStatus(px4Installed, [{ path: 'COM8', serialNumber: 'N', vendorId: 'fff0' }], ports, [px4WrongBoard] as any)!.message,
     /Controller identity differs after restart/);
 });
 test('a shared board ID does not preselect a variant or an unrelated family', () => {
@@ -144,8 +144,8 @@ test('rebootStatus never silently picks one of two controllers sharing a serial 
     { path: 'COM9', serialNumber: 'N', vendorId: 'fff0' },
   ];
   const msg = rebootStatus(installedAny, dupDevices as any, [{ radio: false, linkId: 'new', path: 'COM8' }], [] as any);
-  assert.match(msg!, /Multiple controllers report a recorded USB serial number/);
-  assert.match(msg!, /exact USB port/);
+  assert.match(msg!.message, /Multiple controllers report a recorded USB serial number/);
+  assert.match(msg!.message, /exact USB port/);
 });
 
 test('rebootStatus skips unspecified family/board expectations instead of mismatching', () => {
@@ -176,24 +176,58 @@ test('rebootStatus skips unspecified family/board expectations instead of mismat
   const ports = [{ radio: false, linkId: 'new', path: 'COM8' }];
   const devices = [{ path: 'COM8', serialNumber: 'N', vendorId: 'fff0' }];
   const unknown = rebootStatus(base, devices, ports, [vehicle])!;
-  assert.match(unknown, /no release number to compare/);
-  assert.equal(isStartupConfirmedStatus(unknown), false);
+  assert.match(unknown.message, /no release number to compare/);
+  assert.equal(unknown.kind, 'unconfirmed');
   // With a known version (family/board still unspecified), version+stack+serial confirm.
   const versioned = { ...base, image: { ...base.image, version: '4.7.3' } };
   const confirmed = rebootStatus(versioned, devices, ports, [vehicle])!;
-  assert.match(confirmed, /Running version confirmed/);
-  assert.equal(isStartupConfirmedStatus(confirmed), true);
+  assert.match(confirmed.message, /Running version confirmed/);
+  assert.equal(confirmed.kind, 'confirmed-exact');
 });
 
-test('isStartupConfirmedStatus accepts only the fully-confirmed reboot outcome', () => {
-  assert.equal(isStartupConfirmedStatus('Running version confirmed · 4.7.3-official'), true);
-  assert.equal(isStartupConfirmedStatus('Running version confirmed · 4.7.3-official. Board ID unavailable after restart.'), true);
-  assert.equal(isStartupConfirmedStatus('Release series matches · 4.7.3-official. Exact build unconfirmed.'), false);
-  assert.equal(isStartupConfirmedStatus('Telemetry received. Board ID unavailable, so recovery remains unconfirmed.'), false);
-  assert.equal(isStartupConfirmedStatus('Version mismatch. Controller reports 4.6.0 instead of 4.7.3.'), false);
-  assert.equal(isStartupConfirmedStatus('Reconnected · 4.7.3-official. This package has no release number to compare.'), false);
-  assert.equal(isStartupConfirmedStatus(null), false);
-  assert.equal(isStartupConfirmedStatus(undefined), false);
+test('rebootStatus kinds distinguish confirmed-exact, series-only and unconfirmed', () => {
+  const baseInstalled: Installed = {
+    started: 200,
+    serial: 'N',
+    image: {
+      boardId: 0, version: '4.7.3', stack: 'ardupilot', model: 'Nora',
+      imageSize: 44, channel: 'Stable', family: '', integrity: 'checked', sha256: 'a'.repeat(64),
+    },
+  };
+  const vehicle = {
+    armed: false,
+    heartbeatAgeMs: 100,
+    connectionStatus: 'connected',
+    firstSeenAtMs: 200,
+    identity: {
+      componentId: 1,
+      linkId: 'new',
+      firmwareFamily: 'ardupilot',
+      firmwareVersion: { major: 4, minor: 7, patch: 3, formatted: '4.7.3-official', releaseType: 'official' },
+    },
+  } as any;
+  const ports = [{ radio: false, linkId: 'new', path: 'COM8' }];
+  const devices = [{ path: 'COM8', serialNumber: 'N', vendorId: 'fff0' }];
+  const exact = rebootStatus(baseInstalled, devices, ports, [vehicle])!;
+  assert.equal(exact.kind, 'confirmed-exact');
+  assert.match(exact.message, /Running version confirmed/);
+  const beta = { ...baseInstalled, image: { ...baseInstalled.image, version: '4.7.3-beta1' } };
+  const betaVehicle = {
+    ...vehicle,
+    identity: {
+      ...vehicle.identity,
+      firmwareVersion: { major: 4, minor: 7, patch: 3, formatted: '4.7.3-beta2', releaseType: 'beta' },
+    },
+  };
+  assert.equal(rebootStatus(beta, devices, ports, [betaVehicle])!.kind, 'series-only');
+  const mismatch = { ...baseInstalled, image: { ...baseInstalled.image, version: '4.7.4' } };
+  assert.equal(rebootStatus(mismatch, devices, ports, [vehicle])!.kind, 'unconfirmed');
+  // Explicit dfu marker (no recoveryKind, no channel prefix) still requires
+  // board evidence, decided by the typed flag rather than display text.
+  const dfuOnly = { ...baseInstalled, image: { ...baseInstalled.image, dfu: true } };
+  const dfuStatus = rebootStatus(dfuOnly, devices, ports, [vehicle])!;
+  assert.equal(dfuStatus.kind, 'unconfirmed');
+  assert.match(dfuStatus.message, /Board ID unavailable, so recovery remains unconfirmed/);
 });
 
 test('parseFirmwareVerificationResponse preserves structured backend outcomes', () => {

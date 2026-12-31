@@ -1,6 +1,9 @@
-import type { Fields } from '../contracts.ts';
 import React, { useEffect, useRef, useState } from 'react';
-import { DfuTransport, applicationPlan, digest, type Restart } from '../planning/dfuse.ts';
+import {
+  DfuTransport, applicationPlan, digest,
+  type Restart,
+} from '../planning/dfuse.ts';
+import { parseDfuSeReport } from '../planning/firmwareContracts.ts';
 import {
   buildMultiRegionPlan,
   detectDfuStorageLayout,
@@ -18,168 +21,35 @@ import {
   type MultiRegionPayload,
   type PlannedRegion,
   type RecoveryMethodSelection,
-  type ReservedRange,
 } from '../planning/storageRecovery.ts';
 import { station, useTask, base64 } from './Tools.tsx';
 import { post } from './ReleasePicker.tsx';
 import { saveBytes } from '../api/browserFiles.ts';
-import { compatibleLibraryQuery } from '../planning/firmwareLibrary.ts';
 import {
-  DFU_VEHICLE_TYPES, effectiveDfuVehicleType, normalizeDfuVehicleType,
+  DFU_VEHICLE_TYPES, effectiveDfuVehicleType,
 } from '../planning/dfuVehicleType.ts';
 import { postMandatory } from '../planning/installSessionPersistence.ts';
-
-/**
- * Associate a raw .dfu/.hex package with verified library metadata by exact
- * SHA-256: when the identical bytes are in the offline library, its recorded
- * version is trustworthy enough to carry into the install session and
- * verification. Raw containers themselves carry no version.
- */
-async function libraryVersionForSha(
-  stack: string,
-  boardId: number | undefined,
-  sha256: string,
-): Promise<{ version?: string; libraryPackageId?: string; vehicleType?: string } | undefined> {
-  try {
-    const query = compatibleLibraryQuery({
-      stack,
-      target: 'unknown',
-      ...(boardId !== undefined ? { boardId } : {}),
-    });
-    const res = await station(`firmware/library/compatible?${query}`) as any;
-    const matches = (res?.packages ?? []).filter(
-      (p: any) => p.sha256?.toLowerCase() === sha256.toLowerCase(),
-    );
-    // Identical bytes under several records (Prompt 10): claim an identity
-    // only when every sha match records the same version/target/type —
-    // never guess the first match's provenance for the install session.
-    if (!matches.length) return undefined;
-    const identities = new Set(matches.map((p: any) =>
-      `${p.target ?? ''}|${p.version ?? ''}|${normalizeDfuVehicleType(p.vehicleType) ?? ''}`));
-    if (identities.size > 1) return undefined;
-    const pkg = matches[0];
-    const vehicleType = normalizeDfuVehicleType(pkg?.vehicleType);
-    return pkg ? { version: pkg.version, libraryPackageId: pkg.packageId, ...(vehicleType ? { vehicleType } : {}) } : undefined;
-  } catch {
-    return undefined;
-  }
-}
 import { restartNotice, type Stack } from '../planning/firmwareUpdate.ts';
 import { PostInstallVerification } from './PostInstallVerification.tsx';
 import { persistFirmwareBackup, verifyPersistedFirmwareBackup } from '../planning/backupStore.ts';
+import {
+  connect, connectMultiRegion, effectiveReserved, fmtHex, isolated, libraryVersionForSha,
+  type DfuConnectDevice, type DfuStage,
+} from './firmware/dfuDeviceSession.ts';
 
-/**
- * Effective flash protection for multi-region recovery: the mandatory
- * floor from the verified hardware profile for the detected layout, plus
- * any operator-added reservation. Manual settings can only add protection;
- * they can never weaken or remove the mandatory floor.
- */
-function effectiveReserved(
-  detection: DfuStorageDetection,
-  extraKiB: number,
-  selection?: BoardSelection,
-): { reserved: ReservedRange[]; mandatory: MandatoryFlashProtection | null; error?: string; candidates: BoardFlashProfile[] } {
-  const m = mandatoryFlashProtection(detection, selection);
-  if ('error' in m) return { reserved: [], mandatory: null, error: m.error, candidates: m.candidates ?? [] };
-  const reserved: ReservedRange[] = [...m.reserved];
-  if (extraKiB > 0) {
-    // Additional protection starts AT the mandatory boundary (the board's
-    // application offset), never from flash base, and its end is rounded
-    // up to a sector boundary within the detected capacity.
-    const mandatoryEnd = STM32_INTERNAL_BASE + m.board.appOffset;
-    let extraEnd = mandatoryEnd + extraKiB * 1024;
-    const baseRegion = detection.internal.find((r) => r.baseAddress === STM32_INTERNAL_BASE);
-    if (baseRegion) {
-      const sectors = [...baseRegion.sectors].sort((a, b) => a.address - b.address);
-      let cursor = STM32_INTERNAL_BASE;
-      let aligned: number | undefined;
-      for (const s of sectors) {
-        cursor += s.bytes;
-        if (cursor >= extraEnd) { aligned = cursor; break; }
-      }
-      if (aligned === undefined) {
-        return { reserved: [], mandatory: null, candidates: m.candidates, error: 'Additional reserved region exceeds the detected flash capacity.' };
-      }
-      extraEnd = aligned;
-    }
-    if (extraEnd > STM32_INTERNAL_BASE + m.board.flashBytes) {
-      return { reserved: [], mandatory: null, candidates: m.candidates, error: 'Additional reserved region exceeds the verified flash capacity for this board.' };
-    }
-    reserved.push({
-      destination: 'internal',
-      startAddress: mandatoryEnd,
-      endAddress: extraEnd,
-      label: `Operator-added reservation beyond mandatory boundary (${extraKiB} KiB past ${m.board.model} application offset, sector-aligned)`,
-    });
-  }
-  return { reserved, mandatory: m, candidates: m.candidates };
-}
-
-async function isolated() {
-  const [usb, links, recovery] = await Promise.all([station('usb'), station('links'), station('recovery/status')]);
-  if (
-    usb.enabled ||
-    links.links.some((l: any) => l.state !== 'disconnected') ||
-    recovery.busy ||
-    recovery.state === 'review'
-  )
-    throw Error('Disable USB discovery, disconnect all links and finish serial recovery first.');
-}
-async function connect(device: Fields, fn: any) {
-  if (!device.serialNumber) throw Error('No stable USB serial number.');
-  await device.open();
-  try {
-    if (!device.configuration) await device.selectConfiguration(1);
-    const candidates = device.configuration.interfaces.filter((i: Fields) =>
-      i.alternates.some(
-        (a: any) =>
-          a.alternateSetting === 0 &&
-          a.interfaceClass === 254 &&
-          a.interfaceSubclass === 1 &&
-          a.interfaceProtocol === 2,
-      ),
-    );
-    if (candidates.length !== 1) throw Error('Expected one STM32 DFU interface.');
-    const index = candidates[0].interfaceNumber;
-    await device.claimInterface(index);
-    await device.selectAlternateInterface(index, 0);
-    const descriptor = device.configuration.interfaces.find((i: Fields) => i.interfaceNumber === index).alternate
-      .interfaceName;
-    return await fn(new DfuTransport(device, index), descriptor);
-  } finally {
-    await device.close().catch(() => {});
-  }
-}
-
-async function connectMultiRegion(device: Fields, fn: (detection: DfuStorageDetection) => Promise<any>) {
-  if (!device.serialNumber) throw Error('No stable USB serial number.');
-  await device.open();
-  try {
-    if (!device.configuration) await device.selectConfiguration(1);
-    const detection = detectDfuStorageLayout(device.configuration.interfaces ?? []);
-    const primary = detection.internal[0] ?? detection.external[0];
-    if (!primary) throw Error('No readable, erasable, writable STM32 DFU storage region detected.');
-    await device.claimInterface(primary.interfaceNumber);
-    await device.selectAlternateInterface(primary.interfaceNumber, primary.alternate);
-    return await fn(detection);
-  } finally {
-    await device.close().catch(() => {});
-  }
-}
-
-const fmtHex = (n: number) => '0x' + n.toString(16).toUpperCase().padStart(8, '0');
 
 export default function DfuRecovery({ open = false }: { open?: boolean }) {
   const [file, pick] = useState<File | null>(null),
     [hash, setHash] = useState(''),
-    [stage, setStage] = useState<Fields | null>(null),
-    [backup, setBackup] = useState<Fields | null | undefined>(null);
+    [stage, setStage] = useState<DfuStage | null>(null),
+    [backup, setBackup] = useState<File | null | undefined>(null);
   const [progress, update] = useState(''),
     [confirmed, confirmBench] = useState(false);
   const [verifyState, setVerifyState] = useState<{
     serial: string; started: number; installSessionId?: string; stack: Stack;
     version?: string; family?: string; channel?: string; model?: string; boardId?: number;
     recoveryKind?: 'dfu-single-region' | 'dfu-multi-region';
+    dfu?: boolean;
     restart?: Restart;
   }>();
   const [multiFile, setMultiFile] = useState<File | null>(null);
@@ -188,7 +58,7 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
    *  (.dfu/.hex containers carry no family identity of their own). */
   const [multiFamily, setMultiFamily] = useState<'ardupilot' | 'px4' | ''>('');
   const [multiState, setMultiState] = useState<{
-    device: Fields;
+    device: DfuConnectDevice;
     serial: string;
     detection: DfuStorageDetection;
     payloads: MultiRegionPayload[];
@@ -264,8 +134,10 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
       const device = await navigator.usb.requestDevice({ filters: [{ vendorId: 0x0483, productId: 0xdf11 }] });
       await isolated();
       if (!file) throw Error('Select a firmware file.');
-      const report = await station('firmware/inspect', { base64: await base64(file), sha256: hash.toLowerCase() });
-      await connect(device, async (io: any, descriptor: string) => {
+      const parsedReport = parseDfuSeReport(await station('firmware/inspect', { base64: await base64(file), sha256: hash.toLowerCase() }));
+      if (!parsedReport.ok) throw Error('DFU inspect response failed validation: ' + parsedReport.errors.join('; '));
+      const report = parsedReport.value;
+      await connect(device, async (io, descriptor) => {
         // Automatic method selection: dual-bank/external layouts must use the
         // multi-region flow below — the single-region plan would mis-map banks.
         const layout = detectDfuStorageLayout(device.configuration?.interfaces ?? []);
@@ -302,7 +174,7 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
         saveBytes(name, bytes);
         setStage({
           device,
-          serial: device.serialNumber,
+          serial: device.serialNumber ?? '',
           report,
           plan,
           descriptor,
@@ -390,7 +262,7 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
               if (allowed) erased = true;
               return allowed;
             },
-            (pct: any) => update(pct === 100 ? 'Checking full readback…' : 'Programming ' + pct + '%'),
+            (pct) => update(pct === 100 ? 'Checking full readback…' : 'Programming ' + pct + '%'),
             singleBoard ? {
               applicationBase: STM32_INTERNAL_BASE + singleBoard.appOffset,
               flashBytes: singleBoard.flashBytes,
@@ -405,7 +277,7 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
           family: singleVehicleTypeResolved ?? '',
           boardId: singleProfileBoardId ?? 0,
           model: singleBoard?.model ?? '',
-          channel: 'DFU single-region',
+          channel: 'DFU single-region', dfu: true,
           recoveryKind: 'dfu-single-region',
           restart,
         });
@@ -615,7 +487,7 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
           family: multiVehicleTypeResolved ?? '',
           boardId: profileBoardId ?? 0,
           model: multiState.mandatory?.board.model ?? '',
-          channel: 'DFU multi-region',
+          channel: 'DFU multi-region', dfu: true,
           recoveryKind: 'dfu-multi-region',
           ...(result.restart ? { restart: result.restart } : {}),
         });
@@ -655,7 +527,7 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
               sessionId, error: 'Multi-region programming did not verify every region.',
               // Derive from the actual execution outcome: a failure is
               // "before erase" only when no region was actually modified.
-              beforeErase: !result.regions.some((r: any) => r.flashModified),
+              beforeErase: !result.regions.some((r) => r.flashModified),
             }), { label: 'DFU failure state (multi-region incomplete)', attempts: 2 });
           } catch (recordError) {
             throw new Error(
@@ -778,9 +650,9 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
           )}
           {stage?.mandatory && (
             <p>
-              Mandatory protection ({(stage.mandatory as MandatoryFlashProtection).board.manufacturer}{' '}
-              {(stage.mandatory as MandatoryFlashProtection).board.model}): application writes start at or after
-              0x{(STM32_INTERNAL_BASE + (stage.mandatory as MandatoryFlashProtection).board.appOffset).toString(16)}.
+              Mandatory protection ({stage.mandatory.board.manufacturer}{' '}
+              {stage.mandatory.board.model}): application writes start at or after
+              0x{(STM32_INTERNAL_BASE + stage.mandatory.board.appOffset).toString(16)}.
             </p>
           )}
           <button
@@ -1056,6 +928,7 @@ export default function DfuRecovery({ open = false }: { open?: boolean }) {
             model: verifyState.model ?? '',
             boardId: verifyState.boardId ?? 0,
             ...(verifyState.recoveryKind ? { recoveryKind: verifyState.recoveryKind } : {}),
+            ...(verifyState.dfu ? { dfu: true } : {}),
           }}
         />
       )}

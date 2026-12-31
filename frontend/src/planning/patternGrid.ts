@@ -1,10 +1,11 @@
 import { survey, offsetPolygon } from './advanced.ts';
+import { generateCircularSurvey } from './circularSurvey.ts';
 
 export type LatLon = [number, number];
 export type LatLonAlt = [number, number, number];
 
 export interface PatternOverlay {
-  kind: 'survey' | 'corridor' | 'structure' | 'landing';
+  kind: 'survey' | 'corridor' | 'structure' | 'landing' | 'circular';
   fillPolygon: LatLon[];
   legs: LatLonAlt[][];
   connectors: LatLonAlt[][];
@@ -268,6 +269,8 @@ export function computePatternGrid(params: {
   structureOffsetM: number;
   crossGrid: boolean;
   rotateEntry: number;
+  /** Circular-survey direction; defaults to 'cw' for existing callers. */
+  direction?: 'cw' | 'ccw';
 }): PatternOverlay | null {
   const {
     shape,
@@ -402,6 +405,42 @@ export function computePatternGrid(params: {
         rotateEntry,
         triggerM,
       );
+    }
+
+    if (shape === 'circular') {
+      if (points.length < 1) {
+        return {
+          kind: 'circular', fillPolygon: [], legs: [], connectors: [], flightPath: [], entry: null, exit: null,
+          triggerPoints: [], areaSqM: 0, totalDistanceM: 0, horizontalLegDistanceM: 0, vertices: 0, photoCount: 0,
+          error: 'Add a centre point on the map for the circular survey.',
+        };
+      }
+      const center = points[0]!;
+      const preview = generateCircularSurvey({
+        center: { latDeg: center[0], lonDeg: center[1] },
+        radiusM: Math.max(1, widthM),
+        spacingM: Math.max(1, spacingM),
+        altitudeM: Math.max(1, altitudeM),
+        direction: params.direction ?? 'cw',
+        startHeadingDeg: ((headingDeg % 360) + 360) % 360,
+      });
+      const circle: LatLonAlt[] = preview.points.map((p): LatLonAlt => [p.latDeg, p.lonDeg, p.altM]);
+      const flightPath: LatLon[] = circle.map(([la, lo]) => [la, lo]);
+      return {
+        kind: 'circular',
+        fillPolygon: flightPath,
+        legs: [circle],
+        connectors: [],
+        flightPath,
+        entry: flightPath[0] ?? null,
+        exit: flightPath.at(-1) ?? null,
+        triggerPoints: sampleTriggers([circle], triggerM),
+        areaSqM: Math.PI * widthM * widthM,
+        totalDistanceM: preview.circumferenceM,
+        horizontalLegDistanceM: preview.circumferenceM,
+        vertices: preview.count,
+        photoCount: triggerM > 0 ? Math.max(1, Math.floor(preview.circumferenceM / triggerM) + 1) : 0,
+      };
     }
 
     if (shape === 'landing') {

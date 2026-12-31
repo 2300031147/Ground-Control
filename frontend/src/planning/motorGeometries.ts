@@ -1,0 +1,157 @@
+// Derive expected multirotor geometry from parameters actually read.
+// ArduPilot FRAME_CLASS/FRAME_TYPE ids verified against copter473.json
+// metadata in this repo. PX4 geometry comes from CA_ROTOR{i}_* values
+// (see actuators.ts / VehicleLab.tsx); KM is passed through raw and only
+// mapped to a direction when the caller states the KM sign convention.
+
+export type ParamValues = Readonly<Record<string, number | undefined>>;
+export type RotorDirection = 'CW' | 'CCW';
+
+export interface ExpectedRotor {
+  index: number; // 1-based motor/rotor number
+  positionLabel: string;
+  direction: RotorDirection | null;
+  px?: number;
+  py?: number;
+  km?: number;
+}
+
+export interface MotorGeometry {
+  id: string;
+  family: 'ardupilot-frame' | 'px4-ca-rotor';
+  frameClass: number | null;
+  frameType: number | null;
+  rotorCount: number;
+  rotors: ExpectedRotor[];
+}
+
+export type GeometryOutcome = 'derived' | 'manual-review-required' | 'unsupported' | 'unknown';
+
+export interface DerivedGeometry {
+  outcome: GeometryOutcome;
+  geometry: MotorGeometry | null;
+  reason: string;
+  evidence: string[];
+}
+
+// FRAME_CLASS ids that map to a fixed layout in this module.
+const CLASS_LAYOUT: Record<number, { id: string; count: number; suffix: 'plus' | 'x' | 'frame' }> = {
+  1: { id: 'quad', count: 4, suffix: 'frame' },
+  2: { id: 'hexa', count: 6, suffix: 'frame' },
+  3: { id: 'octa', count: 8, suffix: 'frame' },
+  4: { id: 'octa-quad', count: 8, suffix: 'frame' },
+  5: { id: 'y6', count: 6, suffix: 'frame' },
+  7: { id: 'tricopter', count: 3, suffix: 'frame' },
+  9: { id: 'coaxcopter', count: 4, suffix: 'frame' },
+  12: { id: 'dodeca-hexa', count: 12, suffix: 'frame' },
+  14: { id: 'deca', count: 10, suffix: 'frame' },
+};
+
+// ArduPilot layout convention (viewed from above, motor-number order 1..N,
+// verified against AP_MotorsMatrix.cpp and GCS-Engine motor-identification.ts):
+// Quad X: M1 front-right CCW, M2 rear-left CCW, M3 front-left CW, M4 rear-right CW.
+// Quad +: M1 right CCW, M2 left CCW, M3 front CW, M4 rear CW.
+const QUAD_X: Array<[string, RotorDirection]> = [
+  ['front-right', 'CCW'], ['rear-left', 'CCW'], ['front-left', 'CW'], ['rear-right', 'CW'],
+];
+const QUAD_PLUS: Array<[string, RotorDirection]> = [
+  ['right', 'CCW'], ['left', 'CCW'], ['front', 'CW'], ['rear', 'CW'],
+];
+const QUAD_H: Array<[string, RotorDirection]> = [
+  ['front-right', 'CW'], ['rear-left', 'CW'], ['front-left', 'CCW'], ['rear-right', 'CCW'],
+];
+const HEXA_X: Array<[string, RotorDirection]> = [
+  ['right', 'CW'], ['left', 'CCW'], ['front-left', 'CW'],
+  ['rear-right', 'CCW'], ['front-right', 'CCW'], ['rear-left', 'CW'],
+];
+const HEXA_PLUS: Array<[string, RotorDirection]> = [
+  ['front', 'CW'], ['rear', 'CCW'], ['rear-left', 'CW'],
+  ['front-right', 'CCW'], ['front-left', 'CCW'], ['rear-right', 'CW'],
+];
+const COAX: Array<[string, RotorDirection]> = [
+  ['front-left-lower', 'CW'], ['front-left-upper', 'CCW'], ['rear-right-lower', 'CCW'], ['rear-right-upper', 'CW'],
+];
+const Y6: Array<[string, RotorDirection]> = [
+  ['front-left-lower', 'CW'], ['front-left-upper', 'CCW'], ['rear-right-lower', 'CCW'],
+  ['rear-right-upper', 'CW'], ['front-right', 'CCW'], ['rear-left', 'CW'],
+];
+const TRI: Array<[string, RotorDirection]> = [
+  ['front-left', 'CCW'], ['front-right', 'CW'], ['rear', 'CCW'],
+];
+
+function layoutFor(frameClass: number, frameType: number | null): { id: string; rows: Array<[string, RotorDirection]> } | null {
+  if (frameClass === 1 && frameType === 3) return { id: 'quad-h', rows: QUAD_H };
+  const isX = frameType === 1;
+  switch (frameClass) {
+    case 1: return { id: isX ? 'quad-x' : 'quad-plus', rows: isX ? QUAD_X : QUAD_PLUS };
+    case 2: return { id: isX ? 'hexa-x' : 'hexa-plus', rows: isX ? HEXA_X : HEXA_PLUS };
+    case 9: return { id: 'coaxcopter-x', rows: COAX };
+    case 5: return { id: 'y6', rows: Y6 };
+    case 7: return { id: 'tricopter', rows: TRI };
+    default: return null;
+  }
+}
+
+export function deriveMotorGeometry(
+  params: ParamValues,
+  opts: { kmDirectionConvention?: 'km-positive-cw' | 'km-positive-ccw' } = {},
+): DerivedGeometry {
+  const frameClass = params['FRAME_CLASS'];
+  const frameType = typeof params['FRAME_TYPE'] === 'number' ? params['FRAME_TYPE'] : null;
+  const caCount = params['CA_ROTOR_COUNT'];
+
+  if (typeof caCount === 'number' && Number.isFinite(caCount) && caCount > 0) {
+    const count = Math.trunc(caCount);
+    const rotors: ExpectedRotor[] = [];
+    const missing: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const px = params[`CA_ROTOR${i}_PX`], py = params[`CA_ROTOR${i}_PY`], km = params[`CA_ROTOR${i}_KM`];
+      if (typeof px !== 'number' || typeof py !== 'number' || !Number.isFinite(px) || !Number.isFinite(py)) missing.push(`CA_ROTOR${i}_PX/PY`);
+      let direction: RotorDirection | null = null;
+      if (opts.kmDirectionConvention && typeof km === 'number' && km !== 0)
+        direction = opts.kmDirectionConvention === 'km-positive-cw' ? (km > 0 ? 'CW' : 'CCW') : (km > 0 ? 'CCW' : 'CW');
+      rotors.push({
+        index: i + 1, positionLabel: `rotor-${i + 1}`, direction,
+        ...(typeof px === 'number' ? { px } : {}), ...(typeof py === 'number' ? { py } : {}),
+        ...(typeof km === 'number' && Number.isFinite(km) ? { km } : {}),
+      });
+    }
+    if (missing.length)
+      return { outcome: 'manual-review-required', geometry: null, reason: `PX4 CA_ROTOR_COUNT=${count} but positions missing: ${missing.join(', ')}.`, evidence: [`CA_ROTOR_COUNT=${count}`] };
+    return {
+      outcome: 'derived',
+      geometry: { id: `px4-custom-${count}`, family: 'px4-ca-rotor', frameClass: null, frameType: null, rotorCount: count, rotors },
+      reason: 'Positions read from CA_ROTOR{i}_PX/PY parameters.',
+      evidence: [`CA_ROTOR_COUNT=${count} with all positions present`],
+    };
+  }
+
+  if (typeof frameClass !== 'number' || !Number.isFinite(frameClass))
+    return { outcome: 'unknown', geometry: null, reason: 'Neither FRAME_CLASS nor CA_ROTOR_COUNT was supplied.', evidence: [] };
+  if (frameClass === 0)
+    return { outcome: 'unsupported', geometry: null, reason: 'FRAME_CLASS=0 (Undefined); no layout can be derived.', evidence: ['FRAME_CLASS=0'] };
+
+  const layout = CLASS_LAYOUT[frameClass];
+  if (!layout)
+    return { outcome: 'manual-review-required', geometry: null, reason: `FRAME_CLASS=${frameClass} has no fixed layout table here; manual review required.`, evidence: [`FRAME_CLASS=${frameClass}`] };
+
+  const resolved = layoutFor(frameClass, frameType);
+  if (resolved) {
+    if (typeof caCount === 'number' && Math.trunc(caCount) !== resolved.rows.length)
+      return { outcome: 'manual-review-required', geometry: null, reason: `CA_ROTOR_COUNT=${caCount} conflicts with FRAME_CLASS layout of ${resolved.rows.length} rotors.`, evidence: [`FRAME_CLASS=${frameClass}`, `CA_ROTOR_COUNT=${caCount}`] };
+    return {
+      outcome: 'derived',
+      geometry: {
+        id: resolved.id, family: 'ardupilot-frame', frameClass, frameType, rotorCount: resolved.rows.length,
+        rotors: resolved.rows.map(([positionLabel, direction], i) => ({ index: i + 1, positionLabel, direction })),
+      },
+      reason: 'Layout derived from FRAME_CLASS/FRAME_TYPE parameters read from the vehicle.',
+      evidence: [`FRAME_CLASS=${frameClass}`, `FRAME_TYPE=${frameType ?? 'unsupplied'}`],
+    };
+  }
+  return {
+    outcome: 'manual-review-required', geometry: null,
+    reason: `FRAME_CLASS=${frameClass} (${layout.id}, ${layout.count} rotors) needs a per-frame layout; not assumed here.`,
+    evidence: [`FRAME_CLASS=${frameClass}`],
+  };
+}

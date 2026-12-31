@@ -8,8 +8,9 @@ function requireEvidence(test: unknown, why: string): asserts test {
   if (!test) throw new GcsError('PRECONDITION_FAILED', why);
 }
 type Direction = 'CW' | 'CCW' | null;
-// ArduPilot public motor diagrams. Stations run clockwise from test A.
-// Motor number -> test position (A=1), positions in test order, then CW motor numbers.
+// ArduPilot public motor diagrams (verified against AP_MotorsMatrix.cpp).
+// Stations run clockwise from test A.
+// Motor number -> test position (A=1), positions in test order, then CCW motor numbers.
 const layouts: Record<string, [number[], string[], number[]]> = {
   '1/0': [
     [2, 4, 1, 3],
@@ -283,6 +284,10 @@ export async function identifyMotor(g: GcsBackendApi, key: VehicleKey, input: un
     ...observed,
     match: observed.channel === row.channel,
     peakRpm: speed.length ? Math.max(...speed.map(Math.abs)) : null,
+    // Signed ESC RPM at peak magnitude, only when every usable sample agreed
+    // on sign. The sign convention belongs to the ESC, not this GCS: callers
+    // must state it before interpreting direction.
+    signedPeakRpm: sign == null || !speed.length ? null : speed.reduce((best, n) => (Math.abs(n) > Math.abs(best) ? n : best), speed[0]!),
     escRotation: sign == null ? null : sign > 0 ? 'forward' : 'reverse',
   };
 }

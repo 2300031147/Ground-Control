@@ -18,6 +18,34 @@ export interface DiagnosticFinding {
   evidence: Record<string, unknown>;
 }
 
+// Matches the frontend active-fault freshness window. Acknowledgement is a
+// display concern; a finding stays active while its evidence is fresh.
+export const ACTIVE_STATUS_TEXT_MS = 15_000;
+
+export function firmwareTextFindings(
+  vehicleKey: VehicleKey,
+  texts: { severity: number; text: string; receivedAtMs: number }[],
+  nowMs: number,
+): DiagnosticFinding[] {
+  const out: DiagnosticFinding[] = [];
+  for (const st of texts) {
+    if (nowMs - st.receivedAtMs > ACTIVE_STATUS_TEXT_MS) continue;
+    if (st.severity <= 4 || /prearm/i.test(st.text)) {
+      out.push({
+        code: 'FIRMWARE_STATUSTEXT',
+        vehicleKey,
+        severity: st.severity <= 2 ? 'Critical' : st.severity === 3 ? 'Error' : 'Warning',
+        source: 'firmware',
+        message: st.text,
+        timestampMs: st.receivedAtMs,
+        confidence: 'high',
+        evidence: { mavSeverity: st.severity },
+      });
+    }
+  }
+  return out;
+}
+
 export class DiagnosticsService implements ManagedService {
   public readonly name = 'svc-diagnostics';
   private readonly latestByVehicle = new Map<VehicleKey, DiagnosticFinding[]>();
@@ -259,21 +287,10 @@ export class DiagnosticsService implements ManagedService {
       });
     }
 
-    // 9. Firmware STATUSTEXT / PreArm messages
-    for (const st of snap.recentStatusTexts) {
-      if (st.severity <= 4 || /prearm/i.test(st.text)) {
-        add({
-          code: 'FIRMWARE_STATUSTEXT',
-          vehicleKey,
-          severity: st.severity <= 2 ? 'Critical' : st.severity === 3 ? 'Error' : 'Warning',
-          source: 'firmware',
-          message: st.text,
-          timestampMs: st.receivedAtMs,
-          confidence: 'high',
-          evidence: { mavSeverity: st.severity },
-        });
-      }
-    }
+    // 9. Firmware STATUSTEXT / PreArm messages: only fresh messages are
+    // active findings. Older entries remain in snapshot history but must not
+    // reappear as current faults after their condition has cleared.
+    for (const f of firmwareTextFindings(vehicleKey, snap.recentStatusTexts, now)) add(f);
 
     if (findings.length === 0) {
       findings.push({

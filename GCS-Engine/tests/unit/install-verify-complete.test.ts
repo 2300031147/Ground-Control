@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createGcsEngine } from '../../src/index.js';
 import { LocalApiServer } from '../../src/api/local-server.js';
+import { StorageRepositories } from '../../src/storage/repositories/index.js';
 
 // Backend-controlled completion: a frontend-asserted status string must never
 // complete an install session again. The server gathers its own evidence
@@ -221,6 +222,11 @@ describe('install-sessions backend verification routes', () => {
       expect(ok.json.confirmedSerials).toEqual(expect.arrayContaining(['DFU-OLD-1', 'DFU-NEW-1']));
       expect(gcs.installSessions.serialIdentitiesFor(sessionId))
         .toEqual(expect.arrayContaining(['DFU-OLD-1', 'DFU-NEW-1']));
+      // Task 008: bootloader verification is stored under its own prefix so
+      // parameter restoration gates requiring startup-verified never accept it.
+      const savedBoot = new StorageRepositories(gcs.storage).getFirmwareInstallSession(sessionId);
+      expect(savedBoot?.verificationStatus?.startsWith('bootloader-verified:')).toBe(true);
+      expect(savedBoot?.verificationStatus?.startsWith('startup-verified')).toBe(false);
 
       // Ambiguous replacement (two devices share the confirmed serial): refused.
       const ambSession = await begin({ kind: 'dfu-bootloader', stack: 'px4', controllerSerial: 'DFU-OLD-2', boardId: '9' });

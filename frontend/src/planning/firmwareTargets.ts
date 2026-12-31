@@ -1,8 +1,41 @@
-import type { Fields } from '../contracts.ts';
 import catalog from './firmwareBoards.json' with { type: 'json' };
 export const boards = catalog.boards;
 
-export function vehicleFamily(type: number) {
+export type FirmwareBoard = (typeof boards)[number];
+
+/** Minimal structural views of backend-reported identity/device records.
+ *  Callers pass richer backend types; these name only the fields the
+ *  target-detection logic actually reads. */
+export interface UsbDeviceLike {
+  vendorId?: string;
+  productId?: string;
+  serialNumber?: string;
+  path?: string;
+  friendlyName?: string;
+  manufacturer?: string;
+  pnpId?: string;
+  firmwareModel?: string;
+  radioAdapter?: boolean;
+  recoveryEligible?: boolean;
+}
+
+export interface VehicleIdentityLike {
+  vehicleKey?: string;
+  componentId?: number;
+  linkId?: string;
+  systemId?: number;
+  firmwareFamily?: string;
+  mavType?: number;
+  hardware?: {
+    px4BoardId?: number;
+    apjBoardId?: number;
+    vendorId?: string | number;
+    productId?: string | number;
+  };
+}
+
+export function vehicleFamily(type: number | undefined) {
+  if (type === undefined) return '';
   if (type === 4) return 'Helicopter';
   if (type === 7) return 'Blimp';
   if ([2, 3, 13, 14, 15, 29, 35].includes(type)) return 'Copter';
@@ -11,9 +44,9 @@ export function vehicleFamily(type: number) {
   return { 5: 'AntennaTracker', 12: 'Sub' }[type] || '';
 }
 
-const usbHex = (value: any) => Number(value).toString(16).padStart(4, '0');
+const usbHex = (value: string | number) => Number(value).toString(16).padStart(4, '0');
 
-export function crossFlightUsb(device?: Fields | null, reportedUsb?: string | null) {
+export function crossFlightUsb(device?: UsbDeviceLike | null, reportedUsb?: string | null) {
   const usb = [device?.vendorId, device?.productId].map(v => v?.replace(/^0x/i, '')).join(':');
   const label = [device?.friendlyName, device?.manufacturer, device?.pnpId].join(' ');
   if (device?.firmwareModel === 'CrossRace-Pro' || /cross[ _-]*race[ _-]*pro/i.test(label)) return 'CrossRace-Pro';
@@ -27,7 +60,7 @@ export function crossFlightUsb(device?: Fields | null, reportedUsb?: string | nu
   return null;
 }
 
-export function firmwareRestriction(boardId?: number, device?: Fields | null, reportedUsb?: string | null) {
+export function firmwareRestriction(boardId?: number, device?: UsbDeviceLike | null, reportedUsb?: string | null) {
   if (device?.firmwareModel === 'conflict') return 'Conflicting USB labels. Check the controller model.';
   const vendor = crossFlightUsb(device, reportedUsb);
   if (vendor) return vendor + ' requires RadioLink firmware. Use the guided update with a direct USB connection.';
@@ -42,7 +75,7 @@ function usbMatches(key: string | null) {
   return boards.filter((board) => board.usb.includes(key));
 }
 
-export function detectTarget(identity?: Fields | null, device?: Fields | null) {
+export function detectTarget(identity?: VehicleIdentityLike | null, device?: UsbDeviceLike | null) {
   const hardware = identity?.hardware;
   // PX4 telemetry carries px4BoardId (decoded backend-side from the genuine
   // USB-PID board_version via the reviewed mapping); ArduPilot carries
@@ -76,7 +109,7 @@ export function detectTarget(identity?: Fields | null, device?: Fields | null) {
 }
 
 // Asset names are matched exactly against the selected PX4 release before download.
-export function px4Target(name: string, images: any) {
+export function px4Target(name: string, images: readonly { file: string }[]) {
   const known: Record<string, string> = {
     CubeOrangePlus: 'cubepilot_cubeorangeplus',
     CubeOrange: 'cubepilot_cubeorange',
@@ -84,5 +117,5 @@ export function px4Target(name: string, images: any) {
     Pixhawk6X: 'px4_fmu-v6x',
     Pixhawk4: 'px4_fmu-v5',
   };
-  return images.find((i: Fields) => i.file === known[name] + '_default.px4')?.file || '';
+  return images.find((i) => i.file === known[name] + '_default.px4')?.file || '';
 }

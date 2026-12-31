@@ -144,6 +144,13 @@ export class VehicleRegistry implements ManagedService {
     session.lastPacketAtMs = now;
 
     const load = session.px4MissionLoad;
+    if (packet.msgName === 'MISSION_CURRENT') {
+      const seq = Number(packet.fields.seq);
+      if (Number.isInteger(seq) && seq >= 0) {
+        session.state.missionCurrentSeq = seq;
+        session.state.missionCurrentReceivedAtMs = now;
+      }
+    }
     if (packet.msgName === 'MISSION_CURRENT' && load && !load.ready &&
         now >= load.earliestReportAtMs && Number(packet.fields.total) === load.count) {
       load.ready = true;

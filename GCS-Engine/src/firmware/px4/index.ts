@@ -195,6 +195,8 @@ export class PX4Adapter implements FirmwareAdapter {
     switch (type) {
       case 'simple_accelerometer':
         return { type, supported: false, requiresControlledHardwareValidation: true, reason: 'Use full accelerometer calibration on PX4' };
+      case 'compassmot':
+        return { type, supported: false, requiresControlledHardwareValidation: true, reason: 'CompassMot motor-interference compensation is an ArduPilot procedure' };
       case 'esc':
       case 'fixed_yaw_compass':
       case 'accelerometer':

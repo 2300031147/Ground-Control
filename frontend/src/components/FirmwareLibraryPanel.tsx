@@ -1,24 +1,14 @@
 import React, { useState } from 'react';
 import { base64, Section, useRead, useTask } from './Tools.tsx';
 import { post } from './ReleasePicker.tsx';
-import {
-  evaluateMspStartupOutcome,
-  expectedVariantForStack,
-  type MspStartupProbeResponse,
-} from '../planning/betaflightStartup.ts';
-import {
-  evaluateInavStartupOutcome,
-  type InavProbeResponse,
-} from '../planning/inavStartup.ts';
-import {
-  FIRMWARE_VERIFICATION_LABELS,
-  isStartupConfirmedStatus,
-  parseFirmwareVerificationResponse,
-  rebootStatus,
-  type Device,
-  type Installed,
-} from '../planning/firmwareUpdate.ts';
 import { libraryPackageMetaLabel } from '../planning/firmwareLibrary.ts';
+import {
+  parseCompatiblePackages, parseInstallSessions,
+  parseLibraryPackageRecord,
+  type CompatibleLibraryPackage,
+} from '../planning/firmwareContracts.ts';
+import { InterruptedSessionRecovery } from './firmware/InterruptedSessionRecovery.tsx';
+import { fmtBytes, groupLibraryPackages } from './firmware/libraryPanelLogic.ts';
 
 // Interrupted firmware-install recovery (Prompt 12): sessions persisted by the
 // engine before erase survive app restarts. The guided wizard below reconnects
@@ -28,7 +18,7 @@ import { libraryPackageMetaLabel } from '../planning/firmwareLibrary.ts';
 // confirms the expected firmware running on that controller.
 export function IncompleteInstallSessions() {
   const read = useRead('firmware/install-sessions', 5000);
-  const sessions: any[] = (read.data?.sessions as any[]) ?? [];
+  const sessions = parseInstallSessions(read.data);
   if (!sessions.length) return null;
   return (
     <Section title="Interrupted firmware installation detected — guided recovery">
@@ -43,342 +33,6 @@ export function IncompleteInstallSessions() {
   );
 }
 
-function InterruptedSessionRecovery({ session: s }: { session: any }) {
-  const devices = useRead('recovery/devices', 2000);
-  const discovery = useRead('usb', 2000);
-  const links = useRead('vehicles', 2000);
-  const [presented, setPresented] = useState('');
-  const [assessment, setAssessment] = useState<any>();
-  const [probePort, setProbePort] = useState('');
-  const [probeNote, setProbeNote] = useState('');
-  const [probeConfirmed, setProbeConfirmed] = useState(false);
-  const [dismissChecked, setDismissChecked] = useState(false);
-  const [serialConfirmed, setSerialConfirmed] = useState(false);
-  const { run, busy, feedback } = useTask();
-
-  const recordedSerials: string[] = [s.controllerSerial, s.applicationSerial, ...((s.serialAliases as string[] | undefined) ?? [])].filter(Boolean);
-  const recordedSerial: string = recordedSerials.join(' / ');
-  const deviceList: Device[] = (devices.data?.devices as Device[] | undefined) ?? [];
-  const matchingDevices = recordedSerials.length
-    ? deviceList.filter((d) => recordedSerials.includes(d.serialNumber))
-    : [];
-  const firstMatch = matchingDevices[0];
-  const isMsp = s.stack === 'betaflight' || s.stack === 'inav';
-  // Bootloader-recovery sessions verify by probing the restored serial
-  // bootloader (backend), not by application telemetry/MSP startup.
-  const isBootloaderRecovery = s.kind === 'dfu-bootloader';
-  // RadioLink controllers report ArduPilot MAVLink telemetry; the frontend
-  // reboot check must compare against the ArduPilot stack (the backend
-  // applies the same radiolink→ardupilot family rule).
-  const isRadioLink = s.stack === 'radiolink';
-  const identityOk = assessment?.identityStatus === 'matched' || assessment?.identityStatus === 'not-recorded' ||
-    assessment?.identityStatus === 'confirmed-changed';
-
-  // MAVLink stacks: startup verification is fresh telemetry on the recorded
-  // serial reporting the expected version/board (same check as the install flow).
-  const boardNum = Number(s.boardId);
-  const installedFromSession: Installed = {
-    serial: recordedSerials[0] ?? '',
-    // An operator-confirmed changed serial counts as a recorded alias so the
-    // frontend telemetry check can confirm on the new identity (the backend
-    // still requires its own fresh evidence before completing).
-    serialAliases: [
-      ...recordedSerials.slice(1),
-      ...(presented.trim() && serialConfirmed &&
-        !recordedSerials.some((r) => r.toLowerCase() === presented.trim().toLowerCase())
-        ? [presented.trim()]
-        : []),
-    ],
-    started: 0,
-    image: {
-      sha256: String(s.firmwareSha256 ?? ''),
-      integrity: '',
-      imageSize: 0,
-      stack: isRadioLink ? 'ardupilot' : s.stack,
-      version: String(s.firmwareVersion ?? ''),
-      family: '',
-      channel: isRadioLink ? 'RadioLink' : '',
-      // Validated RadioLink model when recorded (Prompt 12) — the generic
-      // container description in `target` cannot distinguish the models.
-      model: String(s.radioLinkModel ?? s.target ?? ''),
-      boardId: Number.isFinite(boardNum) ? boardNum : 0,
-    },
-  };
-  const telemetryMessage = !isMsp && assessment?.action === 'verify-startup' && recordedSerials.length
-    ? rebootStatus(
-        installedFromSession,
-        deviceList,
-        (discovery.data?.ports as any[] | undefined) ?? [],
-        (links.data?.vehicles as any[] | undefined) ?? [],
-      )
-    : null;
-  const telemetryConfirmed = isStartupConfirmedStatus(telemetryMessage);
-  const needsSerialConfirm = !!presented.trim() && recordedSerials.length > 0 &&
-    !recordedSerials.some((r) => r.toLowerCase() === presented.trim().toLowerCase());
-  // RadioLink and bootloader-recovery verification are backend-probed
-  // (telemetry family rule / serial-bootloader probe): the frontend check
-  // is advisory there, so it does not gate the complete action — the
-  // backend's verified=true remains the only completion evidence.
-  const canComplete = !!assessment?.canCompleteOnStartupVerification &&
-    (isBootloaderRecovery || isRadioLink ? true : isMsp ? probeConfirmed : telemetryConfirmed) &&
-    (!needsSerialConfirm || serialConfirmed);
-
-  const assess = () =>
-    run(async () => {
-      const res = await post<any>('firmware/install-sessions/assess', {
-        sessionId: s.sessionId,
-        ...(presented.trim() ? { controllerSerial: presented.trim() } : {}),
-        // Explicit operator confirmation that the presented (changed) serial
-        // is the same physical controller — without it the backend blocks.
-        ...(needsSerialConfirm && serialConfirmed ? { operatorConfirmedSerial: true } : {}),
-        // USB-evidenced RadioLink model of the matched controller (Prompt 12):
-        // a different model blocking here protects against board-ID-3 mix-ups.
-        ...(firstMatch?.firmwareModel &&
-        (['CrossFlight', 'CrossFlight-CE', 'CrossRace', 'CrossRace-Pro'] as const).includes(
-          firstMatch.firmwareModel as never)
-          ? { radioLinkModel: firstMatch.firmwareModel }
-          : {}),
-      });
-      setAssessment(res);
-      return `Identity: ${res.identityStatus}. Recommended: ${res.action}.`;
-    });
-
-  const probe = () =>
-    run(async () => {
-      setProbeConfirmed(false);
-      if (!probePort) throw Error('Select the reconnected controller serial port first.');
-      if (!s.firmwareVersion || !s.target) {
-        setProbeNote('This session recorded no firmware version/target to compare against. Use telemetry verification or clear the record after inspection below.');
-        return 'No expected version/target recorded in this session.';
-      }
-      if (s.stack === 'inav') {
-        const res = await post<InavProbeResponse>('firmware/fpv/inav-probe', {
-          port: probePort,
-          expectedVersion: s.firmwareVersion,
-          expectedTarget: s.target,
-          ...(s.boardId ? { expectedBoardId: String(s.boardId) } : {}),
-        });
-        const outcome = evaluateInavStartupOutcome(res, {
-          version: s.firmwareVersion,
-          target: s.target,
-          boardId: s.boardId ? String(s.boardId) : undefined,
-        });
-        setProbeConfirmed(outcome.firmware.state === 'confirmed');
-        setProbeNote(
-          `${outcome.firmware.headline}: ${outcome.firmware.detail}` +
-            (outcome.sensorHealth ? ` Sensor health: ${outcome.sensorHealth.headline}` : ''),
-        );
-        return outcome.firmware.headline;
-      }
-      const res = await post<MspStartupProbeResponse>('firmware/fpv/msp-probe', {
-        port: probePort,
-        expectedVariant: expectedVariantForStack('betaflight'),
-        expectedVersion: s.firmwareVersion,
-        expectedTarget: s.target,
-        ...(s.boardId ? { expectedBoardId: String(s.boardId) } : {}),
-      });
-      const outcome = evaluateMspStartupOutcome(res, {
-        stack: 'betaflight',
-        version: s.firmwareVersion,
-        target: s.target,
-        boardId: s.boardId ? String(s.boardId) : undefined,
-      });
-      setProbeConfirmed(outcome.state === 'confirmed');
-      setProbeNote(`${outcome.headline}: ${outcome.detail}`);
-      return outcome.headline;
-    });
-
-  const complete = () =>
-    run(async () => {
-      // Backend verification gathers its own fresh evidence (telemetry or a
-      // backend MSP probe on this port) — a frontend assertion alone never
-      // completes the session.
-      const confirmSerial = presented.trim() &&
-        !recordedSerials.some((r) => r.toLowerCase() === presented.trim().toLowerCase())
-        ? presented.trim() : undefined;
-      const res = parseFirmwareVerificationResponse(await post<unknown>('firmware/install-sessions/verify-complete', {
-        sessionId: s.sessionId,
-        ...(isMsp && probePort ? { port: probePort } : {}),
-        ...(confirmSerial ? { confirmApplicationSerial: confirmSerial, operatorConfirmedSerial: true } : {}),
-      }));
-      if (!res.verified) {
-        throw Error(`Backend startup verification did not confirm completion (${FIRMWARE_VERIFICATION_LABELS[res.outcome]}): ${res.detail || 'unconfirmed'}`);
-      }
-      return 'Installation marked complete: backend-verified startup on the intended controller.';
-    });
-
-  const dismiss = () =>
-    run(async () => {
-      await post('firmware/install-sessions/dismiss', {
-        sessionId: s.sessionId,
-        ...(presented.trim() ? { controllerSerial: presented.trim() } : {}),
-        note: 'Operator inspected the controller and cleared the interrupted-install record without startup verification.',
-      });
-      return 'Record cleared as unverified (not marked complete). Reinstall through the wizard with fresh confirmation if needed.';
-    });
-
-  return (
-    <div key={s.sessionId}>
-      <p role="alert">
-        <strong>
-          Step 1 · Review the interrupted install: {s.stack} {s.firmwareVersion ?? ''} · {s.radioLinkModel ?? s.target ?? 'target unknown'} ·
-          phase {s.phase}
-        </strong>{' '}
-        · controller serial {recordedSerial || 'not recorded'} · firmware SHA-256{' '}
-        <code>{String(s.firmwareSha256).slice(0, 12)}…</code>
-        {s.verificationStatus ? ` · recorded verification: ${s.verificationStatus}` : ''}
-        {s.lastError ? ` · last error: ${s.lastError}` : ''}
-      </p>
-      <p>{s.recoveryGuidance}</p>
-
-      <p>
-        <strong>Step 2 · Reconnect the intended controller and confirm its identity.</strong>{' '}
-        {matchingDevices.length > 1
-          ? 'Multiple connected controllers report the recorded serial — disconnect the extras; identity will not be guessed.'
-          : matchingDevices.length === 1 && firstMatch
-            ? `Detected on ${firstMatch.path}${firstMatch.locationId ? ` · USB topology ${firstMatch.locationId}` : ''}${firstMatch.pnpId ? ` · ${firstMatch.pnpId}` : ''}.`
-            : recordedSerials.length
-              ? 'The recorded controller is not currently detected.'
-              : 'No serial was recorded for this session.'}
-      </p>
-      <div className="tool-row">
-        <label>
-          Presented controller serial{' '}
-          <input
-            aria-label="Presented controller serial"
-            placeholder={recordedSerial || 'USB serial of the reconnected controller'}
-            value={presented}
-            onChange={(e) => {
-              setPresented(e.target.value);
-              // Identity changed: any confirmation, assessment or probe
-              // result from the previous serial is stale and must reset.
-              setSerialConfirmed(false);
-              setAssessment(undefined);
-              setProbeNote('');
-              setProbeConfirmed(false);
-            }}
-          />
-        </label>
-        <button disabled={busy} onClick={assess}>Check identity &amp; assess recovery</button>
-      </div>
-      {needsSerialConfirm && (
-        <label>
-          <input type="checkbox" checked={serialConfirmed} onChange={(e) => setSerialConfirmed(e.target.checked)} />
-          I confirm serial {presented.trim()} is the same physical controller (its USB serial changed across reboot)
-        </label>
-      )}
-
-      {assessment && (
-        <>
-          <p role={assessment.action.startsWith('blocked') ? 'alert' : 'status'}>
-            Identity: <strong>{assessment.identityStatus}</strong> · Safest supported operation:{' '}
-            <strong>{assessment.action}</strong>
-          </p>
-          <ol>
-            {(assessment.steps as string[]).map((step) => (
-              <li key={step}>{step}</li>
-            ))}
-          </ol>
-        </>
-      )}
-
-      {assessment?.action === 'verify-startup' && isMsp && identityOk && (
-        <div>
-          <p>
-            <strong>Step 3 · Verify startup (read-only MSP).</strong> Probe the reconnected controller; completion
-            unlocks only if the expected {s.stack} firmware is confirmed running.
-          </p>
-          <div className="tool-row">
-            <label>
-              Serial port{' '}
-              <select aria-label="MSP probe port" value={probePort} onChange={(e) => setProbePort(e.target.value)}>
-                <option value="">Select a detected port</option>
-                {deviceList.map((d) => (
-                  <option key={d.path} value={d.path}>
-                    {d.path} · USB {d.serialNumber}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button disabled={busy || !probePort} onClick={probe}>Probe startup (read-only)</button>
-          </div>
-          {probeNote && <p role={probeConfirmed ? 'status' : 'alert'}>{probeNote}</p>}
-        </div>
-      )}
-      {assessment?.action === 'verify-startup' && isBootloaderRecovery && identityOk && (
-        <div>
-          <p>
-            <strong>Step 3 · Verify the restored bootloader.</strong>{' '}
-            Keep only the recovered controller connected in serial-bootloader mode. Marking complete below makes
-            the backend probe the bootloader on the recorded serial and check its board ID — USB reappearance
-            alone never completes this record.
-          </p>
-        </div>
-      )}
-      {assessment?.action === 'verify-startup' && !isMsp && !isBootloaderRecovery && identityOk && (
-        <div>
-          <p>
-            <strong>Step 3 · Verify startup over telemetry.</strong>{' '}
-            {telemetryMessage ?? 'Waiting for fresh telemetry from the intended controller… enable USB auto-detection and keep only this controller connected.'}
-          </p>
-        </div>
-      )}
-      {(assessment?.action === 'controlled-reinstall' || assessment?.action === 'inspect-then-fresh-install') && (
-        <p role="alert">
-          Use the firmware installation wizard below for a controlled reinstall of the complete verified image
-          with fresh operator confirmation. This record is cleared only after that install&apos;s own startup
-          verification succeeds, or via the unverified-clear below.
-        </p>
-      )}
-
-      {assessment?.canCompleteOnStartupVerification && (
-        <p>
-          <button className="primary" disabled={busy || !canComplete} onClick={complete}>
-            Mark installation complete (startup verified)
-          </button>{' '}
-          {!canComplete && <span>Unlocks after confirmed startup on the intended controller.</span>}
-        </p>
-      )}
-
-      {identityOk && (
-        <div>
-          <label className="fw-check">
-            <input
-              type="checkbox"
-              checked={dismissChecked}
-              onChange={(e) => setDismissChecked(e.target.checked)}
-            />
-            I inspected this controller and understand its recorded install did not complete. Clear this record
-            WITHOUT marking the installation complete (startup not verified); automatic resume is never attempted.
-          </label>{' '}
-          <button disabled={busy || !dismissChecked} onClick={dismiss}>
-            Clear record as unverified
-          </button>
-        </div>
-      )}
-      {feedback}
-    </div>
-  );
-}
-
-interface LibraryPackage {
-  packageId: string;
-  stack: string;
-  manufacturer?: string;
-  target: string;
-  version: string;
-  boardId?: number;
-  hardwareRevision?: string;
-  vehicleType?: string;
-  mcu?: string;
-  fileName: string;
-  sha256: string;
-  byteCount: number;
-  sourceUrl?: string;
-  addedAtMs: number;
-  lastUsedAtMs?: number;
-}
-
 const vehicleTypes = ['Copter', 'Plane', 'Rover', 'Sub', 'Helicopter', 'AntennaTracker'] as const;
 
 const stacks = ['ardupilot', 'px4', 'radiolink', 'betaflight', 'inav'] as const;
@@ -389,7 +43,7 @@ const stacks = ['ardupilot', 'px4', 'radiolink', 'betaflight', 'inav'] as const;
 export function FirmwareLibraryPanel() {
   const list = useRead('firmware/library', 5000);
   const usage = useRead('firmware/library/usage', 5000);
-  const packages: LibraryPackage[] = (list.data?.packages as LibraryPackage[]) ?? [];
+  const packages: CompatibleLibraryPackage[] = parseCompatiblePackages(list.data);
   const totalBytes = Number(usage.data?.totalBytes ?? list.data?.totalBytes ?? 0);
   const [stack, setStack] = useState<(typeof stacks)[number]>('betaflight');
   const [target, setTarget] = useState('');
@@ -405,8 +59,6 @@ export function FirmwareLibraryPanel() {
   const [downloadSha, setDownloadSha] = useState('');
   const [busyPkg, setBusyPkg] = useState('');
   const { run, busy, feedback } = useTask();
-  const fmtBytes = (n: number) =>
-    n > 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MiB` : n > 1024 ? `${(n / 1024).toFixed(1)} KiB` : `${n} B`;
   const boardId = /^\d+$/.test(boardIdText.trim()) ? Number(boardIdText.trim()) : undefined;
   const metaFields = {
     ...(boardId !== undefined ? { boardId } : {}),
@@ -414,15 +66,7 @@ export function FirmwareLibraryPanel() {
     ...(vehicleType ? { vehicleType } : {}),
     ...(mcu.trim() ? { mcu: mcu.trim() } : {}),
   };
-  // Organized display: group consecutive packages (list is sorted by
-  // stack/target/version) under stack + model headings.
-  const groups: { key: string; heading: string; items: LibraryPackage[] }[] = [];
-  for (const p of packages) {
-    const key = `${p.stack}/${p.target}`;
-    const last = groups[groups.length - 1];
-    if (last?.key === key) last.items.push(p);
-    else groups.push({ key, heading: `${p.stack} · ${p.manufacturer ? `${p.manufacturer} · ` : ''}${p.target}`, items: [p] });
-  }
+  const groups = groupLibraryPackages(packages);
 
   return (
     <Section title="Offline firmware library">
@@ -440,7 +84,7 @@ export function FirmwareLibraryPanel() {
             <strong>{p.stack}</strong> {p.manufacturer ? `${p.manufacturer} · ` : ''}
             {p.target} {p.version}
             {libraryPackageMetaLabel(p) ? ` · ${libraryPackageMetaLabel(p)}` : ''}
-            {' '}· {p.fileName} · {fmtBytes(p.byteCount)} · <code>{p.sha256.slice(0, 12)}…</code>
+            {' '}· {p.fileName} · {fmtBytes(p.byteCount ?? 0)} · <code>{p.sha256.slice(0, 12)}…</code>
             {p.sourceUrl ? (
               <> · <a href={p.sourceUrl} target="_blank" rel="noreferrer">source</a></>
             ) : ''}
@@ -485,7 +129,7 @@ export function FirmwareLibraryPanel() {
       <div className="tool-row">
         <label>
           Firmware family (stack){' '}
-          <select value={stack} onChange={(e) => setStack(e.target.value as (typeof stacks)[number])}>
+          <select value={stack} onChange={(e) => { const v = e.target.value; if ((stacks as readonly string[]).includes(v)) setStack(v as (typeof stacks)[number]); }}>
             {stacks.map((s) => (
               <option key={s} value={s}>
                 {s}
@@ -530,7 +174,9 @@ export function FirmwareLibraryPanel() {
                   fileName: file.name,
                   base64: await base64(file),
                 });
-                return `Stored ${(data as LibraryPackage).target} ${(data as LibraryPackage).version} in the offline library.`;
+                const stored = parseLibraryPackageRecord(data);
+                if (!stored.ok) throw Error('Library import response failed validation: ' + stored.errors.join('; '));
+                return `Stored ${stored.value.target} ${stored.value.version} in the offline library.`;
               });
             }}
           />
@@ -540,7 +186,7 @@ export function FirmwareLibraryPanel() {
         <div className="tool-row">
           <label>
             Vehicle family{' '}
-            <select aria-label="ArduPilot vehicle family" value={apFamily} onChange={(e) => setApFamily(e.target.value as (typeof vehicleTypes)[number])}>
+            <select aria-label="ArduPilot vehicle family" value={apFamily} onChange={(e) => { const v = e.target.value; if ((vehicleTypes as readonly string[]).includes(v)) setApFamily(v as (typeof vehicleTypes)[number]); }}>
               {vehicleTypes.map((v) => <option key={v} value={v}>{v}</option>)}
             </select>
           </label>
@@ -552,7 +198,9 @@ export function FirmwareLibraryPanel() {
                 const data = await post('firmware/library/download', {
                   stack: 'ardupilot', family: apFamily, board: target.trim(), boardId, version: version.trim(),
                 });
-                return `Downloaded and stored ${(data as LibraryPackage).target} ${(data as LibraryPackage).version} offline.`;
+                const stored = parseLibraryPackageRecord(data);
+                if (!stored.ok) throw Error('Library download response failed validation: ' + stored.errors.join('; '));
+                return `Downloaded and stored ${stored.value.target} ${stored.value.version} offline.`;
               })
             }
           >
@@ -571,7 +219,9 @@ export function FirmwareLibraryPanel() {
                 const data = await post('firmware/library/download', {
                   stack: 'px4', file: px4File, release: px4Release, boardId,
                 });
-                return `Downloaded and stored ${(data as LibraryPackage).target} ${(data as LibraryPackage).version} offline.`;
+                const stored = parseLibraryPackageRecord(data);
+                if (!stored.ok) throw Error('Library download response failed validation: ' + stored.errors.join('; '));
+                return `Downloaded and stored ${stored.value.target} ${stored.value.version} offline.`;
               })
             }
           >
@@ -607,7 +257,9 @@ export function FirmwareLibraryPanel() {
                         ...metaFields,
                       },
                 );
-                return `Downloaded and stored ${(data as LibraryPackage).target} ${(data as LibraryPackage).version} offline.`;
+                const stored = parseLibraryPackageRecord(data);
+                if (!stored.ok) throw Error('Library download response failed validation: ' + stored.errors.join('; '));
+                return `Downloaded and stored ${stored.value.target} ${stored.value.version} offline.`;
               })
             }
           >

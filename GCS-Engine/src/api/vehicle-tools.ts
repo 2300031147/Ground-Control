@@ -7,7 +7,7 @@ import { evidence } from './evidence.js';
 import { validateRtcm } from '../services/rtk/receiver.js';
 import { z } from 'zod';
 import { GcsError, type VehicleKey } from '../models/index.js';
-import { parseDataFlashSummary, parseULogSummary } from '../services/index.js';
+import { detectLogFormat, parseDataFlashSummary, parseULogSummary } from '../services/index.js';
 import type { GcsBackendApi } from './index.js';
 
 const auth = z.object({ authorized: z.literal(true), actor: z.string().trim().min(1).max(128) });
@@ -40,6 +40,16 @@ export async function vehicleTools(g: GcsBackendApi, k: VehicleKey, method: stri
         return tuneReview(g,k,route.split('/')[1]!,body);
       });
     }
+    case 'POST ulog-stream/start': {
+      z.strictObject({ auth }).parse(await readBody());
+      return v.startUlogStream(k);
+    }
+    case 'POST ulog-stream/stop': {
+      z.strictObject({ auth }).parse(await readBody());
+      return v.stopUlogStream(k);
+    }
+    case 'GET ulog-stream/status': return v.getUlogStream(k);
+    case 'GET ulog-stream/download': return v.downloadUlogStream(k);
     case 'GET setup/aircraft': return aircraftProfile(g,k);
     case 'POST setup/aircraft/preview': return aircraftProfile(g,k,await readBody());
     case 'GET landing/config': return {
@@ -106,7 +116,10 @@ export async function vehicleTools(g: GcsBackendApi, k: VehicleKey, method: stri
         const entry = (await v.listAutopilotLogs(k)).find(l => l.id === id);
         if (!entry) throw new GcsError('VALIDATION_ERROR', 'Unknown log ID');
         const data = await v.downloadAutopilotLog(k,id,entry.sizeBytes);
-        if (route === 'logs/download') return { entry, base64: Buffer.from(data).toString('base64') };
+        if (route === 'logs/download') {
+          const detected = detectLogFormat(data);
+          return { entry, base64: Buffer.from(data).toString('base64'), format: detected.format, extension: detected.extension };
+        }
         const samples = route === 'logs/samples';
         const limit = z.coerce.number().int().min(1).max(10000).parse(query.get('limit') ?? 1000);
         const ulog = parseULogSummary(data,{includeSamples:samples,maxSamples:limit});
@@ -175,6 +188,10 @@ export async function vehicleTools(g: GcsBackendApi, k: VehicleKey, method: stri
     case 'POST flight/goto': {
       const b = z.strictObject({ auth, latDeg: z.number(), lonDeg: z.number(), altM: z.number() }).parse(await readBody());
       return g.flightControl.gotoLocation(k,b.latDeg,b.lonDeg,b.altM,b.auth);
+    }
+    case 'POST flight/follow-target': {
+      const b = z.strictObject({ auth, latDeg: z.number(), lonDeg: z.number(), altM: z.number(), timestampMs: z.number() }).parse(await readBody());
+      return g.flightControl.followTarget(k,b.latDeg,b.lonDeg,b.altM,b.timestampMs,b.auth);
     }
     case 'POST flight/pause':
     case 'POST flight/resume': {

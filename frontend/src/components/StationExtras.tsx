@@ -3,7 +3,15 @@ import type { Fields } from '../contracts.ts';
 import React, { useEffect, useRef, useState } from 'react';
 import { auth, Fields as FieldEditor, Section, station, vehicle, useTask, base64 } from './Tools.tsx';
 import { getGcsConfig } from '../api/gcsClient.ts';
+import {
+  normalizeRemoteIdRegion,
+  remoteIdService,
+  type FixedOperatorPosition,
+  type OperatorLocationSource,
+  type RemoteIdBroadcastState,
+} from '../api/remoteIdService.ts';
 import MapCanvas from './MapCanvas.tsx';
+import { resolveBufferingProfile, type BufferingProfile } from '../planning/videoLatency.ts';
 
 export function AreaMap() {
   const [form, set] = useState({ pack: '', template: '', north: NaN, south: NaN, east: NaN, west: NaN, zoom: 15 });
@@ -84,17 +92,40 @@ export function AreaMap() {
   );
 }
 
-export function VideoFrames({ uri }: { uri: any }) {
+export function VideoFrames({ uri, lowLatency = false }: { uri: any; lowLatency?: boolean }) {
   const [attempt, retry] = useState(0),
     [grid, toggleGrid] = useState(false),
     [zoom, setZoom] = useState(1);
   const [src, show] = useState(''),
     [error, report] = useState('');
+  const [pipelineName, setPipelineName] = useState<string | null>(null);
+  const [profile, setProfile] = useState<BufferingProfile | null>(null);
+  const [dropped, setDropped] = useState(0);
+  const loadedRef = useRef(true);
+  const dropRef = useRef(false);
+  const lowLatencyRef = useRef(lowLatency);
+  lowLatencyRef.current = lowLatency;
+  // Task 095: propagate lowLatency preference changes reactively without
+  // tearing down the active preview stream.
+  useEffect(() => {
+    if (pipelineName === null) return;
+    const resolved = resolveBufferingProfile({
+      lowLatency,
+      pipeline: { pipeline: pipelineName, codec: 'mjpeg' },
+    });
+    dropRef.current = resolved.decoder.lowLatencyMode;
+    setProfile(resolved);
+  }, [lowLatency, pipelineName]);
   useEffect(() => {
     const ac = new AbortController(),
       { baseUrl, token } = getGcsConfig();
     show('');
     report('');
+    setPipelineName(null);
+    setProfile(null);
+    dropRef.current = false;
+    loadedRef.current = true;
+    setDropped(0);
     let currentUrl: string | undefined;
     async function play() {
       const r = await fetch(baseUrl + '/api/video/preview', {
@@ -105,6 +136,17 @@ export function VideoFrames({ uri }: { uri: any }) {
       });
       if (!r.ok) throw Error('Stream unavailable (' + r.status + ')');
       if (!r.body) throw Error('Video response has no body');
+      // Task 095: buffering profile from the backend-advertised pipeline.
+      const pipeline = r.headers.get('x-video-pipeline');
+      const resolved = resolveBufferingProfile({
+        lowLatency: lowLatencyRef.current,
+        pipeline: { pipeline, codec: 'mjpeg' },
+      });
+      dropRef.current = resolved.decoder.lowLatencyMode;
+      if (!ac.signal.aborted) {
+        setPipelineName(pipeline);
+        setProfile(resolved);
+      }
       const reader = r.body.getReader();
       let chunks = [],
         size = 0,
@@ -121,8 +163,24 @@ export function VideoFrames({ uri }: { uri: any }) {
               URL.revokeObjectURL(next);
               return;
             }
+            // Low-latency profile: never queue stale frames behind a slow
+            // decode. If the previous frame has not finished displaying,
+            // this frame is shown instead of it (counted as dropped).
+            if (dropRef.current && currentUrl && !loadedRef.current) {
+              URL.revokeObjectURL(currentUrl);
+              currentUrl = next;
+              loadedRef.current = false;
+              show(next);
+              if (!ac.signal.aborted) setDropped((n) => n + 1);
+              last = value[i]!;
+              start = i + 1;
+              chunks = [];
+              size = 0;
+              continue;
+            }
             if (currentUrl) URL.revokeObjectURL(currentUrl);
             currentUrl = next;
+            loadedRef.current = false;
             show(next);
             start = i + 1;
             chunks = [];
@@ -155,6 +213,7 @@ export function VideoFrames({ uri }: { uri: any }) {
           alt="Camera preview"
           style={{ width: '100%', height: '100%', objectFit: 'contain', transform: 'scale(' + zoom + ')' }}
           src={src}
+          onLoad={() => { loadedRef.current = true; }}
         />
       )}
       {grid && (
@@ -165,6 +224,13 @@ export function VideoFrames({ uri }: { uri: any }) {
       )}
       <div style={{ position: 'absolute', bottom: 6, left: 6, background: '#111c', padding: 4 }}>
         <button onClick={() => retry(attempt + 1)}>Reconnect video</button>
+        {profile && (
+          <span style={{ marginLeft: 6 }}>
+            {profile.profile} buffering{profile.bufferMs !== null ? ` ≤${profile.bufferMs}ms target` : ''}
+            {profile.achievedLowLatency ? ' · low latency measured' : lowLatency ? ' · achieved latency not measured' : ''}
+            {dropped > 0 ? ` · ${dropped} stale frames dropped` : ''}
+          </span>
+        )}
         <button aria-pressed={grid} onClick={() => toggleGrid(!grid)}>
           Center guide
         </button>
@@ -305,91 +371,73 @@ export function StickCalibration({ id, config, set, available }: StickCalibratio
   );
 }
 
-export function Broadcast({ id, form }: { id: string; form: any }) {
-  const [status, set] = useState(''),
-    [active, start] = useState(false);
-  const state = useRef<Fields | undefined>(undefined);
-  function stop() {
-    if (state.current) {
-      state.current.cancel = true;
-      clearTimeout(state.current.timer);
-    }
-  }
-  useEffect(() => {
-    stop();
-    start(false);
-    set('');
-    return stop;
-  }, [id, form]);
-  async function send(session: any) {
-    try {
-      const fix = await new Promise<GeolocationPosition>((res, rej) =>
-        navigator.geolocation.getCurrentPosition(res, rej, {
-          enableHighAccuracy: true,
-          maximumAge: 0,
-          timeout: 4500,
-        }),
-      );
-      if (session.cancel) return;
-      const { latitude, longitude, altitude } = fix.coords;
-      if (!Number.isFinite(altitude) || Date.now() - fix.timestamp > 2000)
-        throw Error('Fresh ellipsoid altitude required');
-      const update = {
-        latitude,
-        longitude,
-        altitudeGeoM: altitude,
-        fixMs: Math.floor(fix.timestamp),
-        auth,
-        confirmBroadcast: true,
-        targetComponent: form.targetComponent,
-      };
-      if (!session.full || Date.now() - session.full > 30000) {
-        await vehicle(id, 'remote-id/send', {
-          ...form,
-          description: form.description || undefined,
-          ...update,
-          locationType: 1,
-        });
-        session.full = Date.now();
-      } else await vehicle(id, 'remote-id/update', update);
-      if (session.cancel) return;
-      set('Last update ' + new Date().toLocaleTimeString(regionalFormat));
-      session.timer = setTimeout(() => send(session), 1000);
-    } catch (cause) {
-      const e = cause instanceof Error ? cause : new Error(String(cause));
-
-      if (!session.cancel) {
-        start(false);
-        set('Stopped · ' + e.message);
-      }
-    }
-  }
+export function Broadcast({
+  id,
+  form,
+  locationSource = 'gnss',
+  fixedPosition,
+  region = '',
+}: {
+  id: string;
+  form: Fields;
+  locationSource?: OperatorLocationSource;
+  fixedPosition?: FixedOperatorPosition;
+  region?: string;
+}) {
+  const [broadcastState, setBroadcastState] = useState<RemoteIdBroadcastState>(() => remoteIdService.getState());
+  const [error, setError] = useState('');
+  useEffect(() => remoteIdService.subscribe(setBroadcastState), []);
+  const active = broadcastState.active && broadcastState.vehicleKey === id;
+  const statusText = active
+    ? `Active (${broadcastState.operatorLocationSource}, type ${broadcastState.locationType}) · ${broadcastState.transmittedCount} submitted` +
+      (broadcastState.lastSubmittedAtMs
+        ? ' · last ' + new Date(broadcastState.lastSubmittedAtMs).toLocaleTimeString(regionalFormat)
+        : '') +
+      ' · over-air broadcast unverified'
+    : broadcastState.lastError
+      ? 'Stopped · ' + broadcastState.lastError
+      : broadcastState.stopReason === 'operator'
+        ? 'Stopped'
+        : broadcastState.stopReason === 'session-changed'
+          ? 'Stopped · vehicle/session changed'
+          : '';
   return (
     <>
       <p>
-        Repeated updates stop when you leave this page, edit fields or lose a fresh fix. Timing and regulatory
-        compliance are unverified.
+        Repeated updates persist in the browser session even if you close Settings or switch tabs.
+        Source: {locationSource === 'fixed' ? 'fixed coordinates (type 2)' : 'live GNSS browser position (type 1)'}.
+        Stop explicitly below or on session change. Timing and regulatory compliance are unverified.
       </p>
       <button
         onClick={() => {
+          setError('');
           if (active) {
-            stop();
-            start(false);
-            set('Stopped');
+            remoteIdService.stop('operator');
             return;
           }
-          if (
-            confirm('Repeatedly transmit identity and browser position to ' + id + ' while this page is open?')
-          ) {
-            start(true);
-            state.current = {};
-            send(state.current);
+          const sourceLabel = locationSource === 'fixed' ? 'fixed operator coordinates' : 'browser position';
+          if (!confirm(`Repeatedly transmit identity and ${sourceLabel} to ${id} until stopped?`)) return;
+          try {
+            remoteIdService.start({
+              vehicleKey: id,
+              region: normalizeRemoteIdRegion(region),
+              operatorLocationSource: locationSource,
+              fixedPosition: locationSource === 'fixed' ? fixedPosition : undefined,
+              form: {
+                targetComponent: Number(form.targetComponent),
+                operatorId: String(form.operatorId ?? ''),
+                description: form.description ? String(form.description) : undefined,
+              },
+              auth,
+            });
+          } catch (cause) {
+            setError(cause instanceof Error ? cause.message : String(cause));
           }
         }}
       >
         {active ? 'Stop position updates' : 'Start repeated updates'}
-      </button>
-      {status}
+      </button>{' '}
+      {error ? <span role="alert">{error}</span> : statusText}
     </>
   );
 }

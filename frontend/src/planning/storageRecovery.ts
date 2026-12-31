@@ -1,5 +1,4 @@
-import { DfuTransport, digest, pointer, type Restart } from './dfuse.ts';
-import type { Fields } from '../contracts.ts';
+import { DfuTransport, digest, pointer, type DfuUsbDevice, type Restart } from './dfuse.ts';
 import { BOARD_FLASH_PROFILES, type BoardFlashProfile } from './hardwareProfiles.ts';
 
 export type { BoardFlashProfile };
@@ -1062,8 +1061,12 @@ export interface MultiRegionExecutionOptions {
   onFlashModified?: () => void;
 }
 
+export interface MultiRegionDfuDevice extends DfuUsbDevice {
+  selectAlternateInterface(index: number, alternate: number): Promise<void>;
+}
+
 export async function executeMultiRegionDfu(
-  device: Fields,
+  device: MultiRegionDfuDevice,
   plan: PlannedRegion[],
   onProgress: (label: string, percent: number) => void = () => {},
   options: MultiRegionExecutionOptions = {},

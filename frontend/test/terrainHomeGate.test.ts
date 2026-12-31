@@ -63,3 +63,35 @@ test('landing missions require home agreement within 0.5 m', () => {
   assert.deepEqual(homeElevationUploadGate({ ...base, landing: true, controllerHomeAltM: 100.4 }), { ok: true });
   assert.equal(homeElevationUploadGate({ ...base, landing: true, controllerHomeAltM: null }).ok, false);
 });
+
+test('non-relative-home and mixed-frame items never credit higher home as extra clearance', () => {
+  const lowClearance = {
+    ...base,
+    minClearanceM: 8,
+    clearanceM: 10,
+    controllerHomeAltM: 110,
+    hasNonRelativeHomeItems: true,
+  };
+  const r = homeElevationUploadGate(lowClearance);
+  assert.equal(r.ok, false);
+  if (!r.ok) assert.equal(r.reason, 'clearance-not-met');
+
+  const mixedMismatch = homeElevationUploadGate({
+    ...base,
+    controllerHomeAltM: 101,
+    hasNonRelativeHomeItems: true,
+    hasMixedFrames: true,
+  });
+  assert.equal(mixedMismatch.ok, false);
+  if (!mixedMismatch.ok) assert.equal(mixedMismatch.reason, 'home-elevation-mismatch');
+
+  assert.deepEqual(
+    homeElevationUploadGate({
+      ...base,
+      controllerHomeAltM: 100.2,
+      hasNonRelativeHomeItems: true,
+      hasMixedFrames: true,
+    }),
+    { ok: true },
+  );
+});

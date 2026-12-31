@@ -2,11 +2,14 @@ import type { Fields } from '../contracts.ts';
 import React, { useState } from 'react';
 import { auth, download, vehicle, useTask } from './Tools.tsx';
 import { reviewRotors } from '../planning/rotorEvidence.ts';
+import { evaluateMotorDirection, type RotorDirection } from '../planning/motorDirection.ts';
 
 export function MotorIdentification({ id, enabled, review }: { id: string; enabled: boolean; review: any }) {
   const [plan, load] = useState<Fields | null>(null),
     [pulses, record] = useState<Fields>({}),
     [evidence, setEvidence] = useState<Fields | null>(null);
+  const [manualObs, setManualObs] = useState<Record<number, RotorDirection | undefined>>({});
+  const [escConvention, setEscConvention] = useState<'positive-is-cw' | 'positive-is-ccw' | null>(null);
   const [secured, secure] = useState(false),
     [calibrated, calibrate] = useState(false);
   const { run, busy, feedback } = useTask();
@@ -18,6 +21,7 @@ export function MotorIdentification({ id, enabled, review }: { id: string; enabl
       load(null);
       record({});
       setEvidence(null);
+      setManualObs({});
       secure(false);
       calibrate(false);
       const next = await vehicle(id, 'setup/motor-identification');
@@ -90,6 +94,20 @@ export function MotorIdentification({ id, enabled, review }: { id: string; enabl
             />{' '}
             All propellers removed, vehicle secured, area clear
           </label>
+          <div>
+            ESC signed-RPM sign convention (state it from the ESC documentation; without it ESC sign is not
+            interpreted):{' '}
+            <select
+              value={escConvention ?? ''}
+              onChange={(e) =>
+                setEscConvention(e.target.value === '' ? null : (e.target.value as 'positive-is-cw' | 'positive-is-ccw'))
+              }
+            >
+              <option value="">not stated</option>
+              <option value="positive-is-cw">positive = CW from above</option>
+              <option value="positive-is-ccw">positive = CCW from above</option>
+            </select>
+          </div>
           <table>
             <thead>
               <tr>
@@ -127,7 +145,8 @@ export function MotorIdentification({ id, enabled, review }: { id: string; enabl
                         : 'Pending'}
                       {p?.peakRpm != null && (
                         <div>
-                          ESC {p.peakRpm} RPM · {p.escRotation ?? 'sign unknown'}
+                          ESC {p.peakRpm} RPM{p.signedPeakRpm != null ? ` (signed ${p.signedPeakRpm})` : ''} ·{' '}
+                          {p.escRotation ?? 'sign unknown'}
                         </div>
                       )}
                     </td>
@@ -144,7 +163,59 @@ export function MotorIdentification({ id, enabled, review }: { id: string; enabl
                               ? 'direction matches'
                               : 'WRONG DIRECTION') +
                           (o.locationMatches ? '' : ' · WRONG POSITION')
-                        : 'Unverified'}
+                        : (() => {
+                            const v = evaluateMotorDirection({
+                              expected: r.direction === 'CW' || r.direction === 'CCW' ? r.direction : null,
+                              escRpmSigned: p?.signedPeakRpm ?? null,
+                              escSignConvention: escConvention,
+                              manualConfirmed: manualObs[r.motor] ?? null,
+                            });
+                            return (
+                              <span>
+                                {v.verdict === 'match'
+                                  ? 'direction matches'
+                                  : v.verdict === 'mismatch'
+                                    ? 'WRONG DIRECTION'
+                                    : v.verdict === 'unverified'
+                                      ? 'measured, expected unknown'
+                                      : 'Unverified'}
+                                {v.measured ? ` · measured ${v.measured} (${v.measuredSource})` : ''}
+                                {v.manuallyConfirmed ? ` · observed ${v.manuallyConfirmed}` : ''}
+                                <div className="text-slate-400">{v.reason}</div>
+                              </span>
+                            );
+                          })()}
+                      <div>
+                        Observed:{' '}
+                        {(['CW', 'CCW'] as const).map((d) => (
+                          <label key={d}>
+                            <input
+                              type="radio"
+                              name={`obs-${r.motor}`}
+                              checked={manualObs[r.motor] === d}
+                              onChange={() =>
+                                setManualObs((old) => ({ ...old, [r.motor]: d }))
+                              }
+                            />{' '}
+                            {d}{' '}
+                          </label>
+                        ))}
+                        <label>
+                          <input
+                            type="radio"
+                            name={`obs-${r.motor}`}
+                            checked={manualObs[r.motor] === undefined}
+                            onChange={() =>
+                              setManualObs((old) => {
+                                const next = { ...old };
+                                delete next[r.motor];
+                                return next;
+                              })
+                            }
+                          />{' '}
+                          not observed
+                        </label>
+                      </div>
                     </td>
                     <td>
                       <button disabled={!ready || !secured || stop} onClick={() => pulse(r)}>
@@ -160,7 +231,10 @@ export function MotorIdentification({ id, enabled, review }: { id: string; enabl
             <>
               <button
                 onClick={() =>
-                  download('output-check.json', JSON.stringify({ id, plan, pulses, evidence }, null, 2))
+                  download(
+                    'output-check.json',
+                    JSON.stringify({ id, plan, pulses, evidence, manualObs, escConvention }, null, 2),
+                  )
                 }
               >
                 Export test record

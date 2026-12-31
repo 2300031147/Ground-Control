@@ -3,7 +3,6 @@ import { Section, useRead, useTask } from './Tools.tsx';
 import { post } from './ReleasePicker.tsx';
 import {
   FIRMWARE_VERIFICATION_LABELS,
-  isStartupConfirmedStatus,
   parseFirmwareVerificationResponse,
   rebootStatus,
   verificationAttemptKey,
@@ -94,9 +93,9 @@ export function PostInstallVerification({ serial, serialAliases, started, image,
     ? (discovery.data.ports as { radio: boolean; path: string; linkId: string }[])
     : [];
   const vehicleList: Vehicle[] = Array.isArray(links.data?.vehicles) ? links.data.vehicles : [];
-  const message = expectedMsp ? null : rebootStatus(installed, deviceList, portList, vehicleList);
-  const frontendConfirmed = expectedMsp ? false : isStartupConfirmedStatus(message);
-  const overdue = !expectedMsp && !message && Date.now() - started > 90000;
+  const assessment = expectedMsp ? null : rebootStatus(installed, deviceList, portList, vehicleList);
+  const frontendConfirmed = assessment?.kind === 'confirmed-exact';
+  const overdue = !expectedMsp && !assessment && Date.now() - started > 90000;
 
   const verifyWithBackend = (port?: string, confirmSerial?: string) => {
     if (!installSessionId) return Promise.resolve(undefined);
@@ -165,7 +164,7 @@ export function PostInstallVerification({ serial, serialAliases, started, image,
         />
       ) : (
         <p role={overdue ? 'alert' : 'status'}>
-          {message ?? (overdue
+          {assessment?.message ?? (overdue
             ? 'Startup unconfirmed. The same controller has not reported its running firmware version. Do not fly or repeat the flash; check the USB connection and manufacturer recovery instructions.'
             : 'Write verified. Waiting for the same controller (same USB serial) to report its running firmware version…')}
         </p>

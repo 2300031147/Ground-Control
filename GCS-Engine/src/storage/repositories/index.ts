@@ -22,6 +22,12 @@ export interface ParameterBackupRecord {
    *  mapping; null for ArduPilot, ambiguous/unreviewed boards, and
    *  pre-v13 backups — never invented). */
   px4BoardId?: number | null;
+  /** Hardware revision observed on the controller at backup time; null for
+   *  pre-v15 backups or when not genuinely reported — never invented. */
+  hardwareRevision?: string | null;
+  /** Hardware board model observed on the controller at backup time; null for
+   *  pre-v15 backups or when not genuinely reported — never invented. */
+  boardModel?: string | null;
 }
 
 export interface ParameterHistoryRecord {
@@ -71,6 +77,10 @@ export interface FirmwareInstallSessionRecord {
    *  exact hardware identity. Null for other stacks and legacy sessions. */
   radioLinkModel?: string | null;
   flashVerifiedAtMs: number | null;
+  bootRequested?: boolean | null;
+  bootAcknowledged?: boolean | null;
+  rebootOutcome?: 'acknowledged' | 'requested' | 'failed' | null;
+  bootError?: string | null;
   interruptedFromPhase: string | null;
   phase: string;
   verificationStatus: string | null;
@@ -133,8 +143,8 @@ export class StorageRepositories implements FirmwareLibraryRepository {
   saveParameterBackup(rec: ParameterBackupRecord): void {
     const db = this.storage.getConnection();
     db.prepare(`
-      INSERT INTO parameter_backups (backup_id, vehicle_key, label, created_at_ms, param_count, payload_json, firmware_version, firmware_family, device_serial, install_session_id, board_id, px4_board_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO parameter_backups (backup_id, vehicle_key, label, created_at_ms, param_count, payload_json, firmware_version, firmware_family, device_serial, install_session_id, board_id, px4_board_id, hardware_revision, board_model)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       rec.backupId,
       rec.vehicleKey,
@@ -148,43 +158,20 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       rec.installSessionId ?? null,
       rec.boardId ?? null,
       rec.px4BoardId ?? null,
+      rec.hardwareRevision ?? null,
+      rec.boardModel ?? null,
     );
   }
 
   getParameterBackup(backupId: string): ParameterBackupRecord | null {
     const db = this.storage.getConnection();
     const row = db
-      .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, payload_json, firmware_version, firmware_family, device_serial, install_session_id, board_id, px4_board_id FROM parameter_backups WHERE backup_id = ?')
-      .get(backupId) as
-      | {
-          backup_id: string;
-          vehicle_key: string;
-          label: string;
-          created_at_ms: number;
-          param_count: number;
-          payload_json: string;
-          firmware_version?: string | null;
-          firmware_family?: string | null;
-          device_serial?: string | null;
-          install_session_id?: string | null;
-          board_id?: number | null;
-          px4_board_id?: number | null;
-        }
-      | undefined;
+      .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, payload_json, firmware_version, firmware_family, device_serial, install_session_id, board_id, px4_board_id, hardware_revision, board_model FROM parameter_backups WHERE backup_id = ?')
+      .get(backupId) as (ParameterBackupMetaRow & { payload_json: string }) | undefined;
     if (!row) return null;
     return {
-      backupId: row.backup_id,
-      vehicleKey: row.vehicle_key,
-      label: row.label,
-      createdAtMs: row.created_at_ms,
-      paramCount: row.param_count,
+      ...parameterBackupMetaFromRow(row),
       params: JSON.parse(row.payload_json) as Record<string, { value: number; wireType: number }>,
-      firmwareVersion: row.firmware_version ?? null,
-      firmwareFamily: row.firmware_family ?? null,
-      deviceSerial: row.device_serial ?? null,
-      installSessionId: row.install_session_id ?? null,
-      boardId: row.board_id ?? null,
-      px4BoardId: row.px4_board_id ?? null,
     };
   }
 
@@ -193,70 +180,22 @@ export class StorageRepositories implements FirmwareLibraryRepository {
     const rows = (
       vehicleKey
         ? db
-            .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, firmware_version, firmware_family, device_serial, install_session_id, board_id, px4_board_id FROM parameter_backups WHERE vehicle_key = ? ORDER BY created_at_ms DESC')
+            .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, firmware_version, firmware_family, device_serial, install_session_id, board_id, px4_board_id, hardware_revision, board_model FROM parameter_backups WHERE vehicle_key = ? ORDER BY created_at_ms DESC')
             .all(vehicleKey)
         : db
-            .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, firmware_version, firmware_family, device_serial, install_session_id, board_id, px4_board_id FROM parameter_backups ORDER BY created_at_ms DESC')
+            .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, firmware_version, firmware_family, device_serial, install_session_id, board_id, px4_board_id, hardware_revision, board_model FROM parameter_backups ORDER BY created_at_ms DESC')
             .all()
-    ) as Array<{
-      backup_id: string;
-      vehicle_key: string;
-      label: string;
-      created_at_ms: number;
-      param_count: number;
-      firmware_version?: string | null;
-      firmware_family?: string | null;
-      device_serial?: string | null;
-      install_session_id?: string | null;
-      board_id?: number | null;
-          px4_board_id?: number | null;
-    }>;
-    return rows.map((r) => ({
-      backupId: r.backup_id,
-      vehicleKey: r.vehicle_key,
-      label: r.label,
-      createdAtMs: r.created_at_ms,
-      paramCount: r.param_count,
-      firmwareVersion: r.firmware_version ?? null,
-      firmwareFamily: r.firmware_family ?? null,
-      deviceSerial: r.device_serial ?? null,
-      installSessionId: r.install_session_id ?? null,
-      boardId: r.board_id ?? null,
-      px4BoardId: r.px4_board_id ?? null,
-    }));
+    ) as ParameterBackupMetaRow[];
+    return rows.map(parameterBackupMetaFromRow);
   }
 
   /** Backups captured against a physical USB serial, across link/vehicle-key changes. */
   listParameterBackupsByDevice(deviceSerial: string): Array<Omit<ParameterBackupRecord, 'params'>> {
     const db = this.storage.getConnection();
     const rows = db
-      .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, firmware_version, firmware_family, device_serial, install_session_id, board_id, px4_board_id FROM parameter_backups WHERE lower(device_serial) = lower(?) ORDER BY created_at_ms DESC')
-      .all(deviceSerial) as Array<{
-        backup_id: string;
-        vehicle_key: string;
-        label: string;
-        created_at_ms: number;
-        param_count: number;
-        firmware_version?: string | null;
-        firmware_family?: string | null;
-        device_serial?: string | null;
-        install_session_id?: string | null;
-        board_id?: number | null;
-          px4_board_id?: number | null;
-      }>;
-    return rows.map((r) => ({
-      backupId: r.backup_id,
-      vehicleKey: r.vehicle_key,
-      label: r.label,
-      createdAtMs: r.created_at_ms,
-      paramCount: r.param_count,
-      firmwareVersion: r.firmware_version ?? null,
-      firmwareFamily: r.firmware_family ?? null,
-      deviceSerial: r.device_serial ?? null,
-      installSessionId: r.install_session_id ?? null,
-      boardId: r.board_id ?? null,
-      px4BoardId: r.px4_board_id ?? null,
-    }));
+      .prepare('SELECT backup_id, vehicle_key, label, created_at_ms, param_count, firmware_version, firmware_family, device_serial, install_session_id, board_id, px4_board_id, hardware_revision, board_model FROM parameter_backups WHERE lower(device_serial) = lower(?) ORDER BY created_at_ms DESC')
+      .all(deviceSerial) as ParameterBackupMetaRow[];
+    return rows.map(parameterBackupMetaFromRow);
   }
 
   /** Record which firmware installation a backup belongs to (pre-update capture). */
@@ -495,9 +434,11 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       INSERT INTO firmware_install_sessions (
         session_id, kind, stack, target, board_id, controller_serial,
         firmware_sha256, firmware_version, vehicle_type, manufacturer, hardware_revision,
-        application_serial, serial_aliases, radio_link_model, library_package_id, flash_verified_at_ms, interrupted_from_phase, phase, verification_status,
+        application_serial, serial_aliases, radio_link_model, library_package_id, flash_verified_at_ms,
+        boot_requested, boot_acknowledged, reboot_outcome, boot_error,
+        interrupted_from_phase, phase, verification_status,
         last_error, created_at_ms, updated_at_ms
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(session_id) DO UPDATE SET
         kind=excluded.kind,
         stack=excluded.stack,
@@ -514,6 +455,10 @@ export class StorageRepositories implements FirmwareLibraryRepository {
         radio_link_model=excluded.radio_link_model,
         library_package_id=excluded.library_package_id,
         flash_verified_at_ms=excluded.flash_verified_at_ms,
+        boot_requested=excluded.boot_requested,
+        boot_acknowledged=excluded.boot_acknowledged,
+        reboot_outcome=excluded.reboot_outcome,
+        boot_error=excluded.boot_error,
         interrupted_from_phase=excluded.interrupted_from_phase,
         phase=excluded.phase,
         verification_status=excluded.verification_status,
@@ -536,6 +481,10 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       rec.radioLinkModel ?? null,
       rec.libraryPackageId ?? null,
       rec.flashVerifiedAtMs,
+      rec.bootRequested == null ? null : rec.bootRequested ? 1 : 0,
+      rec.bootAcknowledged == null ? null : rec.bootAcknowledged ? 1 : 0,
+      rec.rebootOutcome ?? null,
+      rec.bootError ?? null,
       rec.interruptedFromPhase,
       rec.phase,
       rec.verificationStatus,
@@ -555,6 +504,10 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       applicationSerial?: string | null;
       serialAliases?: string[] | null;
       flashVerifiedAtMs?: number | null;
+      bootRequested?: boolean | null;
+      bootAcknowledged?: boolean | null;
+      rebootOutcome?: 'acknowledged' | 'requested' | 'failed' | null;
+      bootError?: string | null;
       updatedAtMs?: number;
     },
   ): void {
@@ -588,6 +541,22 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       sets.push('flash_verified_at_ms = ?');
       values.push(patch.flashVerifiedAtMs);
     }
+    if (patch.bootRequested !== undefined) {
+      sets.push('boot_requested = ?');
+      values.push(patch.bootRequested == null ? null : patch.bootRequested ? 1 : 0);
+    }
+    if (patch.bootAcknowledged !== undefined) {
+      sets.push('boot_acknowledged = ?');
+      values.push(patch.bootAcknowledged == null ? null : patch.bootAcknowledged ? 1 : 0);
+    }
+    if (patch.rebootOutcome !== undefined) {
+      sets.push('reboot_outcome = ?');
+      values.push(patch.rebootOutcome);
+    }
+    if (patch.bootError !== undefined) {
+      sets.push('boot_error = ?');
+      values.push(patch.bootError);
+    }
     sets.push('updated_at_ms = ?');
     values.push(patch.updatedAtMs ?? Date.now());
     values.push(sessionId);
@@ -601,7 +570,9 @@ export class StorageRepositories implements FirmwareLibraryRepository {
       .prepare(`
         SELECT session_id, kind, stack, target, board_id, controller_serial,
           firmware_sha256, firmware_version, vehicle_type, manufacturer, hardware_revision,
-          application_serial, serial_aliases, radio_link_model, library_package_id, flash_verified_at_ms, interrupted_from_phase, phase, verification_status,
+          application_serial, serial_aliases, radio_link_model, library_package_id, flash_verified_at_ms,
+          boot_requested, boot_acknowledged, reboot_outcome, boot_error,
+          interrupted_from_phase, phase, verification_status,
           last_error, created_at_ms, updated_at_ms
         FROM firmware_install_sessions WHERE session_id = ?
       `)
@@ -623,6 +594,10 @@ export class StorageRepositories implements FirmwareLibraryRepository {
             radio_link_model: string | null;
           library_package_id: string | null;
           flash_verified_at_ms: number | null;
+          boot_requested: number | null;
+          boot_acknowledged: number | null;
+          reboot_outcome: string | null;
+          boot_error: string | null;
           interrupted_from_phase: string | null;
           phase: string;
           verification_status: string | null;
@@ -643,7 +618,9 @@ export class StorageRepositories implements FirmwareLibraryRepository {
             .prepare(`
               SELECT session_id, kind, stack, target, board_id, controller_serial,
                 firmware_sha256, firmware_version, vehicle_type, manufacturer, hardware_revision,
-                application_serial, serial_aliases, radio_link_model, library_package_id, flash_verified_at_ms, interrupted_from_phase, phase, verification_status,
+                application_serial, serial_aliases, radio_link_model, library_package_id, flash_verified_at_ms,
+                boot_requested, boot_acknowledged, reboot_outcome, boot_error,
+                interrupted_from_phase, phase, verification_status,
                 last_error, created_at_ms, updated_at_ms
               FROM firmware_install_sessions
               WHERE phase NOT IN ('completed-verified', 'failed-before-erase', 'cleared')
@@ -654,7 +631,9 @@ export class StorageRepositories implements FirmwareLibraryRepository {
             .prepare(`
               SELECT session_id, kind, stack, target, board_id, controller_serial,
                 firmware_sha256, firmware_version, vehicle_type, manufacturer, hardware_revision,
-                application_serial, serial_aliases, radio_link_model, library_package_id, flash_verified_at_ms, interrupted_from_phase, phase, verification_status,
+                application_serial, serial_aliases, radio_link_model, library_package_id, flash_verified_at_ms,
+                boot_requested, boot_acknowledged, reboot_outcome, boot_error,
+                interrupted_from_phase, phase, verification_status,
                 last_error, created_at_ms, updated_at_ms
               FROM firmware_install_sessions
               ORDER BY created_at_ms DESC
@@ -677,6 +656,10 @@ export class StorageRepositories implements FirmwareLibraryRepository {
             radio_link_model: string | null;
       library_package_id: string | null;
       flash_verified_at_ms: number | null;
+      boot_requested: number | null;
+      boot_acknowledged: number | null;
+      reboot_outcome: string | null;
+      boot_error: string | null;
       interrupted_from_phase: string | null;
       phase: string;
       verification_status: string | null;
@@ -755,6 +738,40 @@ export class StorageRepositories implements FirmwareLibraryRepository {
   }
 }
 
+type ParameterBackupMetaRow = {
+  backup_id: string;
+  vehicle_key: string;
+  label: string;
+  created_at_ms: number;
+  param_count: number;
+  firmware_version?: string | null;
+  firmware_family?: string | null;
+  device_serial?: string | null;
+  install_session_id?: string | null;
+  board_id?: number | null;
+  px4_board_id?: number | null;
+  hardware_revision?: string | null;
+  board_model?: string | null;
+};
+
+function parameterBackupMetaFromRow(row: ParameterBackupMetaRow): Omit<ParameterBackupRecord, 'params'> {
+  return {
+    backupId: row.backup_id,
+    vehicleKey: row.vehicle_key,
+    label: row.label,
+    createdAtMs: row.created_at_ms,
+    paramCount: row.param_count,
+    firmwareVersion: row.firmware_version ?? null,
+    firmwareFamily: row.firmware_family ?? null,
+    deviceSerial: row.device_serial ?? null,
+    installSessionId: row.install_session_id ?? null,
+    boardId: row.board_id ?? null,
+    px4BoardId: row.px4_board_id ?? null,
+    hardwareRevision: row.hardware_revision ?? null,
+    boardModel: row.board_model ?? null,
+  };
+}
+
 function firmwareLibraryPackageFromRow(row: Record<string, unknown>): FirmwareLibraryPackageRecord {
   return {
     packageId: String(row.package_id),
@@ -805,6 +822,10 @@ function firmwareInstallSessionFromRow(row: {
             radio_link_model: string | null;
   library_package_id: string | null;
   flash_verified_at_ms: number | null;
+  boot_requested: number | null;
+  boot_acknowledged: number | null;
+  reboot_outcome: string | null;
+  boot_error: string | null;
   interrupted_from_phase: string | null;
   phase: string;
   verification_status: string | null;
@@ -812,6 +833,10 @@ function firmwareInstallSessionFromRow(row: {
   created_at_ms: number;
   updated_at_ms: number;
 }): FirmwareInstallSessionRecord {
+  const outcome =
+    row.reboot_outcome === 'acknowledged' || row.reboot_outcome === 'requested' || row.reboot_outcome === 'failed'
+      ? row.reboot_outcome
+      : null;
   return {
     sessionId: row.session_id,
     kind: row.kind,
@@ -829,6 +854,10 @@ function firmwareInstallSessionFromRow(row: {
     radioLinkModel: row.radio_link_model ?? null,
     libraryPackageId: row.library_package_id ?? null,
     flashVerifiedAtMs: row.flash_verified_at_ms ?? null,
+    bootRequested: row.boot_requested == null ? null : row.boot_requested !== 0,
+    bootAcknowledged: row.boot_acknowledged == null ? null : row.boot_acknowledged !== 0,
+    rebootOutcome: outcome,
+    bootError: row.boot_error ?? null,
     interruptedFromPhase: row.interrupted_from_phase ?? null,
     phase: row.phase,
     verificationStatus: row.verification_status,

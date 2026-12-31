@@ -24,6 +24,8 @@ export interface CalibrationOptions {
   longitude?: number;
   propellersRemoved?: boolean;
   batteryDisconnected?: boolean;
+  /** Explicit operator authorization to run motors for CompassMot (task 027). */
+  motorsAuthorized?: boolean;
 }
 
 export interface CalibrationSessionView {
@@ -47,6 +49,11 @@ export interface CalibrationSessionView {
   compassProgress: Record<number, number>;
   compassReports: Record<number, { fitness: number; offsets: number[]; saved: boolean }>;
   radioEndpoints: Record<number, { min: number; max: number; latest: number; samples: number }>;
+  compassMotSamples: number;
+  compassMotLatest: {
+    current: number; compensationX: number; compensationY: number; compensationZ: number;
+    throttle: number; interference: number; receivedAtMs: number;
+  } | null;
   startedAtMs: number;
   endedAtMs: number | null;
 }
@@ -74,6 +81,7 @@ const ALL_CAL_TYPES: readonly CalibrationType[] = [
   'esc',
   'gyroscope',
   'compass',
+  'compassmot',
   'level_horizon',
   'radio',
   'barometer',
@@ -177,6 +185,11 @@ export class CalibrationService implements ManagedService {
         throw new GcsError('VALIDATION_ERROR', 'A known heading and valid coordinate pair or vehicle location are required');
       }
     }
+    if (type === 'compassmot' && vehicle.adapter.family === 'ardupilot' &&
+        (options.motorsAuthorized !== true || options.propellersRemoved !== true ||
+         !this.security.isVehicleTrusted(vehicleKey))) {
+      throw new GcsError('UNAUTHORIZED', 'CompassMot requires a trusted bench session with explicit motor authorization and confirmed propeller removal');
+    }
     if (type === 'esc' && vehicle.adapter.family === 'px4' &&
         (!this.security.getPolicy().allowBenchOutputs || !this.security.isVehicleTrusted(vehicleKey) ||
          options.propellersRemoved !== true || options.batteryDisconnected !== true)) {
@@ -215,6 +228,8 @@ export class CalibrationService implements ManagedService {
       reviewCompass: options?.reviewCompass ?? false,
       compassProgress: {},
       compassReports: {},
+      compassMotSamples: 0,
+      compassMotLatest: null,
       radioEndpoints: {},
     };
     this.sessions.set(sessionId, session);
@@ -274,6 +289,20 @@ export class CalibrationService implements ManagedService {
       session.acknowledgements.push('FIXED_MAG_CAL_YAW: ' + result.resultName);
       if (result.accepted) this.completeSession(session, { firmwareAck: result.resultName });
       else this.failSession(session, result.resultName);
+      return;
+    }
+
+    if (session.type === 'compassmot') {
+      // No start command is sent: this repo has no locally verified
+      // CompassMot start-command encoding, and guessing one could spin
+      // motors under different semantics. The operator starts CompassMot
+      // vehicle-side (propellers removed, vehicle secured); this session
+      // records COMPASSMOT_STATUS and confirms completion explicitly.
+      session.state = 'WaitingForOperatorConfirmation';
+      session.operatorPrompt =
+        'Start CompassMot on the vehicle now (propellers removed, vehicle secured). Confirm once COMPASSMOT_STATUS shows live motor current.';
+      session.pendingOperatorAction = 'confirm_compassmot_running';
+      this.emitProgress(session, session.operatorPrompt);
       return;
     }
 
@@ -383,6 +412,30 @@ export class CalibrationService implements ManagedService {
     }
     if (action !== 'confirm' && action !== session.pendingOperatorAction) {
       throw new GcsError('CONFLICT', 'Operator response does not match the current step');
+    }
+    if (session.type === 'compassmot') {
+      if (action === 'confirm_compassmot_running') {
+        session.state = 'WaitingForOperatorConfirmation';
+        session.pendingOperatorAction = 'confirm_compassmot_complete';
+        session.operatorPrompt =
+          'CompassMot is running on the vehicle. Confirm completion only after the motor sweep finishes on the vehicle.';
+        this.armSessionTimeout(session);
+        this.emitProgress(session, session.operatorPrompt);
+        return this.toView(session);
+      }
+      if (action === 'confirm_compassmot_complete') {
+        if (session.compassMotSamples < 5 || !session.compassMotLatest)
+          throw new GcsError(
+            'PRECONDITION_FAILED',
+            `Insufficient COMPASSMOT_STATUS samples (${session.compassMotSamples}/5 minimum) recorded; completion cannot be confirmed`,
+          );
+        this.completeSession(session, {
+          samples: session.compassMotSamples,
+          latest: { ...session.compassMotLatest },
+        });
+        return this.toView(session);
+      }
+      throw new GcsError('PRECONDITION_FAILED', 'Unexpected CompassMot operator action');
     }
     if (session.type === 'radio') {
       const moved = Object.values(session.radioEndpoints).filter(r => r.samples > 1 && r.max > r.min);
@@ -548,6 +601,27 @@ export class CalibrationService implements ManagedService {
       return;
     }
 
+    if (active.type === 'compassmot' && active.family === 'ardupilot' && pkt.msgName === 'COMPASSMOT_STATUS') {
+      const f = pkt.fields;
+      active.compassMotLatest = {
+        current: Number(f.current),
+        compensationX: Number(f.CompensationX),
+        compensationY: Number(f.CompensationY),
+        compensationZ: Number(f.CompensationZ),
+        throttle: Number(f.throttle),
+        interference: Number(f.interference),
+        receivedAtMs: Date.now(),
+      };
+      active.compassMotSamples += 1;
+      this.armSessionTimeout(active);
+      this.emitProgress(
+        active,
+        `COMPASSMOT_STATUS #${active.compassMotSamples}: current ${active.compassMotLatest.current} A, ` +
+          `throttle ${active.compassMotLatest.throttle}, interference ${active.compassMotLatest.interference}`,
+      );
+      return;
+    }
+
     if (active.family !== 'ardupilot' || active.type !== 'compass' || !['MAG_CAL_PROGRESS','MAG_CAL_REPORT'].includes(pkt.msgName) ||
         active.state === 'WaitingForOperatorConfirmation' || active.state === 'AwaitingVerification') return;
     const id = Number(pkt.fields.compass_id);
@@ -703,6 +777,8 @@ export class CalibrationService implements ManagedService {
       compassProgress: { ...s.compassProgress },
       compassReports: structuredClone(s.compassReports),
       radioEndpoints: structuredClone(s.radioEndpoints),
+      compassMotSamples: s.compassMotSamples,
+      compassMotLatest: s.compassMotLatest ? { ...s.compassMotLatest } : null,
       startedAtMs: s.startedAtMs,
       endedAtMs: s.endedAtMs,
     };

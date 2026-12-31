@@ -153,6 +153,11 @@ export class SecurityManager {
     return this.linkSigningKeys.has(linkId);
   }
 
+  /** Link ids with a configured signing key (never the key material itself). */
+  listSigningLinks(): string[] {
+    return [...this.linkSigningKeys.keys()];
+  }
+
   recordEvent(
     category: SecurityEvent['category'],
     source: string,

@@ -40,3 +40,58 @@ export function reviewedGains(baseline: any, candidate: any, fresh: any, restore
     throw Error('Gains changed or no differences. Compare again before review.');
   return Object.fromEntries(changes.map((p: any) => [p.name, restore ? p.before : p.after]));
 }
+
+export const AUTOTUNE_STORAGE_PREFIX = 'aerovhyn.autoTuneReview.v1.';
+const memoryFallback = new Map<string, string>();
+
+function sessionStorageKey(id: string, firstSeenAtMs: number | string | undefined): string {
+  return `${AUTOTUNE_STORAGE_PREFIX}${id}:${String(firstSeenAtMs ?? 'unknown')}`;
+}
+
+function getStorage(): Storage | null {
+  try {
+    return typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage
+      ? globalThis.localStorage
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadAutoTuneSnapshot<T extends { firstSeen?: number } = any>(
+  id: string,
+  firstSeenAtMs: number | undefined,
+): T | null {
+  const key = sessionStorageKey(id, firstSeenAtMs);
+  try {
+    const store = getStorage();
+    const raw = store ? store.getItem(key) : memoryFallback.get(key) ?? null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as T;
+    if (!parsed || typeof parsed !== 'object' || parsed.firstSeen !== firstSeenAtMs) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function saveAutoTuneSnapshot(id: string, firstSeenAtMs: number | undefined, snapshot: unknown): void {
+  const key = sessionStorageKey(id, firstSeenAtMs);
+  const serialized = JSON.stringify(snapshot);
+  memoryFallback.set(key, serialized);
+  try {
+    getStorage()?.setItem(key, serialized);
+  } catch {
+    // Storage unavailable (private mode/quota): session fallback remains in memory.
+  }
+}
+
+export function clearAutoTuneSnapshot(id: string, firstSeenAtMs: number | undefined): void {
+  const key = sessionStorageKey(id, firstSeenAtMs);
+  memoryFallback.delete(key);
+  try {
+    getStorage()?.removeItem(key);
+  } catch {
+    // Ignore storage removal errors.
+  }
+}

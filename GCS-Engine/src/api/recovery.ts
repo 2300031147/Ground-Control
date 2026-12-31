@@ -1,6 +1,16 @@
 import type { UsbDiscovery } from './usb.js';
 import { classifyUsb } from './usbIdentity.js';
-import { assertUsbFirmwareTarget, firmwareTargetMatchLevel, independentTargetEvidence, isAmbiguousSharedBoardId, radioLinkIdentity, usbFirmwareModel } from '../services/firmware-flash/compatibility.js';
+import {
+  assertUsbFirmwareTarget,
+  describeOfflinePackageConflict,
+  firmwareTargetMatchLevel,
+  independentTargetEvidence,
+  isAmbiguousSharedBoardId,
+  offlinePackageIdentityKey,
+  radioLinkIdentity,
+  usbFirmwareModel,
+} from '../services/firmware-flash/compatibility.js';
+import { UsbIdentityTransitionService, type UsbDeviceObservation } from '../services/firmware-flash/usb-identity-transition.js';
 import { exactFirmwareVersion } from '../services/firmware-flash/install-sessions.js';
 import {
   assertRadioLinkSelection, radioLinkModels, type RadioLinkProbe, type RadioLinkSelection,
@@ -103,6 +113,7 @@ const execute = z.strictObject({
   auth: z.strictObject({ actor: z.string().trim().min(1), authorized: z.literal(true) }),
 });
 export class Recovery {
+  private readonly usbTransitions = new UsbIdentityTransitionService();
   private fpv?: { id: string; timer: NodeJS.Timeout; writing: boolean; recovery?: z.infer<typeof dfuRecovery>; approved: boolean };
   private session?: {
     id: string;
@@ -146,6 +157,7 @@ export class Recovery {
     }
     if (!this.session) return;
     clearTimeout(this.session.timer);
+    this.usbTransitions.removeSession(this.session.id);
     this.cancelWhenIdle = false;
     this.session = undefined;
     this.pending = undefined;
@@ -291,6 +303,16 @@ export class Recovery {
         timer,
         initialModel,
       };
+      this.usbTransitions.beginSession(id, {
+        serialNumber: serial,
+        vendorId: device.vendorId,
+        productId: device.productId,
+        path: device.path,
+        mode: 'application',
+        ...(hardware?.apjBoardId !== undefined ? { boardId: hardware.apjBoardId } : {}),
+        ...(hardware?.px4BoardId !== undefined ? { px4ProductId: hardware.px4BoardId } : {}),
+        observedAtMs: Date.now(),
+      });
       return { session: id, autoReboot: autoRebootStatus };
     } catch (e) {
       this.usb.resume();
@@ -361,7 +383,7 @@ export class Recovery {
     session.timer.refresh();
     const info = vendor ? await g.firmwareFlash.identify(device.path, vendor) : await g.firmwareFlash.identify(device.path);
     if (vendor && (!('radioLink' in info) || !info.radioLink))
-      throw new GcsError('UNSUPPORTED', 'Could not verify the bootloader. Use RadioLink recovery.');
+      throw new GcsError('UNSUPPORTED', 'Could not verify the bootloader. Use RadioLink recovery.', { details: { recoveryRequired: 'radiolink' } });
     if (reidentifiedBy) {
       if (info.boardId !== session.reportedBoardId) {
         throw new GcsError(
@@ -369,8 +391,59 @@ export class Recovery {
           `Newly detected bootloader board ID ${info.boardId} does not match previous controller board ID ${session.reportedBoardId}.`,
         );
       }
+      // Task 024: enforce replacement-serial qualification through the shared
+      // UsbIdentityTransitionService (unique candidate + matching board
+      // evidence + same-port topology or explicit operator confirmation).
+      const initial = session.initialTopology;
+      const topologyKey = (d: { locationId?: string; pnpId?: string }) => d.locationId || d.pnpId;
+      const topologyMatches = !!initial && !!topologyKey(initial) &&
+        topologyKey(initial) === topologyKey(device);
+      const nowMs = Date.now();
+      const candidateObs: UsbDeviceObservation = {
+        serialNumber: device.serialNumber!,
+        vendorId: device.vendorId,
+        productId: device.productId,
+        path: device.path,
+        mode: 'serial-bootloader',
+        boardId: info.boardId,
+        observedAtMs: nowMs,
+      };
+      const allCandidateObs: UsbDeviceObservation[] = eligible
+        .filter((d) => !!d.serialNumber && !session.baselineSerials.has(d.serialNumber))
+        .map((d) => ({
+          serialNumber: d.serialNumber!,
+          vendorId: d.vendorId,
+          productId: d.productId,
+          path: d.path,
+          mode: 'serial-bootloader' as const,
+          ...(d.path === device.path ? { boardId: info.boardId } : {}),
+          observedAtMs: nowMs,
+        }));
+      const transition = this.usbTransitions.qualify(
+        session.id,
+        candidateObs,
+        allCandidateObs,
+        { operatorConfirmedReplacement: confirmIdentity || topologyMatches },
+      );
+      if (transition.outcome !== 'same-device') {
+        throw new GcsError(
+          'CONFLICT',
+          `Replacement USB serial '${device.serialNumber}' could not be qualified as the same controller (${transition.reason}). Confirm this exact controller and disconnect other devices.`,
+          { details: { reason: transition.reason } },
+        );
+      }
       // Lock the session onto the verified re-enumerated USB serial so review/flash still require exact match.
       session.serial = device.serialNumber!;
+    } else if (device.serialNumber) {
+      this.usbTransitions.record(session.id, {
+        serialNumber: device.serialNumber,
+        vendorId: device.vendorId,
+        productId: device.productId,
+        path: device.path,
+        mode: 'serial-bootloader',
+        boardId: info.boardId,
+        observedAtMs: Date.now(),
+      });
     }
     session.probe = {
       ...info, port: device.path, vendorId: device.vendorId, productId: device.productId,
@@ -710,6 +783,9 @@ export class Recovery {
           if (declaredManufacturer && candidate.manufacturer && norm(declaredManufacturer) !== norm(candidate.manufacturer)) {
             return `Selected package manufacturer '${declaredManufacturer}' does not match the offline library record manufacturer '${candidate.manufacturer}' for this firmware digest. Refusing to use it.`;
           }
+          if (declaredRevision && !candidate.hardwareRevision) {
+            return `Selected package hardware revision '${declaredRevision}' cannot be verified because offline library record '${candidate.packageId}' records no hardware revision. Refusing to use it.`;
+          }
           if (declaredRevision && candidate.hardwareRevision && norm(declaredRevision) !== norm(candidate.hardwareRevision)) {
             return `Selected package hardware revision '${declaredRevision}' does not match the offline library record revision '${candidate.hardwareRevision}' for this firmware digest. Refusing to use it.`;
           }
@@ -722,19 +798,27 @@ export class Recovery {
           return null;
         };
         if (!declaredPackageId && hashMatches.length > 1) {
-          // Identical bytes under several records (Prompt 10): never pick
-          // arbitrarily. Declared provenance + image evidence must narrow
-          // the candidates to one identity; conflicting survivors require
-          // explicit package-ID selection.
+          // Identical bytes under several records (Task 010): never pick
+          // arbitrarily or silently collapse conflicting records. Declared
+          // provenance + image evidence must narrow the candidates to one
+          // identity; conflicting survivors require explicit package-ID
+          // selection and expose the exact conflicting fields.
           const survivors = hashMatches.filter((c) => !mismatchOf(c));
           if (survivors.length === 0) {
-            throw new GcsError('CONFLICT', `No stored offline library package for this firmware digest matches the image and selected metadata (candidates: ${hashMatches.map((p) => p.packageId).join(', ')}). Refusing to use it.`);
+            const { conflictingFields, summary } = describeOfflinePackageConflict(hashMatches);
+            throw new GcsError(
+              'CONFLICT',
+              `No stored offline library package for this firmware digest matches the image and selected metadata (${summary}). Refusing to use it.`,
+              { details: { sha256: digest, reason: 'conflicting-offline-package-metadata', conflictingFields, candidates: hashMatches.map((p) => p.packageId) } },
+            );
           }
-          const identityOf = (p: (typeof hashMatches)[number]) =>
-            [p.stack, p.target, p.version, p.manufacturer, p.hardwareRevision, p.vehicleType, p.boardId, p.mcu]
-              .map((v) => v ?? '').join('|');
-          if (new Set(survivors.map(identityOf)).size > 1) {
-            throw new GcsError('CONFLICT', `Multiple offline library packages contain identical firmware bytes but record conflicting metadata (${survivors.map((p) => `${p.packageId} (${p.target} ${p.version})`).join(', ')}). Select the exact package by ID. Refusing to guess.`);
+          if (new Set(survivors.map(offlinePackageIdentityKey)).size > 1) {
+            const { conflictingFields, summary } = describeOfflinePackageConflict(survivors);
+            throw new GcsError(
+              'CONFLICT',
+              `Multiple offline library packages contain identical firmware bytes but record conflicting metadata (${summary}). Select the exact package by ID. Refusing to guess.`,
+              { details: { sha256: digest, reason: 'conflicting-offline-package-metadata', conflictingFields, candidates: survivors.map((p) => p.packageId) } },
+            );
           }
           libraryRecord = [...survivors].sort((a, b2) => a.packageId.localeCompare(b2.packageId))[0];
         } else {

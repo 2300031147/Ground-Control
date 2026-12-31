@@ -273,6 +273,30 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE parameter_backups ADD COLUMN px4_board_id INTEGER;
     `,
   },
+  {
+    // Persisted bootloader reboot request/ACK evidence (Task 015):
+    // allows interrupted/restarted sessions to report actual reboot outcome
+    // rather than losing it on process restart.
+    version: 14,
+    name: 'firmware_install_session_reboot_outcome',
+    sql: `
+      ALTER TABLE firmware_install_sessions ADD COLUMN boot_requested INTEGER;
+      ALTER TABLE firmware_install_sessions ADD COLUMN boot_acknowledged INTEGER;
+      ALTER TABLE firmware_install_sessions ADD COLUMN reboot_outcome TEXT;
+      ALTER TABLE firmware_install_sessions ADD COLUMN boot_error TEXT;
+    `,
+  },
+  {
+    // Hardware revision and board model captured at backup time (Task 016).
+    // NULL for backups recorded before this migration or when live telemetry
+    // did not report the value — never invented.
+    version: 15,
+    name: 'parameter_backup_hardware_revision_model',
+    sql: `
+      ALTER TABLE parameter_backups ADD COLUMN hardware_revision TEXT;
+      ALTER TABLE parameter_backups ADD COLUMN board_model TEXT;
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): number {

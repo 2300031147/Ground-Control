@@ -1,6 +1,7 @@
 import { GcsError } from '../../models/index.js';
 import type { SerialDeviceInfo } from '../../transport/index.js';
 import type { RadioLinkModel } from './radiolink.js';
+import { hardwareCompatibilityDb } from './hardware-db.js';
 
 // RadioLink CrossFlight/CrossFlight-CE/CrossRace (HC32F4A0), CrossRace-Pro (STM32H743),
 // and ArduPilot mini-pix (STM32F405) all report APJ board ID 3. Neither the ID nor a
@@ -107,12 +108,38 @@ export function firmwareTargetMatches(a?: string, b?: string, manufacturer?: str
 }
 
 /**
- * APJ board IDs shared by more than one hardware model. Board 3 covers
- * ArduPilot mini-pix and the whole RadioLink CrossFlight/CrossRace family
- * (see usbFirmwareModel above), so board-ID equality alone can never
- * distinguish those controllers — it is not independent evidence there.
+ * APJ/PX4 board IDs shared by more than one hardware model (Task 011).
+ * Derived directly from the validated hardware compatibility database,
+ * plus board ID 3 (shared by ArduPilot mini-pix and the RadioLink
+ * CrossFlight/CrossRace family). Board-ID equality alone can never
+ * uniquely identify hardware for any ID in this set.
  */
-export const AMBIGUOUS_SHARED_BOARD_IDS: ReadonlySet<number> = new Set([3]);
+function deriveAmbiguousSharedBoardIds(): ReadonlySet<number> {
+  const ownersById = new Map<number, Set<string>>();
+  const addOwner = (id: number | undefined, owner: string) => {
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) return;
+    let owners = ownersById.get(id);
+    if (!owners) {
+      owners = new Set();
+      ownersById.set(id, owners);
+    }
+    owners.add(owner);
+  };
+  addOwner(3, 'ardupilot:mini-pix');
+  addOwner(3, 'radiolink:crossflight-family');
+  for (const board of hardwareCompatibilityDb.boards) {
+    addOwner(board.bootloader.boardId, board.id);
+    addOwner(board.targets.ardupilot?.boardId, board.id);
+    addOwner(board.targets.px4?.boardId, board.id);
+  }
+  const shared = new Set<number>();
+  for (const [id, owners] of ownersById) {
+    if (owners.size > 1) shared.add(id);
+  }
+  return shared;
+}
+
+export const AMBIGUOUS_SHARED_BOARD_IDS: ReadonlySet<number> = deriveAmbiguousSharedBoardIds();
 
 export function isAmbiguousSharedBoardId(boardId: number): boolean {
   return AMBIGUOUS_SHARED_BOARD_IDS.has(boardId);
@@ -169,5 +196,216 @@ export function assertImageTarget(
   if (image.boardId !== 3) return;
   if (image.format !== 'apj' || !/^mini-pix(?:-heli)?$/i.test(image.model ?? '') ||
       !/STM32F405/i.test(image.description ?? '') || image.flashSize !== 1032192 || flashSize !== image.flashSize)
-    throw new GcsError('CONFLICT', 'Board ID 3 requires a matching Mini Pix model, processor and flash capacity. CrossFlight requires RadioLink recovery.');
+    throw new GcsError(
+      'CONFLICT',
+      'Board ID 3 requires a matching Mini Pix model, processor and flash capacity. CrossFlight requires RadioLink recovery.',
+      { details: { recoveryRequired: 'radiolink' } },
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Task 010: Offline package identical-SHA conflict detection helpers
+// ---------------------------------------------------------------------------
+
+export interface OfflinePackageIdentityLike {
+  packageId: string;
+  sha256: string;
+  stack: string;
+  target: string;
+  version: string;
+  manufacturer?: string;
+  hardwareRevision?: string;
+  vehicleType?: string;
+  boardId?: number;
+  mcu?: string;
+}
+
+const OFFLINE_IDENTITY_FIELDS = [
+  'stack',
+  'target',
+  'version',
+  'manufacturer',
+  'hardwareRevision',
+  'vehicleType',
+  'boardId',
+  'mcu',
+] as const;
+
+function normMeta(v: string | number | undefined): string {
+  if (v === undefined) return '';
+  return String(v).trim().toLowerCase();
+}
+
+/** Normalized metadata identity key for comparing offline package records sharing identical bytes. */
+export function offlinePackageIdentityKey(pkg: OfflinePackageIdentityLike): string {
+  return OFFLINE_IDENTITY_FIELDS.map((field) => normMeta(pkg[field])).join('|');
+}
+
+export interface OfflinePackageConflictGroup<T extends OfflinePackageIdentityLike = OfflinePackageIdentityLike> {
+  sha256: string;
+  conflictingFields: Array<(typeof OFFLINE_IDENTITY_FIELDS)[number]>;
+  records: T[];
+}
+
+/**
+ * Returns every SHA-256 group where two or more offline package records carry
+ * conflicting metadata (target, boardId, version, manufacturer, hardwareRevision,
+ * vehicleType, mcu, or stack). Both records are always preserved — never collapsed.
+ */
+export function findOfflinePackageConflicts<T extends OfflinePackageIdentityLike>(
+  packages: readonly T[],
+): OfflinePackageConflictGroup<T>[] {
+  const byHash = new Map<string, T[]>();
+  for (const pkg of packages) {
+    const hash = pkg.sha256.trim().toLowerCase();
+    let bucket = byHash.get(hash);
+    if (!bucket) {
+      bucket = [];
+      byHash.set(hash, bucket);
+    }
+    bucket.push(pkg);
+  }
+  const conflicts: OfflinePackageConflictGroup<T>[] = [];
+  for (const [sha256, records] of byHash) {
+    if (records.length < 2) continue;
+    if (new Set(records.map(offlinePackageIdentityKey)).size <= 1) continue;
+    const conflictingFields = OFFLINE_IDENTITY_FIELDS.filter(
+      (field) => new Set(records.map((r) => normMeta(r[field]))).size > 1,
+    );
+    conflicts.push({ sha256, conflictingFields, records: [...records] });
+  }
+  return conflicts;
+}
+
+/** Human-readable summary of conflicting metadata fields across identical-byte offline package records. */
+export function describeOfflinePackageConflict(
+  records: readonly OfflinePackageIdentityLike[],
+): { conflictingFields: Array<(typeof OFFLINE_IDENTITY_FIELDS)[number]>; summary: string } {
+  const conflictingFields = OFFLINE_IDENTITY_FIELDS.filter(
+    (field) => new Set(records.map((r) => normMeta(r[field]))).size > 1,
+  );
+  const labels = records.map((p) => {
+    const meta = [
+      p.target || 'target?',
+      p.version || 'version?',
+      ...(p.boardId !== undefined ? [`board ${p.boardId}`] : []),
+      ...(p.manufacturer ? [p.manufacturer] : []),
+      ...(p.hardwareRevision ? [`rev ${p.hardwareRevision}`] : []),
+    ].join(' ');
+    return `${p.packageId} (${meta})`;
+  });
+  const fieldsText = conflictingFields.length ? conflictingFields.join(', ') : 'metadata';
+  return {
+    conflictingFields,
+    summary: `conflicting ${fieldsText}: ${labels.join(', ')}`,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Task 016: Fail-closed backup hardware revision & identity comparison
+// ---------------------------------------------------------------------------
+
+export interface BackupHardwareIdentity {
+  boardId?: number | null;
+  px4BoardId?: number | null;
+  hardwareRevision?: string | number | null;
+  model?: string | null;
+  requiresRevisionConfirm?: boolean;
+}
+
+export interface BackupHardwareIdentityVerdict {
+  ok: boolean;
+  reason?: string;
+  code?: 'board-mismatch' | 'px4-board-mismatch' | 'revision-mismatch' | 'model-mismatch' | 'identity-missing';
+}
+
+/**
+ * Compares backup and live controller hardware identities, failing closed when
+ * a recorded revision/model/board differs OR when required identity evidence
+ * is absent on the live controller.
+ */
+export function evaluateBackupHardwareIdentity(
+  backup: BackupHardwareIdentity,
+  live: BackupHardwareIdentity | undefined,
+): BackupHardwareIdentityVerdict {
+  const norm = (v: string | number | null | undefined) =>
+    v === null || v === undefined ? '' : String(v).trim().toLowerCase().replace(/[^a-z0-9.]+/g, '');
+
+  const hasExpectedBoard = backup.boardId !== undefined && backup.boardId !== null;
+  const hasExpectedPx4 = backup.px4BoardId !== undefined && backup.px4BoardId !== null;
+  const hasExpectedRev = backup.hardwareRevision !== undefined && backup.hardwareRevision !== null && norm(backup.hardwareRevision) !== '';
+  const hasExpectedModel = backup.model !== undefined && backup.model !== null && norm(backup.model) !== '';
+
+  if (backup.requiresRevisionConfirm && (!hasExpectedRev || !live || live.hardwareRevision === undefined || live.hardwareRevision === null || norm(live.hardwareRevision) === '')) {
+    return {
+      ok: false,
+      code: 'identity-missing',
+      reason: 'Hardware revision evidence is missing on the backup or live controller for a board that requires revision confirmation.',
+    };
+  }
+  if (hasExpectedBoard) {
+    if (live?.boardId === undefined || live.boardId === null) {
+      return {
+        ok: false,
+        code: 'identity-missing',
+        reason: `Backup records board ID '${backup.boardId}', but the live controller did not report a board ID.`,
+      };
+    }
+    if (live.boardId !== backup.boardId) {
+      return {
+        ok: false,
+        code: 'board-mismatch',
+        reason: `Live controller board ID '${live.boardId}' does not match the backup board ID '${backup.boardId}'.`,
+      };
+    }
+  }
+  if (hasExpectedPx4) {
+    if (live?.px4BoardId === undefined || live.px4BoardId === null) {
+      return {
+        ok: false,
+        code: 'identity-missing',
+        reason: `Backup records PX4 board ID '${backup.px4BoardId}', but the live controller did not report a PX4 board ID.`,
+      };
+    }
+    if (live.px4BoardId !== backup.px4BoardId) {
+      return {
+        ok: false,
+        code: 'px4-board-mismatch',
+        reason: `Live controller PX4 board ID '${live.px4BoardId}' does not match the backup PX4 board ID '${backup.px4BoardId}'.`,
+      };
+    }
+  }
+  if (hasExpectedRev) {
+    if (live?.hardwareRevision === undefined || live.hardwareRevision === null || norm(live.hardwareRevision) === '') {
+      return {
+        ok: false,
+        code: 'identity-missing',
+        reason: `Backup records hardware revision '${backup.hardwareRevision}', but the live controller did not report a hardware revision.`,
+      };
+    }
+    if (norm(live.hardwareRevision) !== norm(backup.hardwareRevision)) {
+      return {
+        ok: false,
+        code: 'revision-mismatch',
+        reason: `Live controller hardware revision '${live.hardwareRevision}' does not match the backup hardware revision '${backup.hardwareRevision}'.`,
+      };
+    }
+  }
+  if (hasExpectedModel) {
+    if (live?.model === undefined || live.model === null || norm(live.model) === '') {
+      return {
+        ok: false,
+        code: 'identity-missing',
+        reason: `Backup records hardware model '${backup.model}', but the live controller did not report a hardware model.`,
+      };
+    }
+    if (norm(live.model) !== norm(backup.model)) {
+      return {
+        ok: false,
+        code: 'model-mismatch',
+        reason: `Live controller hardware model '${live.model}' does not match the backup hardware model '${backup.model}'.`,
+      };
+    }
+  }
+  return { ok: true };
 }
