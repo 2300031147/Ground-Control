@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { optionsFor, parseFirmwareVerificationResponse, rebootStatus, verificationAttemptKey, type Installed } from '../src/planning/firmwareUpdate.ts';
+import { optionsFor, parseFirmwareVerificationResponse, rebootStatus, verificationAttemptKey, type Installed, type Release } from '../src/planning/firmwareUpdate.ts';
+import { checkFirmwareUpdates, compareFirmwareVersions } from '../src/planning/firmwareUpdateCheck.ts';
 import type { Vehicle } from '../src/contracts.ts';
 test('matching requires a fresh controller on the same USB serial and firmware stack', () => {
   const installed: Installed = {
@@ -308,4 +309,42 @@ test('verificationAttemptKey distinguishes session, controller, firmware and met
   // Missing components are stable empty segments, never collisions with present ones.
   assert.equal(verificationAttemptKey({}), '|||');
   assert.notEqual(verificationAttemptKey({}), verificationAttemptKey(base));
+});
+
+const release = (id: string, version: string, channel: Release['channel'], model = 'Nora'): Release => ({
+  id,
+  model,
+  family: 'Copter',
+  version,
+  channel,
+});
+
+test('firmware update check compares the running version with the latest catalog releases', () => {
+  const releases = [
+    release('s1', '4.7.3', 'Stable'),
+    release('s2', '4.7.2', 'Stable'),
+    release('b1', '4.8.0-beta1', 'Beta'),
+    release('b2', '4.8.0-beta2', 'Beta'),
+    release('d1', '4.9.0-dev', 'Development'),
+  ];
+  const available = checkFirmwareUpdates(releases, '4.7.2');
+  assert.equal(available.status, 'update-available');
+  assert.equal(available.recommended?.version, '4.7.3');
+  assert.equal(available.latestStable?.version, '4.7.3');
+  assert.equal(available.latestBeta?.version, '4.8.0-beta2');
+
+  assert.equal(checkFirmwareUpdates(releases, '4.7.3').status, 'up-to-date');
+  const fromBeta = checkFirmwareUpdates(releases, '4.7.3-beta1');
+  assert.equal(fromBeta.status, 'update-available');
+  assert.equal(fromBeta.recommended?.version, '4.7.3');
+  assert.equal(checkFirmwareUpdates(releases, '4.8.0-beta2').status, 'ahead');
+  const unknown = checkFirmwareUpdates(releases, null);
+  assert.equal(unknown.status, 'unknown');
+  assert.equal(unknown.recommended, null);
+  assert.equal(unknown.latestStable?.version, '4.7.3');
+  assert.equal(checkFirmwareUpdates([], '4.7.3').status, 'unknown');
+
+  assert.equal(compareFirmwareVersions('4.7.3', '4.7.3-beta1'), 1);
+  assert.equal(compareFirmwareVersions('4.8.0-beta2', '4.8.0-beta1'), 1);
+  assert.equal(compareFirmwareVersions('not-a-version', '4.7.3'), null);
 });

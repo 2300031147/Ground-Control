@@ -155,6 +155,8 @@ function Workspace({ openParameters, category, id, trusted, disarmed, onRefresh 
   const [busy, setBusy] = useState('Loading parameters…');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetConfirm, setResetConfirm] = useState('');
   const [history, setHistory] = useState<Fields[]>([]);
   const [backups, setBackups] = useState<Fields[]>([]);
   const [comparison, setComparison] = useState<Fields | null>(null);
@@ -577,6 +579,18 @@ function Workspace({ openParameters, category, id, trusted, disarmed, onRefresh 
               Export
             </button>
           )}
+          {!category && (
+            <button
+              className="btn-ghost"
+              disabled={!!busy || !trusted || !disarmed}
+              onClick={() => {
+                setResetOpen((o) => !o);
+                setResetConfirm('');
+              }}
+            >
+              Reset to defaults
+            </button>
+          )}
           {(!category || !data?.indexed) && (
             <button className="btn-primary" disabled={!!busy} onClick={sync}>
               <RefreshCw size={14} />
@@ -585,6 +599,45 @@ function Workspace({ openParameters, category, id, trusted, disarmed, onRefresh 
           )}
         </div>
       </header>
+      {resetOpen && !category && (
+        <section className="param-reset" aria-label="Reset parameters to defaults">
+          <p>
+            Sends MAV_CMD_PREFLIGHT_STORAGE with reset-to-factory-defaults. ArduPilot erases all parameters, including
+            calibration; PX4 resets configuration parameters to their defaults. The controller must stay disarmed and
+            rebooted afterwards.
+          </p>
+          <label>
+            Type RESET to confirm{' '}
+            <input value={resetConfirm} onChange={(e) => setResetConfirm(e.target.value)} disabled={!!busy} />
+          </label>
+          <div className="param-actions">
+            <button
+              className="btn-primary"
+              disabled={!!busy || resetConfirm !== 'RESET' || !trusted || !disarmed}
+              onClick={() =>
+                run('Resetting parameters…', async () => {
+                  const result = await request('parameters/reset-defaults', { auth, confirm: resetConfirm });
+                  setNotice(String(result.note ?? 'Parameters reset to firmware defaults. Reboot the controller.'));
+                  setResetOpen(false);
+                  setResetConfirm('');
+                })
+              }
+            >
+              Reset to firmware defaults
+            </button>
+            <button
+              className="btn-ghost"
+              disabled={!!busy}
+              onClick={() => {
+                setResetOpen(false);
+                setResetConfirm('');
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </section>
+      )}
       {!category && (
         <nav aria-label="Parameter views">
           {views.map(([label, Icon], i) => (

@@ -575,6 +575,10 @@ export class MockMavlinkVehicle {
       }
 
       case 'LOG_REQUEST_LIST':
+        if (this.logs.length === 0) {
+          this.sendMessage('LOG_ENTRY', { id: 0, num_logs: 0, last_log_num: 0, time_utc: 0, size: 0 });
+          break;
+        }
         for (let i = 0; i < this.logs.length; i++) {
           const l = this.logs[i]!;
           this.sendMessage('LOG_ENTRY', {
@@ -684,9 +688,18 @@ export class MockMavlinkVehicle {
     const p3 = Number(pkt.fields.param3 ?? 0);
     const p5 = Number(pkt.fields.param5 ?? 0);
     const p6 = Number(pkt.fields.param6 ?? 0);
+    const isCommandInt = pkt.msgName === 'COMMAND_INT';
     this.receivedCommands.push({
       command,
-      params: [p1, p2, p3, Number(pkt.fields.param4 ?? 0), p5, p6, Number(pkt.fields.param7 ?? 0)],
+      params: [
+        p1,
+        p2,
+        p3,
+        Number(pkt.fields.param4 ?? 0),
+        Number((isCommandInt ? pkt.fields.x : pkt.fields.param5) ?? 0),
+        Number((isCommandInt ? pkt.fields.y : pkt.fields.param6) ?? 0),
+        Number((isCommandInt ? pkt.fields.z : pkt.fields.param7) ?? 0),
+      ],
       msgName: pkt.msgName,
     });
 

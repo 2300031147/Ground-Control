@@ -117,6 +117,9 @@ describe('Flight Control & Mission Execution Service (Safety-Gated)', () => {
 
     // Untrusted vehicle still rejected even when allowFlightControlCommands=true
     await expect(gcs.flightControl.armDisarm(apKey, true, auth)).rejects.toThrow(/trusted/i);
+    await expect(gcs.flightControl.setRoiLocation(apKey, 37.422, -122.084, 20, auth)).rejects.toThrow(/trusted/i);
+    await expect(gcs.flightControl.changeSpeed(apKey, 5, auth)).rejects.toThrow(/trusted/i);
+    await expect(gcs.flightControl.setHeading(apKey, 90, 45, 1, false, auth)).rejects.toThrow(/trusted/i);
 
     gcs.vehicles.trustVehicle(apKey, true);
     gcs.vehicles.trustVehicle(pxKey, true);
@@ -132,6 +135,24 @@ describe('Flight Control & Mission Execution Service (Safety-Gated)', () => {
 
     expect((await gcs.flightControl.takeoff(apKey, 15, auth)).accepted).toBe(true);
     expect((await gcs.flightControl.gotoLocation(apKey, 37.422, -122.084, 20, auth)).accepted).toBe(true);
+    expect((await gcs.flightControl.setRoiLocation(apKey, 37.422, -122.084, 20, auth)).accepted).toBe(true);
+    expect(simAp.receivedCommands.at(-1)).toMatchObject({
+      command: 195,
+      msgName: 'COMMAND_INT',
+      params: [0, 0, 0, 0, 374220000, -1220840000, 20],
+    });
+    await expect(gcs.flightControl.setRoiLocation(apKey, 999, -122.084, 20, auth)).rejects.toThrow(/Invalid ROI coordinates/);
+    expect((await gcs.flightControl.clearRoi(apKey, auth)).accepted).toBe(true);
+    expect(simAp.receivedCommands.at(-1)).toMatchObject({ command: 197, params: [0, 0, 0, 0, 0, 0, 0] });
+    await expect(gcs.flightControl.changeSpeed(apKey, 0, auth)).rejects.toThrow(/Invalid speed/);
+    expect((await gcs.flightControl.changeSpeed(apKey, 7.5, auth)).accepted).toBe(true);
+    expect(simAp.receivedCommands.at(-1)).toMatchObject({ command: 178, params: [1, 7.5, -1, 0, 0, 0, 0] });
+    await expect(gcs.flightControl.setHeading(apKey, 400, 45, 1, false, auth)).rejects.toThrow(/Invalid heading/);
+    await expect(gcs.flightControl.setHeading(apKey, 90, 0, 1, false, auth)).rejects.toThrow(/Invalid heading/);
+    expect((await gcs.flightControl.setHeading(apKey, 90, 45, 1, false, auth)).accepted).toBe(true);
+    expect(simAp.receivedCommands.at(-1)).toMatchObject({ command: 115, params: [90, 45, 1, 0, 0, 0, 0] });
+    expect((await gcs.flightControl.setHeading(apKey, 45.5, 30, -1, true, auth)).accepted).toBe(true);
+    expect(simAp.receivedCommands.at(-1)).toMatchObject({ command: 115, params: [45.5, 30, -1, 1, 0, 0, 0] });
     await gcs.flightControl.setCurrentMissionItem(apKey, 1, auth);
     for (let i = 0; i < 30 && simAp.currentMissionSeq !== 1; i++) {
       await new Promise((r) => setTimeout(r, 10));
@@ -149,6 +170,17 @@ describe('Flight Control & Mission Execution Service (Safety-Gated)', () => {
     expect(pxModeRes.accepted).toBe(true);
     await new Promise((r) => setTimeout(r, 25));
     expect(gcs.vehicles.getVehicle(pxKey).modeName).toBe('AUTO.MISSION');
+    expect((await gcs.flightControl.setRoiLocation(pxKey, 47.1, 8.5, 30, auth)).accepted).toBe(true);
+    expect(simPx.receivedCommands.at(-1)).toMatchObject({
+      command: 195,
+      msgName: 'COMMAND_INT',
+      params: [0, 0, 0, 0, 471000000, 85000000, 30],
+    });
+    expect((await gcs.flightControl.clearRoi(pxKey, auth)).accepted).toBe(true);
+    expect(simPx.receivedCommands.at(-1)).toMatchObject({ command: 197 });
+    expect((await gcs.flightControl.changeSpeed(pxKey, 6, auth)).accepted).toBe(true);
+    expect(simPx.receivedCommands.at(-1)).toMatchObject({ command: 178, params: [1, 6, -1, 0, 0, 0, 0] });
+    await expect(gcs.flightControl.setHeading(pxKey, 90, 45, 1, false, auth)).rejects.toThrow(/not supported/);
   });
 
   it('sends PX4 FOLLOW_TARGET only for fresh fixes and rejects stale fixes and ArduPilot', async () => {

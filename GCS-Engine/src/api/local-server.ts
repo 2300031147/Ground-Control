@@ -57,6 +57,7 @@ import {
   libraryPackageIdSchema,
 } from '../services/firmware-library.js';
 import { buildParameterMigrationReport } from '../services/parameters/migration.js';
+import { resetParametersToDefaults } from '../services/parameters/reset-defaults.js';
 import { dispatchVehicleAction } from './vehicle-actions.js';
 import { encodeWsTextFrame } from './websocket-frame.js';
 import { AuthSchema, ParamSetBodySchema } from './request-schemas.js';
@@ -2113,6 +2114,11 @@ export class LocalApiServer {
             this.downloads.set(vKey, download);
           }
           this.sendJson(res, 200, await download);
+          return;
+        }
+        if (method === 'POST' && subPath === 'parameters/reset-defaults') {
+          const body = z.strictObject({ auth: AuthSchema, confirm: z.string().max(16) }).parse(await this.readJsonBody(req));
+          this.sendJson(res, 200, await resetParametersToDefaults(this.gcs, vKey, body.confirm, body.auth));
           return;
         }
         if (method === 'GET' && subPath === 'parameters/backups') {

@@ -42,6 +42,7 @@ import {
   type SignalSeries,
   type TimeWindow,
 } from '../planning/graphSeries.ts';
+import { reviewLog } from '../planning/logReview.ts';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   ToolPage,
@@ -232,12 +233,15 @@ function Files({ id }: { id: string }) {
     </Section>
   );
 }
-function Logs({ id, firstSeenAtMs, retainLocal }: { id: string; firstSeenAtMs?: number; retainLocal?: boolean }) {
+function Logs({ id, firstSeenAtMs, retainLocal, controller }: { id: string; firstSeenAtMs?: number; retainLocal?: boolean; controller?: Vehicle | null }) {
   const [logs, set] = useState<import('../contracts.ts').LogEntry[]>([]),
     [pinnedIds, setPinnedIds] = useState<Set<number>>(() => new Set()),
     [maxCountText, setMaxCountText] = useState(''),
     [maxAgeDaysText, setMaxAgeDaysText] = useState(''),
+    [eraseOpen, setEraseOpen] = useState(false),
+    [eraseConfirm, setEraseConfirm] = useState(''),
     { run, feedback } = useTask();
+  const eraseReady = Boolean(controller?.identity.trusted && controller.connectionStatus === 'connected' && !controller.armed);
   const maxCount = maxCountText.trim() !== '' && /^\d+$/.test(maxCountText.trim()) ? Number(maxCountText.trim()) : null;
   const maxAgeDays = maxAgeDaysText.trim() !== '' && Number.isFinite(Number(maxAgeDaysText)) && Number(maxAgeDaysText) >= 0 ? Number(maxAgeDaysText) : null;
   const retentionPlan = useMemo(
@@ -311,6 +315,52 @@ function Logs({ id, firstSeenAtMs, retainLocal }: { id: string; firstSeenAtMs?: 
       >
         Download missing logs to folder
       </button>
+      <div className="tool-row logs-erase">
+        <button disabled={!eraseReady || !logs.length} onClick={() => setEraseOpen((open) => !open)}>
+          Erase all onboard logs
+        </button>
+        <small>
+          Sends MAVLink LOG_ERASE to the controller (ArduPilot and PX4). It permanently deletes every onboard log.
+          {controller && controller.armed ? ' Land and disarm before erasing.' : ''}
+          {!controller ? ' Connect a controller first.' : ''}
+        </small>
+      </div>
+      {eraseOpen && (
+        <section className="logs-erase-confirm" aria-label="Erase all onboard logs">
+          <p>Type ERASE to permanently delete all {logs.length} onboard log(s) on the controller.</p>
+          <label>
+            Type ERASE to confirm{' '}
+            <input value={eraseConfirm} onChange={(e) => setEraseConfirm(e.target.value)} />
+          </label>
+          <div className="tool-row">
+            <button
+              className="logs-danger"
+              disabled={eraseConfirm !== 'ERASE' || !eraseReady}
+              onClick={() =>
+                run(async () => {
+                  const result = await vehicle(id, 'logs/erase', { auth, confirm: eraseConfirm });
+                  setEraseOpen(false);
+                  setEraseConfirm('');
+                  const refreshed = await vehicle(id, 'logs');
+                  set(refreshed.logs);
+                  return typeof result.note === 'string' ? result.note : result.erased ? 'Onboard logs erased' : 'Erase requested';
+                })
+              }
+            >
+              Erase all logs
+            </button>
+            <button
+              disabled={false}
+              onClick={() => {
+                setEraseOpen(false);
+                setEraseConfirm('');
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </section>
+      )}
       {logs.map((l) => (
         <div className="tool-row" key={l.id}>
           <label>
@@ -593,6 +643,7 @@ function UnifiedLogs({ id }: { id: string }) {
     [result],
   );
   const rawFormat = String(result?.format ?? result?.summary?.format ?? '');
+  const review = useMemo(() => (result ? reviewLog(rawFormat, samples) : null), [result, samples, rawFormat]);
   const totalReportedMessages = (() => {
     const raw = result?.summary?.messageCount ?? result?.summary?.packetCount;
     return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
@@ -874,6 +925,24 @@ function UnifiedLogs({ id }: { id: string }) {
               : ''}
             {timeField ? ' · timestamp field ' + timeField : ' · no numeric timestamp field in sampled records, so no synchronized timeline or FFT is claimed'}
           </p>
+          {review && (
+            <Section title="Log review">
+              <p>
+                Heuristic review of the loaded sample only ({review.recordCount} records); it does not prove the vehicle is healthy.
+              </p>
+              {review.findings.length === 0 ? (
+                <p>No findings in the loaded records.</p>
+              ) : (
+                <ul className="log-review">
+                  {review.findings.map((f) => (
+                    <li key={f.title} className={f.severity}>
+                      <strong>{f.title}</strong> {f.detail}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Section>
+          )}
           {numericFields.length > 0 && (
             <label>
               Signal
@@ -1377,7 +1446,7 @@ export default function Analyze({ id, records, start, stop, controller, snapshot
         if (!id) return <p>Connect a vehicle first.</p>;
         if (tab === 'inspect') return <Inspector id={id} />;
         if (tab === 'files') return <Files id={id} />;
-        if (tab === 'logs') return <Logs id={id} firstSeenAtMs={controller?.firstSeenAtMs} retainLocal={retainLocal} />;
+        if (tab === 'logs') return <Logs id={id} firstSeenAtMs={controller?.firstSeenAtMs} retainLocal={retainLocal} controller={controller} />;
         if (tab === 'unified') return <UnifiedLogs id={id} />;
         return <Report id={id} tab={tab} />;
       }}

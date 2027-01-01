@@ -2,7 +2,10 @@ import boardIdsJson from './board-ids.json' with { type: 'json' };
 import type { CalibrationType } from '../../models/index.js';
 import {
   decodeSemver,
+  GRIPPER_COMMAND_SPEC,
+  type AdapterCommandSpec,
   type BootloaderRebootSpec,
+  type BootloaderUpdateSpec,
   type CalibrationStrategyInfo,
   type DecodedFlightMode,
   type EstimatorInterpretation,
@@ -220,6 +223,21 @@ export class PX4Adapter implements FirmwareAdapter {
       expectedTimeoutMs: 12000,
       note: 'Reboots PX4 autopilot and keeps it in bootloader mode for flashing.',
     };
+  }
+
+  getBootloaderUpdateSpec(): BootloaderUpdateSpec {
+    return {
+      supported: false,
+      command: 42650, // MAV_CMD_FLASH_BOOTLOADER (ArduPilot dialect only)
+      params: [0, 0, 0, 0, 290876, 0, 0],
+      methodLabel: 'PX4 serial/DFU bootloader recovery',
+      expectedTimeoutMs: 12000,
+      note: 'PX4 does not handle MAV_CMD_FLASH_BOOTLOADER. Use the reviewed PX4 serial or DFU bootloader recovery flow instead.',
+    };
+  }
+
+  getCommandSpecs(): AdapterCommandSpec[] {
+    return [GRIPPER_COMMAND_SPEC];
   }
 
   supportsMessageIntervalCommand(): boolean {

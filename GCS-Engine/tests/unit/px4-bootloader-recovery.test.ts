@@ -7,9 +7,11 @@ import {
   inspectBootloaderImage,
   isValidTargetSramPointer,
   listBootloaderRecoveryTargets,
+  updateVehicleBootloader,
   validateBoardGeometry,
   validateBootloaderRecoveryApproval,
 } from '../../src/services/firmware-flash/bootloader-recovery.js';
+import { selectFirmwareAdapter } from '../../src/firmware/index.js';
 import { Recovery } from '../../src/api/recovery.js';
 import type { GcsBackendApi } from '../../src/api/index.js';
 
@@ -315,5 +317,77 @@ describe('official PX4 bootloader fetch and recovery session gating', () => {
     await rec.handle(gcs, 'POST fpv-check', { session, recovery: { ...baseApproval, state: 'missing' } });
     await rec.handle(gcs, 'POST fpv-end', { session, verifiedSerial: baseApproval.serial });
     expect(expectRestart).toHaveBeenCalledWith(baseApproval.serial);
+  });
+});
+
+describe('ArduPilot bootloader update over MAVLink (MAV_CMD_FLASH_BOOTLOADER)', () => {
+  const auth = { authorized: true as const, actor: 'ops' };
+  const connected = {
+    connectionStatus: 'connected',
+    armed: false,
+    identity: { trusted: true, autopilotCode: 3 },
+  };
+  function fakeGcs(vehicle: Record<string, unknown>, send = vi.fn()) {
+    return {
+      gcs: {
+        vehicles: { getVehicle: () => vehicle },
+        commands: { sendCommand: send },
+      } as unknown as GcsBackendApi,
+      send,
+    };
+  }
+
+  it('only advertises the MAVLink bootloader update for ArduPilot with the param5 magic number', () => {
+    const apm = selectFirmwareAdapter(3).getBootloaderUpdateSpec();
+    expect(apm.supported).toBe(true);
+    expect(apm.command).toBe(42650);
+    expect(apm.params[4]).toBe(290876);
+    expect(selectFirmwareAdapter(12).getBootloaderUpdateSpec().supported).toBe(false);
+    expect(selectFirmwareAdapter(0).getBootloaderUpdateSpec().supported).toBe(false);
+  });
+
+  it('rejects untrusted, armed, disconnected and non-ArduPilot vehicles before sending', async () => {
+    const untrusted = fakeGcs({ ...connected, identity: { ...connected.identity, trusted: false } });
+    await expect(updateVehicleBootloader(untrusted.gcs, 'v:1:1', auth)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    const armed = fakeGcs({ ...connected, armed: true });
+    await expect(updateVehicleBootloader(armed.gcs, 'v:1:1', auth)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    const offline = fakeGcs({ ...connected, connectionStatus: 'disconnected' });
+    await expect(updateVehicleBootloader(offline.gcs, 'v:1:1', auth)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    const px4 = fakeGcs({ ...connected, identity: { ...connected.identity, autopilotCode: 12 } });
+    await expect(updateVehicleBootloader(px4.gcs, 'v:1:1', auth)).rejects.toMatchObject({ code: 'UNSUPPORTED' });
+    expect(untrusted.send).not.toHaveBeenCalled();
+    expect(armed.send).not.toHaveBeenCalled();
+    expect(offline.send).not.toHaveBeenCalled();
+    expect(px4.send).not.toHaveBeenCalled();
+  });
+
+  it('sends MAV_CMD_FLASH_BOOTLOADER with param5=290876 and reports acknowledgement', async () => {
+    const send = vi.fn(async () => ({ accepted: true, resultCode: 0, resultName: 'ACCEPTED' }));
+    const { gcs } = fakeGcs(connected, send);
+    const result = await updateVehicleBootloader(gcs, 'v:1:1', auth);
+    expect(send).toHaveBeenCalledWith(
+      'v:1:1',
+      { command: 42650, params: [0, 0, 0, 0, 290876, 0, 0], timeoutMs: 8000 },
+      auth,
+    );
+    expect(result.acknowledged).toBe(true);
+    expect(result.fallbackRequired).toBe(false);
+    expect(result.firmwareFamily).toBe('ardupilot');
+  });
+
+  it('flags fallback on rejection and tolerates a reboot-induced link drop', async () => {
+    const rejected = fakeGcs(connected, vi.fn(async () => ({ accepted: false, resultCode: 4, resultName: 'FAILED' })));
+    const rejection = await updateVehicleBootloader(rejected.gcs, 'v:1:1', auth);
+    expect(rejection.acknowledged).toBe(false);
+    expect(rejection.fallbackRequired).toBe(true);
+    expect(rejection.reason).toContain('FAILED');
+
+    const reset = fakeGcs(connected, vi.fn(async () => {
+      throw Error('command timeout waiting for ACK');
+    }));
+    const dropped = await updateVehicleBootloader(reset.gcs, 'v:1:1', auth);
+    expect(dropped.acknowledged).toBe(false);
+    expect(dropped.fallbackRequired).toBe(false);
+    expect(dropped.reason).toMatch(/restart/i);
   });
 });

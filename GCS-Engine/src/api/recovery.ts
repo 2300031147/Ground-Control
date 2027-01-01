@@ -24,6 +24,8 @@ import {
   listBootloaderRecoveryTargets,
   rebootBootloaderSchema,
   rebootVehicleToBootloader,
+  updateBootloaderSchema,
+  updateVehicleBootloader,
   validateBootloaderRecoveryApproval,
   verifyRadioLinkHc32BootloaderFile,
 } from '../services/firmware-flash/bootloader-recovery.js';
@@ -521,6 +523,10 @@ export class Recovery {
     if (route === 'POST reboot-bootloader') {
       const parsed = rebootBootloaderSchema.parse(body);
       return await rebootVehicleToBootloader(g, parsed.vehicleKey as VehicleKey, parsed.auth);
+    }
+    if (route === 'POST update-bootloader') {
+      const parsed = updateBootloaderSchema.parse(body);
+      return await updateVehicleBootloader(g, parsed.vehicleKey as VehicleKey, parsed.auth);
     }
     if (route === 'GET devices')
       return {

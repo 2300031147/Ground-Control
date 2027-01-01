@@ -683,6 +683,61 @@ export function parseVehicleConnections(value: unknown): VehicleConnectionSummar
   return out;
 }
 
+// --- ArduPilot bootloader update over MAVLink (POST recovery/update-bootloader) ---
+
+export interface BootloaderUpdateResult {
+  acknowledged: boolean;
+  fallbackRequired: boolean;
+  methodLabel: string;
+  reason?: string;
+  note?: string;
+}
+
+/** Validates the bootloader update response. A missing acknowledgement flag is
+ *  treated as a failure so the UI never reports an unconfirmed update as sent. */
+export function parseBootloaderUpdateResult(value: unknown): BootloaderUpdateResult {
+  if (!isRecord(value)) throw Error('Bootloader update returned no result.');
+  if (typeof value.acknowledged !== 'boolean' || typeof value.fallbackRequired !== 'boolean')
+    throw Error('Bootloader update result is missing the acknowledgement fields.');
+  return {
+    acknowledged: value.acknowledged,
+    fallbackRequired: value.fallbackRequired,
+    methodLabel: typeof value.methodLabel === 'string' ? value.methodLabel : 'MAV_CMD_FLASH_BOOTLOADER',
+    ...(typeof value.reason === 'string' && value.reason ? { reason: value.reason } : {}),
+    ...(typeof value.note === 'string' && value.note ? { note: value.note } : {}),
+  };
+}
+
+// --- ArduPilot SD-card firmware install (POST files/sdcard-firmware) ---
+
+export interface SdcardFirmwareResult {
+  path: string;
+  bytes: number;
+  md5: string;
+  gitVersion?: string;
+  previousFlashMarker: boolean;
+}
+
+/** Validates the SD-card install response. The upload and readback flags plus
+ *  the digest must all be present, otherwise the bootloader would boot with an
+ *  unverified or partly written image. */
+export function parseSdcardFirmwareResult(value: unknown): SdcardFirmwareResult {
+  if (!isRecord(value)) throw Error('SD-card firmware install returned no result.');
+  if (typeof value.path !== 'string' || !/^\/[\w.-]+$/.test(value.path) || value.uploaded !== true || value.readbackVerified !== true)
+    throw Error('SD-card firmware install did not confirm the verified upload and readback.');
+  if (typeof value.bytes !== 'number' || !Number.isInteger(value.bytes) || value.bytes <= 0)
+    throw Error('SD-card firmware install result is missing the image size.');
+  if (typeof value.md5 !== 'string' || !/^[0-9a-f]{32}$/.test(value.md5))
+    throw Error('SD-card firmware install result has no verified MD5 digest.');
+  return {
+    path: value.path,
+    bytes: value.bytes,
+    md5: value.md5,
+    ...(typeof value.gitVersion === 'string' && value.gitVersion ? { gitVersion: value.gitVersion } : {}),
+    previousFlashMarker: value.previousFlashMarker === true,
+  };
+}
+
 // --- recovery/inspect review ticket ---
 
 /** Validates the inspection response and binds it to the operator-confirmed

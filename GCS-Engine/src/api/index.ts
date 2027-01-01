@@ -137,6 +137,7 @@ export interface VehicleService {
   requestAutopilotVersion(vehicleKey: VehicleKey): Promise<void>;
   syncTime(vehicleKey: VehicleKey): Promise<{ rttMs: number; clockOffsetMs: number }>;
   listAutopilotLogs(vehicleKey: VehicleKey): Promise<AutopilotLogInfo[]>;
+  eraseAutopilotLogs(vehicleKey: VehicleKey): Promise<void>;
   downloadAutopilotLog(vehicleKey: VehicleKey, logId: number, sizeBytes: number): Promise<Uint8Array>;
   downloadFile(vehicleKey: VehicleKey, remotePath: string): Promise<Uint8Array>;
   uploadFile(vehicleKey: VehicleKey, remotePath: string, data: Uint8Array): Promise<void>;
@@ -511,6 +512,14 @@ export function createGcsEngine(
       const s = vehicles.getSession(key);
       return msLogs.listLogs({
         vehicleKey: key,
+        linkId: s.identity.linkId,
+        targetSystem: s.identity.systemId,
+        targetComponent: s.identity.componentId,
+      });
+    },
+    eraseAutopilotLogs: async (key) => {
+      const s = vehicles.getSession(key);
+      await msLogs.eraseLogs({
         linkId: s.identity.linkId,
         targetSystem: s.identity.systemId,
         targetComponent: s.identity.componentId,

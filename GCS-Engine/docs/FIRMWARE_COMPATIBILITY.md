@@ -116,3 +116,13 @@ All DFU, bootloader flashing, WinUSB/udev setup, reboot-to-bootloader, MSP post-
 3. **Generic F4/F7/H7 combined-image verification:** `fpvRecovery.ts` validates ArduPilot combined HEX layouts generically against each processor's SRAM bounds, sector alignment, reserved gap, vector tables, target marker, vehicle family, and release version.
 4. **Mandatory printed model & revision verification:** When `requiresRevisionConfirm` is true (or multiple revisions exist), both the UI (`FpvRecoveryPicker.tsx`, `FpvFirmware.tsx`) and backend (`POST /api/recovery/fpv-begin` and `fpv-check`) require explicit `confirmRevision: true` confirmation.
 5. **Blocked / conflicting hardware stays blocked:** Non-STM32 MCUs (`AT32F435`, `HC32F4A0`), unsupported sector layouts (`STM32H7A3` 8 KiB sectors), dual-MCU redundancy (`CubeRed`), protected flash (RDP), conflicting firmware metadata, and unverified upstream bootloader string quirks (`BlitzMiniF745`, ArduPilot `IFLIGHT_2RAW_H7`) remain excluded from automated recovery.
+
+## ArduPilot SD-card firmware install (MAVFTP)
+
+`POST /api/vehicles/:key/files/sdcard-firmware` stages an ArduPilot `.abin` image the way the bootloader's `flash_from_sd.cpp` expects: the upload goes to `/ardupilot.abin` at the SD-card root via MAVFTP, the full file is read back and compared, and the `.abin` header (`MD5:` over the body, optional `git version:`) is verified before upload; images over 12 MiB, corrupt digests, missing headers and non-ArduPilot controllers are refused. A still-pending `ardupilot.abin` / `-verify.abin` / `-flash.abin` file is a conflict until the controller is power-cycled or the file is deleted. After the next boot the bootloader flashes the image and renames it to `/ardupilot-flashed.abin` (`previousFlashMarker` reports whether that marker was already present).
+
+UI: Firmware → Advanced → "Install firmware from SD card (ArduPilot)" (`frontend/src/components/firmware/SdcardFirmware.tsx`).
+
+## Firmware update check (QGC / Mission Planner parity)
+
+When a trusted controller reports its firmware family and board ID, `Firmware → Firmware update check` (`frontend/src/components/firmware/UpdateCheck.tsx`, pure logic in `frontend/src/planning/firmwareUpdateCheck.ts`) queries the same catalog endpoint (`POST firmware/catalog`) and compares the running version with the newest Stable and Beta releases for that board. It reports update available (with the newer stable version), up to date, running ahead of stable, or unknown when the running version or board ID cannot be read; the controller must be connected over USB for the board ID to be reported.

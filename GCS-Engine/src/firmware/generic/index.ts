@@ -1,7 +1,9 @@
 import type { CalibrationType } from '../../models/index.js';
 import {
   decodeSemver,
+  type AdapterCommandSpec,
   type BootloaderRebootSpec,
+  type BootloaderUpdateSpec,
   type CalibrationStrategyInfo,
   type DecodedFlightMode,
   type EstimatorInterpretation,
@@ -65,6 +67,21 @@ export class GenericMavlinkAdapter implements FirmwareAdapter {
       expectedTimeoutMs: 12000,
       note: 'This firmware family does not advertise verified automatic bootloader entry. Unplug and reconnect manually.',
     };
+  }
+
+  getBootloaderUpdateSpec(): BootloaderUpdateSpec {
+    return {
+      supported: false,
+      command: 42650,
+      params: [0, 0, 0, 0, 0, 0, 0],
+      methodLabel: 'Manual bootloader recovery',
+      expectedTimeoutMs: 12000,
+      note: 'This firmware family does not handle MAV_CMD_FLASH_BOOTLOADER. Use its controller-specific bootloader recovery flow.',
+    };
+  }
+
+  getCommandSpecs(): AdapterCommandSpec[] {
+    return [];
   }
 
   supportsMessageIntervalCommand(): boolean {

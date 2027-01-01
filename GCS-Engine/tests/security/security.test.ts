@@ -56,6 +56,31 @@ describe('Security Controls & Regression Protections', () => {
       gcs.commands.sendCommand(vKey, { command: 31000 }, { authorized: true, actor: 'ops' }),
     ).rejects.toThrow(/permitted command policy/i);
 
+    // Bootloader update without the ArduPilot magic number in param5 is refused
+    await expect(
+      gcs.commands.sendCommand(vKey, { command: 42650, params: [0, 0, 0, 0, 0, 0, 0] }, { authorized: true, actor: 'ops' }),
+    ).rejects.toThrow(/adapter-declared parameter block/i);
+
+    // Adapter-declared commands reject parameter blocks outside the declared ranges before reaching the wire
+    await expect(
+      gcs.commands.sendCommand(vKey, { command: 211, params: [7, 1, 0, 0, 0, 0, 0] }, { authorized: true, actor: 'ops' }),
+    ).rejects.toThrow(/DO_GRIPPER parameter block/i);
+    await expect(
+      gcs.commands.sendCommand(vKey, { command: 211, params: [1, 3, 0, 0, 0, 0, 0] }, { authorized: true, actor: 'ops' }),
+    ).rejects.toThrow(/DO_GRIPPER parameter block/i);
+    await expect(
+      gcs.commands.sendCommand(vKey, { command: 211, params: [1, 1, 0, 0, 0, 0, 1] }, { authorized: true, actor: 'ops' }),
+    ).rejects.toThrow(/DO_GRIPPER parameter block/i);
+    await expect(
+      gcs.commands.sendCommand(vKey, { command: 211, params: [1, 1] }, { authorized: false, actor: 'anon' }),
+    ).rejects.toThrow(/authorization/i);
+    await expect(
+      gcs.commands.sendCommand(vKey, { command: 183, params: [1, 2500, 0, 0, 0, 0, 0] }, { authorized: true, actor: 'ops' }),
+    ).rejects.toThrow(/DO_SET_SERVO parameter block/i);
+    await expect(
+      gcs.commands.sendCommand(vKey, { command: 181, params: [7, 1, 0, 0, 0, 0, 0] }, { authorized: true, actor: 'ops' }),
+    ).rejects.toThrow(/DO_SET_RELAY parameter block/i);
+
     await expect(
       gcs.commands.sendCommand(vKey, { command: 400, params: [1] }, { authorized: true, actor: 'ops' }),
     ).rejects.toThrow(/safety policy/i);

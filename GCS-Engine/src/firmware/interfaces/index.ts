@@ -53,6 +53,128 @@ export interface BootloaderRebootSpec {
   note: string;
 }
 
+export interface BootloaderUpdateSpec {
+  supported: boolean;
+  command: number;
+  params: [number, number, number, number, number, number, number];
+  methodLabel: string;
+  expectedTimeoutMs: number;
+  note: string;
+}
+
+export interface ParamRange {
+  min: number;
+  max: number;
+  /** Accept non-integer values (default: integer parameters only). */
+  fractional?: boolean;
+}
+
+export interface AdapterCommandSpec {
+  command: number;
+  name: string;
+  paramRanges: [ParamRange, ParamRange, ParamRange, ParamRange, ParamRange, ParamRange, ParamRange];
+  requiresTrustedConnection: boolean;
+}
+
+/** MAV_CMD_DO_GRIPPER (211): instance 0-6, action 0-2 (release/grab/hold), zero-padded to seven params. */
+export const GRIPPER_COMMAND_SPEC: AdapterCommandSpec = {
+  command: 211,
+  name: 'DO_GRIPPER',
+  paramRanges: [
+    { min: 0, max: 6 },
+    { min: 0, max: 2 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+  ],
+  requiresTrustedConnection: true,
+};
+
+/** MAV_CMD_DO_SET_RELAY (181): relay instance 0-5, state 0 off / 1 on / 2 toggle, zero-padded to seven params. */
+export const RELAY_COMMAND_SPEC: AdapterCommandSpec = {
+  command: 181,
+  name: 'DO_SET_RELAY',
+  paramRanges: [
+    { min: 0, max: 5 },
+    { min: 0, max: 2 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+  ],
+  requiresTrustedConnection: true,
+};
+
+/** MAV_CMD_DO_SET_SERVO (183): servo channel 1-16, PWM 800-2200 us, zero-padded to seven params. */
+export const SERVO_COMMAND_SPEC: AdapterCommandSpec = {
+  command: 183,
+  name: 'DO_SET_SERVO',
+  paramRanges: [
+    { min: 1, max: 16 },
+    { min: 800, max: 2200 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+  ],
+  requiresTrustedConnection: true,
+};
+
+export const WINCH_MAX_LENGTH_M = 100;
+export const WINCH_MAX_RATE_MS = 10;
+
+/** MAV_CMD_DO_WINCH (42600): instance 0, action 0 relax / 1 relative length / 2 rate, length ±100 m, rate ±10 m/s. */
+export const WINCH_COMMAND_SPEC: AdapterCommandSpec = {
+  command: 42600,
+  name: 'DO_WINCH',
+  paramRanges: [
+    { min: 0, max: 0 },
+    { min: 0, max: 2 },
+    { min: -WINCH_MAX_LENGTH_M, max: WINCH_MAX_LENGTH_M, fractional: true },
+    { min: -WINCH_MAX_RATE_MS, max: WINCH_MAX_RATE_MS, fractional: true },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+  ],
+  requiresTrustedConnection: true,
+};
+
+/** MAV_CMD_DO_PARACHUTE (208): action 0 disable / 1 enable / 2 release, zero-padded to seven params. */
+export const PARACHUTE_COMMAND_SPEC: AdapterCommandSpec = {
+  command: 208,
+  name: 'DO_PARACHUTE',
+  paramRanges: [
+    { min: 0, max: 2 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+  ],
+  requiresTrustedConnection: true,
+};
+
+/** MAV_CMD_CONDITION_YAW (115): angle 0-360°, rate 1-360°/s, direction ±1, relative 0/1. */
+export const CONDITION_YAW_COMMAND_SPEC: AdapterCommandSpec = {
+  command: 115,
+  name: 'CONDITION_YAW',
+  paramRanges: [
+    { min: 0, max: 360, fractional: true },
+    { min: 1, max: 360, fractional: true },
+    { min: -1, max: 1 },
+    { min: 0, max: 1 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+  ],
+  requiresTrustedConnection: true,
+};
+
 export interface FirmwareAdapter {
   readonly family: FirmwareFamily;
   readonly displayName: string;
@@ -70,6 +192,8 @@ export interface FirmwareAdapter {
 
   getCalibrationStrategy(type: CalibrationType): CalibrationStrategyInfo;
   getBootloaderRebootSpec(): BootloaderRebootSpec;
+  getBootloaderUpdateSpec(): BootloaderUpdateSpec;
+  getCommandSpecs(): AdapterCommandSpec[];
   supportsMessageIntervalCommand(): boolean;
   supportsRequestDataStream(): boolean;
   interpretEstimatorStatus(flags: number, ratios: Record<string, number | null>): EstimatorInterpretation;

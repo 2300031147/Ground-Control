@@ -123,6 +123,72 @@ describe('authenticated vehicle tools', () => {
     expect((await call('files/remove',{path:upload.path,auth})).status).toBe(200);
   });
 
+  it('erases onboard logs only for a trusted controller with typed confirmation', async () => {
+    expect((await call('logs/erase',{auth,confirm:'ERASE'})).status).toBe(403);
+    g.vehicles.trustVehicle(key,true);
+    expect((await call('logs/erase',{auth,confirm:'yes'})).status).toBe(400);
+    expect((await call('logs/erase',{confirm:'ERASE'})).status).toBe(400);
+    expect(sim.logs.length).toBeGreaterThan(0);
+    const result = await call('logs/erase',{auth,confirm:'ERASE'});
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({requested:true,erased:true,remaining:0});
+    expect(sim.logs).toHaveLength(0);
+    expect((await call('logs')).body.logs).toEqual([]);
+  });
+
+  it('sends gripper actions for a trusted controller with validated parameters', async () => {
+    expect((await call('payload/gripper',{auth,instance:1,action:'grab'})).status).toBe(403);
+    g.vehicles.trustVehicle(key,true);
+    expect((await call('payload/gripper',{auth,instance:7,action:'grab'})).status).toBe(400);
+    expect((await call('payload/gripper',{auth,instance:1,action:'open'})).status).toBe(400);
+    expect((await call('payload/gripper',{auth,instance:1,action:'grab'})).status).toBe(200);
+    expect(sim.receivedCommands.at(-1)).toMatchObject({command:211,params:[1,1,0,0,0,0,0]});
+    const held = await call('payload/gripper',{auth,instance:0,action:'hold'});
+    expect(held.body).toMatchObject({accepted:true});
+    expect(sim.receivedCommands.at(-1)).toMatchObject({command:211,params:[0,2,0,0,0,0,0]});
+  });
+
+  it('drives relay and servo bench outputs for a trusted controller', async () => {
+    expect((await call('actuators/relay',{auth,instance:0,state:'on'})).status).toBe(403);
+    g.vehicles.trustVehicle(key,true);
+    expect((await call('actuators/relay',{auth,instance:6,state:'on'})).status).toBe(400);
+    expect((await call('actuators/relay',{auth,instance:0,state:'pulse'})).status).toBe(400);
+    expect((await call('actuators/relay',{auth,instance:2,state:'toggle'})).status).toBe(200);
+    expect(sim.receivedCommands.at(-1)).toMatchObject({command:181,params:[2,2,0,0,0,0,0]});
+    expect((await call('actuators/servo',{auth,instance:0,pwm:1500})).status).toBe(400);
+    expect((await call('actuators/servo',{auth,instance:1,pwm:2500})).status).toBe(400);
+    expect((await call('actuators/servo',{auth,instance:5,pwm:1500})).status).toBe(200);
+    expect(sim.receivedCommands.at(-1)).toMatchObject({command:183,params:[5,1500,0,0,0,0,0]});
+  });
+
+  it('drives the ArduPilot payload winch with actions, length and rate', async () => {
+    expect((await call('actuators/winch',{auth,action:'relax',lengthM:0,rateMs:0})).status).toBe(403);
+    g.vehicles.trustVehicle(key,true);
+    expect((await call('actuators/winch',{auth,action:'lock',lengthM:0,rateMs:0})).status).toBe(400);
+    expect((await call('actuators/winch',{auth,action:'length',lengthM:150,rateMs:0})).status).toBe(400);
+    expect((await call('actuators/winch',{auth,action:'rate',lengthM:0,rateMs:20})).status).toBe(400);
+    expect((await call('actuators/winch',{auth,action:'relax',lengthM:0,rateMs:0})).status).toBe(200);
+    expect(sim.receivedCommands.at(-1)).toMatchObject({command:42600,params:[0,0,0,0,0,0,0]});
+    expect((await call('actuators/winch',{auth,action:'length',lengthM:-5,rateMs:0})).status).toBe(200);
+    expect(sim.receivedCommands.at(-1)).toMatchObject({command:42600,params:[0,1,-5,0,0,0,0]});
+    expect((await call('actuators/winch',{auth,action:'rate',lengthM:0,rateMs:0.5})).status).toBe(200);
+    expect(sim.receivedCommands.at(-1)).toMatchObject({command:42600,params:[0,2,0,0.5,0,0,0]});
+  });
+
+  it('sends ArduPilot parachute enable and disable, and requires RELEASE to release', async () => {
+    expect((await call('safety/parachute',{auth,action:'enable'})).status).toBe(403);
+    g.vehicles.trustVehicle(key,true);
+    expect((await call('safety/parachute',{auth,action:'fire'})).status).toBe(400);
+    expect((await call('safety/parachute',{auth,action:'release'})).status).toBe(400);
+    expect((await call('safety/parachute',{auth,action:'release',confirm:'release'})).status).toBe(400);
+    expect((await call('safety/parachute',{auth,action:'enable'})).status).toBe(200);
+    expect(sim.receivedCommands.at(-1)).toMatchObject({command:208,params:[1,0,0,0,0,0,0]});
+    expect((await call('safety/parachute',{auth,action:'disable'})).status).toBe(200);
+    expect(sim.receivedCommands.at(-1)).toMatchObject({command:208,params:[0,0,0,0,0,0,0]});
+    expect((await call('safety/parachute',{auth,action:'release',confirm:'RELEASE'})).status).toBe(200);
+    expect(sim.receivedCommands.at(-1)).toMatchObject({command:208,params:[2,0,0,0,0,0,0]});
+  });
+
   it('handles onboard video controls with authorization', async () => {
     expect((await call('camera/video/start',{})).status).toBe(400);
     expect((await call('camera/lens',{setting:'zoom',percent:101,auth})).status).toBe(400);

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  parseBootloaderUpdateResult,
   parseCompatiblePackages,
   parseDfuSeReport,
   parseDiscoveryPorts,
@@ -16,6 +17,7 @@ import {
   parseRecoveryDevices,
   parseRestorationReport,
   parseRestorePlan,
+  parseSdcardFirmwareResult,
   parseVehicleConnections,
 } from '../src/planning/firmwareContracts.ts';
 import { applicationPlan } from '../src/planning/dfuse.ts';
@@ -348,4 +350,57 @@ test('checkChanges / onboardFrames / px4Target accept typed inputs', () => {
     'px4_fmu-v6x_default.px4',
   );
   assert.equal(px4Target('Pixhawk6X', [{ file: 'other_default.px4' }]), '');
+});
+
+test('parseBootloaderUpdateResult requires acknowledgement flags and keeps reason/note', () => {
+  assert.throws(() => parseBootloaderUpdateResult(null), /no result/);
+  assert.throws(() => parseBootloaderUpdateResult({ acknowledged: true }), /acknowledgement/);
+  assert.throws(() => parseBootloaderUpdateResult({ fallbackRequired: false }), /acknowledgement/);
+
+  const rejected = parseBootloaderUpdateResult({
+    acknowledged: false,
+    fallbackRequired: true,
+    methodLabel: 'ArduPilot MAV_CMD_FLASH_BOOTLOADER (param5=290876)',
+    reason: 'Controller declined the bootloader update (FAILED).',
+    note: 'Keep the vehicle powered and disarmed.',
+  });
+  assert.equal(rejected.acknowledged, false);
+  assert.equal(rejected.fallbackRequired, true);
+  assert.equal(rejected.reason, 'Controller declined the bootloader update (FAILED).');
+  assert.equal(rejected.note, 'Keep the vehicle powered and disarmed.');
+
+  const minimal = parseBootloaderUpdateResult({ acknowledged: true, fallbackRequired: false });
+  assert.equal(minimal.methodLabel, 'MAV_CMD_FLASH_BOOTLOADER');
+  assert.equal(minimal.reason, undefined);
+  assert.equal(minimal.note, undefined);
+});
+
+test('SD-card firmware install requires upload, readback and digest confirmation', () => {
+  const valid = {
+    path: '/ardupilot.abin',
+    uploaded: true,
+    readbackVerified: true,
+    bytes: 2048,
+    md5: 'a'.repeat(32),
+    gitVersion: 'abc1234',
+    previousFlashMarker: false,
+  };
+  assert.deepEqual(parseSdcardFirmwareResult(valid), {
+    path: '/ardupilot.abin',
+    bytes: 2048,
+    md5: 'a'.repeat(32),
+    gitVersion: 'abc1234',
+    previousFlashMarker: false,
+  });
+  assert.deepEqual(
+    { ...parseSdcardFirmwareResult({ ...valid, gitVersion: '', previousFlashMarker: true }) },
+    { path: '/ardupilot.abin', bytes: 2048, md5: 'a'.repeat(32), previousFlashMarker: true },
+  );
+  assert.throws(() => parseSdcardFirmwareResult({ ...valid, uploaded: false }), /verified upload/);
+  assert.throws(() => parseSdcardFirmwareResult({ ...valid, readbackVerified: false }), /verified upload/);
+  assert.throws(() => parseSdcardFirmwareResult({ ...valid, path: 'firmware.abin' }), /verified upload/);
+  assert.throws(() => parseSdcardFirmwareResult({ ...valid, path: '' }), /verified upload/);
+  assert.throws(() => parseSdcardFirmwareResult({ ...valid, bytes: 0 }), /image size/);
+  assert.throws(() => parseSdcardFirmwareResult({ ...valid, md5: 'xyz' }), /MD5 digest/);
+  assert.throws(() => parseSdcardFirmwareResult(null), /no result/);
 });

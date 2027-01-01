@@ -1658,22 +1658,73 @@ button {
 
 @media (max-width: 620px) {
   .top-navbar {
-    padding: 0 10px;
-    gap: 8px;
+    padding: 0 8px;
+    gap: 4px;
     overflow-x: auto;
     overflow-y: hidden;
   }
   .nav-left {
-    gap: 8px;
+    gap: 4px;
     min-width: 0;
   }
+  .brand-logo svg {
+    width: 40px;
+    height: 22px;
+  }
+  .brand-logo span {
+    display: none;
+  }
   .nav-tabs {
-    gap: 4px;
+    gap: 2px;
   }
   .nav-tab-btn {
-    width: 34px;
-    height: 34px;
+    width: 28px;
+    height: 28px;
     flex-shrink: 0;
+  }
+  .nav-tab-btn svg {
+    width: 18px;
+    height: 18px;
+  }
+  .nav-right {
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .nav-icon-pill {
+    width: 30px;
+    height: 30px;
+  }
+  .nav-icon-pill svg {
+    width: 17px;
+    height: 17px;
+  }
+  .weather-pill {
+    display: none;
+  }
+  .login-nav-btn {
+    height: 30px;
+    padding: 0 9px;
+    gap: 4px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .operator-pill-btn {
+    height: 32px;
+    padding: 2px 8px 2px 3px;
+  }
+  .operator-pill-meta {
+    display: none;
+  }
+  .firmware-heading {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+  .firmware-heading h2 {
+    flex: 0 0 100%;
+    white-space: nowrap;
+  }
+  .firmware-heading label {
+    white-space: nowrap;
   }
   .cal-dashboard {
     flex-direction: column;
@@ -1697,10 +1748,10 @@ button {
   }
   .cal-dashboard .cal-nav-list {
     flex-direction: row;
+    flex-wrap: wrap;
     width: 100%;
     max-width: 100%;
-    overflow-x: auto;
-    overflow-y: hidden;
+    overflow: visible;
   }
   .cal-dashboard .cal-nav-item {
     white-space: nowrap;

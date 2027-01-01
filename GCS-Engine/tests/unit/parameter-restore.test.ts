@@ -12,6 +12,7 @@ import { StorageDatabase, StorageRepositories } from '../../src/storage/index.js
 import { createGcsEngine } from '../../src/index.js';
 import { createArduPilotSimulator } from '../../simulations/ardupilot/index.js';
 import { ParameterService } from '../../src/services/parameters/index.js';
+import { RESET_PARAMETERS_COMMAND, resetDefaultsParams, resetParametersToDefaults } from '../../src/services/parameters/reset-defaults.js';
 import type { ParameterBackupRecord } from '../../src/storage/repositories/index.js';
 
 describe('classifyRestoreParameter', () => {
@@ -1059,5 +1060,68 @@ describe('validated PX4 board identity in backups (Prompt 16, stubbed service)',
       parameterCount: 800,
     }));
     expect(mismatch.outcome).toBe('mismatch');
+  });
+});
+
+describe('parameter reset to firmware defaults', () => {
+  const vehicle = (over: Record<string, unknown> = {}) => ({
+    identity: { trusted: true, firmwareFamily: 'ardupilot' },
+    connectionStatus: 'connected',
+    armed: false,
+    ...over,
+  });
+  const fakeGcs = (v: ReturnType<typeof vehicle>, accepted = true, sent: unknown[] = []) => ({
+    vehicles: { getVehicle: () => v },
+    commands: {
+      sendCommand: async (_key: string, req: unknown) => {
+        sent.push(req);
+        return { accepted, resultName: accepted ? 'MAV_RESULT_ACCEPTED' : 'MAV_RESULT_DENIED' };
+      },
+    },
+  });
+  const auth = { authorized: true, actor: 'operator' };
+
+  it('sends MAV_CMD_PREFLIGHT_STORAGE factory reset only for ArduPilot and PX4', async () => {
+    expect(resetDefaultsParams('ardupilot')).toEqual([2, 0, 0, 0, 0, 0, 0]);
+    expect(resetDefaultsParams('px4')).toEqual([2, 0, 0, 0, 0, 0, 0]);
+    expect(resetDefaultsParams('generic')).toBeNull();
+    const sent: unknown[] = [];
+    const result = await resetParametersToDefaults(
+      fakeGcs(vehicle(), true, sent) as never,
+      'v1' as never,
+      'RESET',
+      auth as never,
+    );
+    expect(result.accepted).toBe(true);
+    expect(result.rebootRequired).toBe(true);
+    expect(sent[0]).toMatchObject({ command: RESET_PARAMETERS_COMMAND, params: [2, 0, 0, 0, 0, 0, 0] });
+  });
+
+  it('requires the RESET confirmation, a trusted disarmed vehicle and an accepted command', async () => {
+    await expect(
+      resetParametersToDefaults(fakeGcs(vehicle()) as never, 'v1' as never, 'reset', auth as never),
+    ).rejects.toThrow(/RESET/);
+    await expect(
+      resetParametersToDefaults(fakeGcs(vehicle({ armed: true })) as never, 'v1' as never, 'RESET', auth as never),
+    ).rejects.toThrow(/disarmed/);
+    await expect(
+      resetParametersToDefaults(
+        fakeGcs(vehicle({ identity: { trusted: false, firmwareFamily: 'ardupilot' } })) as never,
+        'v1' as never,
+        'RESET',
+        auth as never,
+      ),
+    ).rejects.toThrow(/trusted/);
+    await expect(
+      resetParametersToDefaults(
+        fakeGcs(vehicle({ identity: { trusted: true, firmwareFamily: 'generic' } })) as never,
+        'v1' as never,
+        'RESET',
+        auth as never,
+      ),
+    ).rejects.toThrow(/ArduPilot and PX4/);
+    await expect(
+      resetParametersToDefaults(fakeGcs(vehicle(), false) as never, 'v1' as never, 'RESET', auth as never),
+    ).rejects.toThrow(/refused/);
   });
 });

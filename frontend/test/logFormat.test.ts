@@ -6,6 +6,7 @@ import {
   normalizeLogExtension,
   resolveLogExtension,
 } from '../src/planning/logFormat.ts';
+import { reviewLog } from '../src/planning/logReview.ts';
 import { transferFileName } from '../src/api/logTransfer.ts';
 import type { LogEntry } from '../src/contracts.ts';
 
@@ -95,4 +96,77 @@ test('transferFileName carries the detected extension', () => {
   assert.match(transferFileName(binding, entry, '.tlog'), /\.tlog$/);
   assert.match(transferFileName(binding, entry), /\.bin$/);
   assert.match(transferFileName(binding, entry, 'exe'), /\.bin$/);
+});
+
+const reviewRow = (name: string, fields: Record<string, unknown>) => ({ name, fields });
+
+test('dataflash log review flags error records, vibration clipping and weak GPS', () => {
+  const review = reviewLog('dataflash', [
+    reviewRow('ERR', { Subsys: 5, ECode: 1 }),
+    reviewRow('ERR', { Subsys: 5, ECode: 1 }),
+    reviewRow('ERR', { Subsys: 2, ECode: 4 }),
+    reviewRow('VIBE', { IMU: 0, Clip0: 0, Clip1: 3, Clip2: 0 }),
+    reviewRow('VIBE', { IMU: 0, Clip0: 0, Clip1: 1, Clip2: 0 }),
+    reviewRow('BAT', { Volt: 15.2 }),
+    reviewRow('BAT', { Volt: 14.1 }),
+    reviewRow('GPS', { NSats: 5, HDop: 2.4 }),
+    reviewRow('MODE', { Mode: 4 }),
+    reviewRow('EV', { Id: 15 }),
+    reviewRow('POWR', { Vcc: 5.0 }),
+  ]);
+  assert.equal(review.format, 'dataflash');
+  assert.equal(review.recordCount, 11);
+  const titles = review.findings.map((f) => f.title);
+  assert.ok(titles.includes('Controller error records: 3'));
+  assert.ok(titles.includes('Vibration clipping detected: peak 3'));
+  assert.ok(titles.includes('Battery voltage: 14.10–15.20 V'));
+  assert.ok(titles.includes('GPS fix below 6 satellites or above HDOP 2.0'));
+  assert.ok(titles.includes('Mode changes: 1'));
+  assert.ok(titles.includes('Event records: 1'));
+  assert.ok(titles.includes('Lowest board voltage: 5.00 V'));
+  const err = review.findings.find((f) => f.title === 'Controller error records: 3');
+  assert.equal(err?.severity, 'warning');
+  assert.match(err?.detail ?? '', /Subsys 5 \/ ECode 1 ×2/);
+  const gps = review.findings.find((f) => f.title.startsWith('GPS fix'));
+  assert.match(gps?.detail ?? '', /min satellites 5, max HDOP 2\.40/);
+});
+
+test('dataflash log review reports zero clipping and good GPS as info', () => {
+  const review = reviewLog('dataflash', [
+    reviewRow('VIBE', { Clip0: 0, Clip1: 0, Clip2: 0 }),
+    reviewRow('GPS', { NSats: 12, HDop: 0.9 }),
+  ]);
+  assert.equal(review.findings.length, 2);
+  assert.ok(review.findings.every((f) => f.severity === 'info'));
+  assert.ok(review.findings.some((f) => f.title === 'Vibration clipping: none recorded'));
+});
+
+test('ulog log review covers battery, CPU load and arming state', () => {
+  const review = reviewLog('ulog', [
+    { messageName: 'battery_status', fields: { voltage_v: 16.8, current_a: 12.5 } },
+    { messageName: 'battery_status', fields: { voltage_v: 15.1, current_a: 30.2 } },
+    { messageName: 'cpuload', fields: { load: 0.95 } },
+    { messageName: 'vehicle_status', fields: { arming_state: 1 } },
+    { messageName: 'vehicle_status', fields: { arming_state: 2 } },
+    { messageName: 'vehicle_status', fields: { arming_state: 2 } },
+    { messageName: 'vehicle_status', fields: { arming_state: 1 } },
+  ]);
+  assert.equal(review.format, 'ulog');
+  const battery = review.findings.find((f) => f.title.startsWith('Battery voltage'));
+  assert.match(battery?.title ?? '', /15\.10–16\.80 V/);
+  assert.match(battery?.detail ?? '', /peak current 30\.20 A/);
+  const cpu = review.findings.find((f) => f.title.startsWith('Peak CPU load'));
+  assert.equal(cpu?.severity, 'warning');
+  assert.equal(cpu?.title, 'Peak CPU load: 95%');
+  const arming = review.findings.find((f) => f.title.startsWith('Arming state'));
+  assert.equal(arming?.title, 'Arming state: 2 change(s)');
+  assert.match(arming?.detail ?? '', /2 of 4 vehicle_status samples report armed/);
+});
+
+test('unsupported log format is reported as not reviewed', () => {
+  const review = reviewLog('tlog', [{ name: 'HEARTBEAT', fields: {} }]);
+  assert.equal(review.recordCount, 1);
+  assert.equal(review.findings.length, 1);
+  assert.equal(review.findings[0]?.severity, 'info');
+  assert.match(review.findings[0]?.title ?? '', /Not reviewed: tlog format/);
 });

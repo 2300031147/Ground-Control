@@ -1,4 +1,7 @@
 import {PeripheralFirmware} from './PeripheralFirmware.tsx';
+import { BootloaderUpdate } from './firmware/BootloaderUpdate.tsx';
+import { SdcardFirmware } from './firmware/SdcardFirmware.tsx';
+import { FirmwareUpdateCheck } from './firmware/UpdateCheck.tsx';
 import { ApiError } from '../api/http.ts';
 import React, { useState, useRef, useEffect } from 'react';
 import type { Vehicle } from '../contracts.ts';
@@ -637,6 +640,7 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
     <div className="tools firmware-flow fw-wizard">
       <IncompleteInstallSessions />
       <FirmwareLibraryPanel />
+      {!recovery && <FirmwareUpdateCheck controller={controller} />}
       <header className="firmware-heading">
         <h2>Firmware</h2>
         {!session && <button disabled={busy || !!controller} onClick={fpv}
@@ -682,6 +686,8 @@ function GuidedUpdate({ controller, restored, clearRestored, manual, fpv, bootlo
             </div>
           )}
           {advanced && !recovery && <PeripheralFirmware />}
+          {advanced && !recovery && <BootloaderUpdate controller={controller} locked={busy} />}
+          {advanced && !recovery && <SdcardFirmware controller={controller} locked={busy} />}
           {recovery && (
             <Section title="Recover a board that will not start">
               <p>ArduPilot, PX4 or RadioLink · Connect the serial bootloader by direct USB and select Identify controller below.</p>

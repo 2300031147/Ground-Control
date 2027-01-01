@@ -187,3 +187,12 @@
 .firmware-flow .setup-choices{padding:0 0 10px}
 .firmware-flow progress{width:100%}
 .firmware-flow .tool-row button[aria-pressed=true]{border-color:var(--accent-blue);background:var(--accent-blue-glow)}
+.logs-erase{align-items:center}
+.logs-erase small{flex:1 1 220px}
+.logs-erase-confirm{display:flex;flex-direction:column;gap:10px;padding:14px;border:1px solid var(--accent-red);border-radius:10px;min-width:0}
+.logs-erase-confirm input{background:var(--bg-input);border:1px solid var(--border-strong);border-radius:8px;padding:8px 10px;margin-left:6px;max-width:100%}
+.logs-erase-confirm .tool-row{flex-wrap:wrap}
+.tools button.logs-danger{border-color:var(--accent-red)}
+.log-review{display:flex;flex-direction:column;gap:6px;margin:0;padding-left:18px}
+.log-review li{min-width:0;overflow-wrap:anywhere}
+.log-review li.warning strong{color:var(--accent-red)}

@@ -349,7 +349,7 @@ export default function CalibrationDashboard({
         <div className="cal-sidebar-header">
           <div>
             <div style={{ fontSize: 13, fontWeight: 700 }}>Calibration &amp; Setup</div>
-            <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 2 }}>
+            <div style={{ fontSize: 10.5, color: 'var(--text-secondary)', marginTop: 2 }}>
               {isLive
                 ? (px4
                     ? 'PX4'

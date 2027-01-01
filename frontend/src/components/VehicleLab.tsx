@@ -2,7 +2,7 @@ import type { Fields } from '../contracts.ts';
 import type { Vehicle, Snapshot } from '../contracts.ts';
 import { Px4Console } from './Px4Console.tsx';
 import React, { useState, useEffect } from 'react';
-import { Fields as FieldEditor, Section, vehicle, useTask, download, fmt } from './Tools.tsx';
+import { Fields as FieldEditor, Section, auth, vehicle, useTask, download, fmt } from './Tools.tsx';
 import { current } from '../api/useFlightData.ts';
 import { gcsApi } from '../api/gcsClient.ts';
 
@@ -16,8 +16,68 @@ interface MaintenanceProps {
 export function Maintenance({ controller, snap, ready, setup }: MaintenanceProps) {
   const { run, busy, feedback } = useTask();
   const [protocol, select] = useState(1);
+  const [gripperInstance, setGripperInstance] = useState(0);
   const id = controller.identity.vehicleKey,
     px4 = controller.identity.firmwareFamily === 'px4';
+  const gripperReady = Boolean(
+    controller.identity.trusted && controller.connectionStatus === 'connected',
+  );
+  const gripper = (action: 'grab' | 'release' | 'hold') =>
+    run(async () => {
+      const target = gripperInstance === 0 ? 'all grippers' : 'gripper ' + gripperInstance;
+      if (!confirm(`Send gripper ${action} to ${target} on ${id}?`)) return;
+      const r = await vehicle(id, 'payload/gripper', { auth, instance: gripperInstance, action });
+      return typeof r.note === 'string' ? r.note : r;
+    });
+  const [relayInstance, setRelayInstance] = useState(0);
+  const [servoChannel, setServoChannel] = useState(1);
+  const [servoPwm, setServoPwm] = useState(1500);
+  const outputsReady = gripperReady;
+  const relay = (state: 'off' | 'on' | 'toggle') =>
+    run(async () => {
+      if (!confirm(`Set relay ${relayInstance} ${state} on ${id}?`)) return;
+      const r = await vehicle(id, 'actuators/relay', { auth, instance: relayInstance, state });
+      return typeof r.note === 'string' ? r.note : r;
+    });
+  const servo = () =>
+    run(async () => {
+      if (!confirm(`Set servo ${servoChannel} to ${servoPwm} us on ${id}?`)) return;
+      const r = await vehicle(id, 'actuators/servo', { auth, instance: servoChannel, pwm: servoPwm });
+      return typeof r.note === 'string' ? r.note : r;
+    });
+  const [winchAction, setWinchAction] = useState<'relax' | 'length' | 'rate'>('relax');
+  const [winchLength, setWinchLength] = useState(0);
+  const [winchRate, setWinchRate] = useState(0.5);
+  const winchValid =
+    Number.isFinite(winchLength) &&
+    Math.abs(winchLength) <= 100 &&
+    Number.isFinite(winchRate) &&
+    Math.abs(winchRate) <= 10;
+  const winch = () =>
+    run(async () => {
+      if (!confirm(`Send winch ${winchAction} on ${id}?`)) return;
+      const r = await vehicle(id, 'actuators/winch', {
+        auth,
+        action: winchAction,
+        lengthM: winchLength,
+        rateMs: winchRate,
+      });
+      return typeof r.note === 'string' ? r.note : r;
+    });
+  const [parachuteAction, setParachuteAction] = useState<'enable' | 'disable' | 'release'>('enable');
+  const parachute = () =>
+    run(async () => {
+      if (parachuteAction === 'release') {
+        if (!confirm(`Release the parachute on ${id}?`)) return;
+        if (prompt('Type RELEASE to confirm parachute release') !== 'RELEASE') return;
+      } else if (!confirm(`Send parachute ${parachuteAction} on ${id}?`)) return;
+      const r = await vehicle(id, 'safety/parachute', {
+        auth,
+        action: parachuteAction,
+        ...(parachuteAction === 'release' ? { confirm: 'RELEASE' } : {}),
+      });
+      return typeof r.note === 'string' ? r.note : r;
+    });
   const [samples, set] = useState<Fields[]>([]);
   useEffect(() => {
     const att = current(snap.flight.attitude);
@@ -117,6 +177,125 @@ export function Maintenance({ controller, snap, ready, setup }: MaintenanceProps
           Export support summary without location
         </button>
         {feedback}
+      </Section>
+      <Section title="Payload gripper">
+        <p>
+          Sends MAV_CMD_DO_GRIPPER to ArduPilot or PX4. Acceptance confirms the controller received the command, not
+          that the gripper moved.
+        </p>
+        <div className="tool-row">
+          <label>
+            Instance{' '}
+            <select value={gripperInstance} onChange={(e) => setGripperInstance(Number(e.target.value))}>
+              {[0, 1, 2, 3, 4, 5, 6].map((n) => (
+                <option key={n} value={n}>{n === 0 ? 'All grippers' : 'Gripper ' + n}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <div className="tool-row">
+          <button disabled={busy || !gripperReady} onClick={() => gripper('grab')}>Grab</button>
+          <button disabled={busy || !gripperReady} onClick={() => gripper('release')}>Release</button>
+          <button disabled={busy || !gripperReady} onClick={() => gripper('hold')}>Hold</button>
+        </div>
+      </Section>
+      <Section title="Relay & servo outputs">
+        <p>
+          ArduPilot bench outputs via MAV_CMD_DO_SET_RELAY and MAV_CMD_DO_SET_SERVO. Only allowed while disarmed and
+          idle; acceptance does not confirm the physical output changed.
+        </p>
+        <div className="tool-row">
+          <label>
+            Relay{' '}
+            <select value={relayInstance} onChange={(e) => setRelayInstance(Number(e.target.value))}>
+              {[0, 1, 2, 3, 4, 5].map((n) => (
+                <option key={n} value={n}>Relay {n}</option>
+              ))}
+            </select>
+          </label>
+          <button disabled={busy || !outputsReady} onClick={() => relay('on')}>On</button>
+          <button disabled={busy || !outputsReady} onClick={() => relay('off')}>Off</button>
+          <button disabled={busy || !outputsReady} onClick={() => relay('toggle')}>Toggle</button>
+        </div>
+        <div className="tool-row">
+          <label>
+            Servo channel{' '}
+            <select value={servoChannel} onChange={(e) => setServoChannel(Number(e.target.value))}>
+              {Array.from({ length: 16 }, (_, i) => i + 1).map((n) => (
+                <option key={n} value={n}>Channel {n}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            PWM (us){' '}
+            <input
+              type="number"
+              min={800}
+              max={2200}
+              value={servoPwm}
+              onChange={(e) => setServoPwm(Number(e.target.value))}
+            />
+          </label>
+          <button disabled={busy || !outputsReady} onClick={() => servo()}>Set PWM</button>
+        </div>
+      </Section>
+      <Section title="Payload winch">
+        <p>
+          ArduPilot winch via MAV_CMD_DO_WINCH: relax the drum, wind or unwind a relative length (positive releases), or
+          run at a rate (positive releases, 0 stops). Requires WINCH_TYPE configured on the controller.
+        </p>
+        <div className="tool-row">
+          <label>
+            Winch action{' '}
+            <select value={winchAction} onChange={(e) => setWinchAction(e.target.value as 'relax' | 'length' | 'rate')}>
+              <option value="relax">Relax</option>
+              <option value="length">Relative length</option>
+              <option value="rate">Rate</option>
+            </select>
+          </label>
+          <label>
+            Length (m){' '}
+            <input
+              type="number"
+              min={-100}
+              max={100}
+              step={0.5}
+              value={winchLength}
+              onChange={(e) => setWinchLength(Number(e.target.value))}
+            />
+          </label>
+          <label>
+            Rate (m/s){' '}
+            <input
+              type="number"
+              min={-10}
+              max={10}
+              step={0.1}
+              value={winchRate}
+              onChange={(e) => setWinchRate(Number(e.target.value))}
+            />
+          </label>
+          <button disabled={busy || !outputsReady || !winchValid} onClick={() => winch()}>Send winch</button>
+        </div>
+      </Section>
+      <Section title="Parachute (ArduPilot)">
+        <p>
+          ArduPilot parachute via MAV_CMD_DO_PARACHUTE: enable or disable the release mechanism, or release now. Release
+          needs PARACHUTE_ENABLE configured on the controller and a typed RELEASE confirmation.
+        </p>
+        <div className="tool-row">
+          <label>
+            Parachute action{' '}
+            <select value={parachuteAction} onChange={(e) => setParachuteAction(e.target.value as 'enable' | 'disable' | 'release')}>
+              <option value="enable">Enable</option>
+              <option value="disable">Disable</option>
+              <option value="release">Release</option>
+            </select>
+          </label>
+          <button disabled={busy || !outputsReady} onClick={() => parachute()}>
+            {parachuteAction === 'release' ? 'Release parachute' : 'Send parachute'}
+          </button>
+        </div>
       </Section>
     </div>
   );

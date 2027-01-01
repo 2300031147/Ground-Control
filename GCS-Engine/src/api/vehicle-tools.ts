@@ -7,8 +7,16 @@ import { evidence } from './evidence.js';
 import { validateRtcm } from '../services/rtk/receiver.js';
 import { z } from 'zod';
 import { GcsError, type VehicleKey } from '../models/index.js';
+import { selectFirmwareAdapter } from '../firmware/index.js';
 import { detectLogFormat, parseDataFlashSummary, parseULogSummary } from '../services/index.js';
+import {
+  MAX_SD_CARD_IMAGE_BYTES, SDCARD_FIRMWARE_FLASHED_NAME, SDCARD_FIRMWARE_PATH, SDCARD_FIRMWARE_STAGING_NAMES, parseAbinImage,
+} from '../services/firmware-flash/sdcard-firmware.js';
 import type { GcsBackendApi } from './index.js';
+import { eraseAutopilotLogs } from '../services/logs/erase.js';
+import { GRIPPER_MAX_INSTANCE, sendGripperAction } from '../services/payload/gripper.js';
+import { RELAY_MAX_INSTANCE, SERVO_MAX_CHANNEL, SERVO_MAX_PWM, SERVO_MIN_CHANNEL, SERVO_MIN_PWM, setParachuteAction, setRelayOutput, setServoOutput, setWinchOutput } from '../services/payload/actuators.js';
+import { WINCH_MAX_LENGTH_M, WINCH_MAX_RATE_MS } from '../firmware/index.js';
 
 const auth = z.object({ authorized: z.literal(true), actor: z.string().trim().min(1).max(128) });
 const path = z.string().min(1).refine(s => s.startsWith('/') && !s.includes('\\') &&
@@ -117,6 +125,51 @@ export async function vehicleTools(g: GcsBackendApi, k: VehicleKey, method: stri
     case 'POST version':
       await v.requestAutopilotVersion(k);
       return { requested: true };
+    case 'POST logs/erase': {
+      const { auth: authContext, confirm } = z.strictObject({ auth, confirm: z.string().max(16) }).parse(await readBody());
+      return transfer(g,k,() => eraseAutopilotLogs(g,k,confirm,authContext));
+    }
+    case 'POST payload/gripper': {
+      const { auth: authContext, instance, action } = z.strictObject({
+        auth,
+        instance: z.number().int().min(0).max(GRIPPER_MAX_INSTANCE),
+        action: z.enum(['release', 'grab', 'hold']),
+      }).parse(await readBody());
+      return sendGripperAction(g, k, instance, action, authContext);
+    }
+    case 'POST actuators/relay': {
+      const { auth: authContext, instance, state } = z.strictObject({
+        auth,
+        instance: z.number().int().min(0).max(RELAY_MAX_INSTANCE),
+        state: z.enum(['off', 'on', 'toggle']),
+      }).parse(await readBody());
+      return setRelayOutput(g, k, instance, state, authContext);
+    }
+    case 'POST actuators/servo': {
+      const { auth: authContext, instance, pwm } = z.strictObject({
+        auth,
+        instance: z.number().int().min(SERVO_MIN_CHANNEL).max(SERVO_MAX_CHANNEL),
+        pwm: z.number().int().min(SERVO_MIN_PWM).max(SERVO_MAX_PWM),
+      }).parse(await readBody());
+      return setServoOutput(g, k, instance, pwm, authContext);
+    }
+    case 'POST actuators/winch': {
+      const { auth: authContext, action, lengthM, rateMs } = z.strictObject({
+        auth,
+        action: z.enum(['relax', 'length', 'rate']),
+        lengthM: z.number().min(-WINCH_MAX_LENGTH_M).max(WINCH_MAX_LENGTH_M),
+        rateMs: z.number().min(-WINCH_MAX_RATE_MS).max(WINCH_MAX_RATE_MS),
+      }).parse(await readBody());
+      return setWinchOutput(g, k, action, lengthM, rateMs, authContext);
+    }
+    case 'POST safety/parachute': {
+      const { auth: authContext, action, confirm } = z.strictObject({
+        auth,
+        action: z.enum(['enable', 'disable', 'release']),
+        confirm: z.string().optional(),
+      }).parse(await readBody());
+      return setParachuteAction(g, k, action, confirm, authContext);
+    }
     case 'GET logs/samples':
     case 'GET logs/download':
     case 'GET logs/summary': {
@@ -172,6 +225,41 @@ export async function vehicleTools(g: GcsBackendApi, k: VehicleKey, method: stri
         return { complete: true };
       });
     }
+    case 'POST files/sdcard-firmware': {
+      const b = z.strictObject({
+        auth,
+        imageBase64: z.base64().min(64).max(Math.ceil(MAX_SD_CARD_IMAGE_BYTES / 3) * 4),
+      }).parse(await readBody());
+      const vehicle = v.getVehicle(k);
+      if (!vehicle.identity.trusted || vehicle.armed || vehicle.connectionStatus !== 'connected' || vehicle.heartbeatAgeMs > 3000) {
+        throw new GcsError('UNAUTHORIZED','Vehicle file changes require a trusted, connected and disarmed vehicle');
+      }
+      const adapter = selectFirmwareAdapter(vehicle.identity.autopilotCode);
+      if (adapter.family !== 'ardupilot') {
+        throw new GcsError('UNSUPPORTED', 'SD-card firmware install needs an ArduPilot controller; use the USB flows for other firmware families.');
+      }
+      return transfer(g,k,async () => {
+        const data = Buffer.from(b.imageBase64, 'base64');
+        const image = parseAbinImage(data);
+        const names = new Set((await v.listDirectory(k,'/')).map(e => e.name));
+        const pending = SDCARD_FIRMWARE_STAGING_NAMES.filter(n => names.has(n));
+        if (pending.length) {
+          throw new GcsError('CONFLICT', `An earlier SD-card image is still pending (${pending.join(', ')}). Power-cycle the controller so its bootloader flashes it, or delete the file in Vehicle files first.`);
+        }
+        await v.uploadFile(k, SDCARD_FIRMWARE_PATH, data);
+        if (!data.equals(await v.downloadFile(k, SDCARD_FIRMWARE_PATH))) throw new GcsError('PROTOCOL_ERROR','Upload readback mismatch');
+        return {
+          path: SDCARD_FIRMWARE_PATH,
+          uploaded: true,
+          readbackVerified: true,
+          bytes: data.length,
+          md5: image.md5,
+          ...(image.gitVersion ? { gitVersion: image.gitVersion } : {}),
+          previousFlashMarker: names.has(SDCARD_FIRMWARE_FLASHED_NAME),
+          note: 'Power-cycle the controller (or send Reboot autopilot in Vehicle Lab). Its bootloader verifies and flashes /ardupilot.abin on the next boot, then renames it to /ardupilot-flashed.abin.',
+        };
+      });
+    }
     case 'POST camera/lens': {
       const b=z.strictObject({auth,setting:z.enum(['zoom','focus','autofocus']),percent:z.number().min(0).max(100),targetCompId:byte.min(1).optional()}).parse(await readBody());
       const v=g.vehicles.getVehicle(k);
@@ -197,6 +285,28 @@ export async function vehicleTools(g: GcsBackendApi, k: VehicleKey, method: stri
     case 'POST flight/goto': {
       const b = z.strictObject({ auth, latDeg: z.number(), lonDeg: z.number(), altM: z.number() }).parse(await readBody());
       return g.flightControl.gotoLocation(k,b.latDeg,b.lonDeg,b.altM,b.auth);
+    }
+    case 'POST flight/roi': {
+      const b = z.strictObject({ auth, latDeg: z.number(), lonDeg: z.number(), altM: z.number() }).parse(await readBody());
+      return g.flightControl.setRoiLocation(k,b.latDeg,b.lonDeg,b.altM,b.auth);
+    }
+    case 'POST flight/roi/clear': {
+      const b = z.strictObject({ auth }).parse(await readBody());
+      return g.flightControl.clearRoi(k,b.auth);
+    }
+    case 'POST flight/speed': {
+      const b = z.strictObject({ auth, speedMs: z.number() }).parse(await readBody());
+      return g.flightControl.changeSpeed(k,b.speedMs,b.auth);
+    }
+    case 'POST flight/heading': {
+      const b = z.strictObject({
+        auth,
+        angleDeg: z.number(),
+        speedDps: z.number(),
+        direction: z.union([z.literal(1), z.literal(-1)]),
+        relative: z.boolean(),
+      }).parse(await readBody());
+      return g.flightControl.setHeading(k, b.angleDeg, b.speedDps, b.direction, b.relative, b.auth);
     }
     case 'POST flight/follow-target': {
       const b = z.strictObject({ auth, latDeg: z.number(), lonDeg: z.number(), altM: z.number(), timestampMs: z.number() }).parse(await readBody());

@@ -102,6 +102,13 @@ export class LogTransferMicroservice implements ManagedService {
     return [...entries.values()].sort((a, b) => a.id - b.id);
   }
 
+  async eraseLogs(opts: { linkId: string; targetSystem: number; targetComponent: number }): Promise<void> {
+    await this.router.sendMessage(opts.linkId, 'LOG_ERASE', {
+      target_system: opts.targetSystem,
+      target_component: opts.targetComponent,
+    });
+  }
+
   async downloadLog(opts: {
     vehicleKey: VehicleKey;
     linkId: string;

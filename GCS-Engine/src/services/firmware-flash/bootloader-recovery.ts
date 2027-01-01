@@ -1485,6 +1485,15 @@ export const rebootBootloaderSchema = z.strictObject({
   }),
 });
 
+export const updateBootloaderSchema = z.strictObject({
+  vehicleKey: z.string().min(1),
+  confirmBench: z.literal(true),
+  auth: z.strictObject({
+    actor: z.string().trim().min(1),
+    authorized: z.literal(true),
+  }),
+});
+
 /**
  * Commands a connected, trusted, disarmed vehicle to reboot directly into its bootloader
  * using the firmware adapter's documented command specification
@@ -1552,6 +1561,78 @@ export async function rebootVehicleToBootloader(
       acknowledged: false,
       fallbackRequired: false,
       reason: 'USB connection closed or timed out before acknowledgement (normal during bootloader reset).',
+      note: spec.note,
+    };
+  }
+}
+
+/**
+ * Commands a connected, trusted, disarmed ArduPilot vehicle to update its own bootloader
+ * over MAVLink (MAV_CMD_FLASH_BOOTLOADER, command=42650, param5=290876).
+ * The controller writes the bootloader and restarts, so a closed or timed-out link before
+ * acknowledgement is not treated as a hard failure.
+ */
+export async function updateVehicleBootloader(
+  gcs: GcsBackendApi,
+  vehicleKey: VehicleKey,
+  auth: AuthorizationContext,
+) {
+  const vehicle = gcs.vehicles.getVehicle(vehicleKey);
+  if (vehicle.connectionStatus !== 'connected') {
+    throw new GcsError('PRECONDITION_FAILED', 'Connect the controller before updating its bootloader.');
+  }
+  if (!vehicle.identity.trusted) {
+    throw new GcsError('UNAUTHORIZED', 'Trust the vehicle identity before updating its bootloader.');
+  }
+  if (vehicle.armed !== false) {
+    throw new GcsError('PRECONDITION_FAILED', 'Vehicle must be confirmed disarmed before updating its bootloader.');
+  }
+  const adapter = selectFirmwareAdapter(vehicle.identity.autopilotCode);
+  const spec = adapter.getBootloaderUpdateSpec();
+  if (!spec.supported) {
+    throw new GcsError('UNSUPPORTED', spec.note);
+  }
+  try {
+    const result = await gcs.commands.sendCommand(
+      vehicleKey,
+      {
+        command: spec.command,
+        params: spec.params,
+        timeoutMs: 8000,
+      },
+      auth,
+    );
+    const rejected = !result.accepted && result.resultCode !== undefined;
+    return {
+      vehicleKey,
+      firmwareFamily: adapter.family,
+      methodLabel: spec.methodLabel,
+      expectedTimeoutMs: spec.expectedTimeoutMs,
+      requested: true,
+      sent: true,
+      acknowledged: result.accepted,
+      fallbackRequired: rejected,
+      ...(rejected ? { reason: `Controller declined the bootloader update (${result.resultName || result.resultCode}).` } : {}),
+      commandResult: result,
+      note: spec.note,
+    };
+  } catch (err) {
+    if (err instanceof GcsError && (err.code === 'UNAUTHORIZED' || err.code === 'PRECONDITION_FAILED' || err.code === 'VALIDATION_ERROR')) {
+      throw err;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    const likelyReset = /timeout|timed out|closed|disconnect|not open|reset|aborted/i.test(msg);
+    if (!likelyReset) throw err;
+    return {
+      vehicleKey,
+      firmwareFamily: adapter.family,
+      methodLabel: spec.methodLabel,
+      expectedTimeoutMs: spec.expectedTimeoutMs,
+      requested: true,
+      sent: true,
+      acknowledged: false,
+      fallbackRequired: false,
+      reason: 'USB connection closed or timed out before acknowledgement (the controller may be restarting after writing the bootloader).',
       note: spec.note,
     };
   }

@@ -152,6 +152,11 @@ export default function FlightPanel({ flightCommands, controller, snap, online, 
   const liveModeNameRef = React.useRef<string | null>(liveModeName);
   liveModeNameRef.current = liveModeName;
   const [mode, setMode] = useState('');
+  const [speedMs, setSpeedMs] = useState('5');
+  const [headingDeg, setHeadingDeg] = useState('0');
+  const [headingSpeed, setHeadingSpeed] = useState('45');
+  const [headingDir, setHeadingDir] = useState<'1' | '-1'>('1');
+  const [headingRelative, setHeadingRelative] = useState(false);
   const [modeRequest, setModeRequest] = useState<ModeRequestState | null>(null);
   const [target, setTarget] = useState({ latDeg: NaN, lonDeg: NaN, altM: NaN });
   const lastAppliedGotoAtRef = React.useRef<number | null>(null);
@@ -1008,6 +1013,83 @@ export default function FlightPanel({ flightCommands, controller, snap, online, 
             Math.abs(target.latDeg) <= 90 &&
             Math.abs(target.lonDeg) <= 180,
         )}
+        {action(
+          'Point at target · ROI',
+          'flight/roi',
+          target,
+          armed === true &&
+            !!fix &&
+            Number.isFinite(target.altM) &&
+            target.altM >= -500 &&
+            target.altM <= 20000 &&
+            Math.abs(target.latDeg) <= 90 &&
+            Math.abs(target.lonDeg) <= 180,
+        )}
+        {action('Clear ROI', 'flight/roi/clear', {}, armed === true)}
+        <div className="tool-row">
+          <label>
+            Speed (m/s){' '}
+            <input
+              aria-label="Target speed"
+              type="number"
+              min={0.1}
+              max={100}
+              step={0.5}
+              value={speedMs}
+              onChange={(e) => setSpeedMs(e.target.value)}
+            />
+          </label>
+          {action(
+            'Change speed',
+            'flight/speed',
+            { speedMs: Number(speedMs) },
+            armed === true && Number.isFinite(Number(speedMs)) && Number(speedMs) >= 0.1 && Number(speedMs) <= 100,
+          )}
+        </div>
+        <div className="tool-row">
+          <label>
+            Heading (°){' '}
+            <input
+              aria-label="Target heading"
+              type="number"
+              min={0}
+              max={360}
+              step={1}
+              value={headingDeg}
+              onChange={(e) => setHeadingDeg(e.target.value)}
+            />
+          </label>
+          <label>
+            Turn rate (°/s){' '}
+            <input
+              aria-label="Heading turn rate"
+              type="number"
+              min={1}
+              max={360}
+              step={1}
+              value={headingSpeed}
+              onChange={(e) => setHeadingSpeed(e.target.value)}
+            />
+          </label>
+          <label>
+            Direction{' '}
+            <select aria-label="Heading direction" value={headingDir} onChange={(e) => setHeadingDir(e.target.value as '1' | '-1')}>
+              <option value="1">Clockwise</option>
+              <option value="-1">Counter-clockwise</option>
+            </select>
+          </label>
+          <label>
+            <input type="checkbox" checked={headingRelative} onChange={(e) => setHeadingRelative(e.target.checked)} /> Relative
+          </label>
+          {action(
+            'Set heading',
+            'flight/heading',
+            { angleDeg: Number(headingDeg), speedDps: Number(headingSpeed), direction: Number(headingDir), relative: headingRelative },
+            armed === true &&
+              Number.isFinite(Number(headingDeg)) && Number(headingDeg) >= 0 && Number(headingDeg) <= 360 &&
+              Number.isFinite(Number(headingSpeed)) && Number(headingSpeed) >= 1 && Number(headingSpeed) <= 360,
+          )}
+        </div>
       </details>
       <CameraPoiPanel
         id={id}

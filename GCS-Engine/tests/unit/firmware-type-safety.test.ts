@@ -2,7 +2,9 @@ import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { recoveryImages, type SupportedDfuCpu } from '../../src/services/firmware-flash/dfu-recovery.js';
 import { externalImage } from '../../src/services/firmware-flash/external.js';
+import { createHash } from 'node:crypto';
 import { GcsError } from '../../src/models/index.js';
+import { MAX_SD_CARD_IMAGE_BYTES, SDCARD_FIRMWARE_PATH, parseAbinImage } from '../../src/services/firmware-flash/sdcard-firmware.js';
 
 const SUPPORTED_CPUS: readonly SupportedDfuCpu[] = [
   'STM32F405', 'STM32F411', 'STM32F427', 'STM32F469', 'STM32F722', 'STM32F745', 'STM32F765', 'STM32F767',
@@ -79,5 +81,50 @@ describe('externalImage strict inflate validation', () => {
 
   it('requires APJ identity for non-MAVLink-autopilot documents', () => {
     expect(() => externalImage({ ...doc, mav_autopilot: 8, magic: 'OTHER' })).toThrow(/malformed or unsupported/);
+  });
+});
+
+const abinMd5 = (bytes: Uint8Array) => createHash('md5').update(bytes).digest('hex');
+const makeAbin = (body: Buffer, opts: { md5?: string; gitVersion?: string } = {}) =>
+  Buffer.concat([Buffer.from(`git version: ${opts.gitVersion ?? 'abc1234'}\nMD5: ${opts.md5 ?? abinMd5(body)}\n--\n`), body]);
+
+describe('ArduPilot .abin SD-card image validation', () => {
+  it('uses the bootloader fixed SD-card file name', () => {
+    expect(SDCARD_FIRMWARE_PATH).toBe('/ardupilot.abin');
+  });
+
+  it('accepts a digest-verified image and reports its metadata', () => {
+    const body = Buffer.from([1, 2, 3, 4, 5]);
+    const data = makeAbin(body, { gitVersion: 'deadbeef' });
+    expect(parseAbinImage(data)).toEqual({
+      md5: abinMd5(body),
+      gitVersion: 'deadbeef',
+      bodyBytes: 5,
+      totalBytes: data.length,
+    });
+  });
+
+  it('normalizes an uppercase digest and treats an empty git version as unknown', () => {
+    const body = Buffer.from('firmware');
+    const parsed = parseAbinImage(makeAbin(body, { md5: abinMd5(body).toUpperCase(), gitVersion: '' }));
+    expect(parsed.md5).toBe(abinMd5(body));
+    expect(parsed.gitVersion).toBeNull();
+  });
+
+  it('rejects corrupt, headerless, truncated and oversized images', () => {
+    const body = Buffer.from('firmware');
+    expect(() => parseAbinImage(makeAbin(body, { md5: '0'.repeat(32) }))).toThrow(/MD5 does not match/);
+    expect(() => parseAbinImage(Buffer.concat([Buffer.from('git version: abc1234\n--\n'), body]))).toThrow(/no valid MD5 digest/);
+    expect(() => parseAbinImage(Buffer.concat([Buffer.from(`MD5: ${abinMd5(body)}\n`), body]))).toThrow(/header terminator/);
+    expect(() => parseAbinImage(Buffer.from(`MD5: ${'a'.repeat(32)}\n--\n`))).toThrow(/no firmware body/);
+    expect(() => parseAbinImage(new Uint8Array(0))).toThrow(/empty/);
+    expect(() => parseAbinImage(new Uint8Array(MAX_SD_CARD_IMAGE_BYTES + 1))).toThrow(/12 MiB/);
+  });
+
+  it('rejects a terminator beyond the scanned header window', () => {
+    const body = Buffer.from('firmware');
+    const padding = 'comment: ' + 'x'.repeat(4100) + '\n';
+    const data = Buffer.concat([Buffer.from(`${padding}MD5: ${abinMd5(body)}\n--\n`), body]);
+    expect(() => parseAbinImage(data)).toThrow(/header terminator/);
   });
 });

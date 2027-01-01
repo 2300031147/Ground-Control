@@ -1,7 +1,15 @@
 import type { CalibrationType } from '../../models/index.js';
 import {
+  CONDITION_YAW_COMMAND_SPEC,
   decodeSemver,
+  GRIPPER_COMMAND_SPEC,
+  PARACHUTE_COMMAND_SPEC,
+  RELAY_COMMAND_SPEC,
+  SERVO_COMMAND_SPEC,
+  WINCH_COMMAND_SPEC,
+  type AdapterCommandSpec,
   type BootloaderRebootSpec,
+  type BootloaderUpdateSpec,
   type CalibrationStrategyInfo,
   type DecodedFlightMode,
   type EstimatorInterpretation,
@@ -225,6 +233,28 @@ export class ArduPilotAdapter implements FirmwareAdapter {
       expectedTimeoutMs: 12000,
       note: 'Reboots ChibiOS autopilot into bootloader mode. USB may re-enumerate on a different COM/tty port.',
     };
+  }
+
+  getBootloaderUpdateSpec(): BootloaderUpdateSpec {
+    return {
+      supported: true,
+      command: 42650, // MAV_CMD_FLASH_BOOTLOADER (ardupilotmega.xml)
+      params: [0, 0, 0, 0, 290876, 0, 0], // param5 is the required magic number
+      methodLabel: 'ArduPilot MAV_CMD_FLASH_BOOTLOADER (param5=290876)',
+      expectedTimeoutMs: 20000,
+      note: 'Asks ArduPilot to update its own bootloader and restart. Keep the vehicle powered and disarmed, and leave USB connected until the controller reconnects.',
+    };
+  }
+
+  getCommandSpecs(): AdapterCommandSpec[] {
+    return [
+      GRIPPER_COMMAND_SPEC,
+      RELAY_COMMAND_SPEC,
+      SERVO_COMMAND_SPEC,
+      WINCH_COMMAND_SPEC,
+      PARACHUTE_COMMAND_SPEC,
+      CONDITION_YAW_COMMAND_SPEC,
+    ];
   }
 
   supportsMessageIntervalCommand(): boolean {

@@ -10,6 +10,7 @@ import {
 import type { SecurityManager } from '../../security/index.js';
 import type { AuditLogRecord, StorageRepositories } from '../../storage/index.js';
 import type { VehicleRegistry } from '../../vehicle/index.js';
+import { selectFirmwareAdapter } from '../../firmware/index.js';
 
 export type CommandClassification = 'read_only' | 'state_changing' | 'flight_control';
 
@@ -83,10 +84,16 @@ export class CommandService implements ManagedService {
     private readonly eventBus: TypedEventBus,
   ) {}
 
-  classifyCommand(command: number): CommandClassification {
+  classifyCommand(command: number, autopilotCode?: number): CommandClassification {
     if (READ_ONLY_COMMANDS.has(command)) return 'read_only';
     if (FLIGHT_CONTROL_COMMANDS.has(command)) return 'flight_control';
     if (ALLOWED_STATE_CHANGING_COMMANDS.has(command)) return 'state_changing';
+    if (autopilotCode !== undefined) {
+      const adapter = selectFirmwareAdapter(autopilotCode);
+      const spec = adapter.getBootloaderUpdateSpec();
+      if (spec.supported && spec.command === command) return 'state_changing';
+      if (adapter.getCommandSpecs().some((declared) => declared.command === command)) return 'state_changing';
+    }
     throw new GcsError('UNSUPPORTED', `Command ${command} is not in the permitted command policy`);
   }
 
@@ -101,7 +108,9 @@ export class CommandService implements ManagedService {
     }
 
     const session = this.vehicles.getSession(vehicleKey);
-    const classification = this.classifyCommand(req.command);
+    const classification = this.classifyCommand(req.command, session.identity.autopilotCode);
+    const bootloaderUpdate = selectFirmwareAdapter(session.identity.autopilotCode).getBootloaderUpdateSpec();
+    const declaredBootloaderUpdate = bootloaderUpdate.supported && bootloaderUpdate.command === req.command;
 
     if (classification !== 'read_only') {
       if (!(req.command === 400 && req.params?.[0] === 0)) this.security.assertBenchIdle(vehicleKey);
@@ -113,7 +122,43 @@ export class CommandService implements ManagedService {
     }
     if(req.command===500&&(!session.identity.trusted||req.params?.length!==2||req.params[0]!==0||![0,1,2].includes(req.params[1]??-1)))
       throw new GcsError('UNAUTHORIZED','Select a trusted controller and supported receiver type');
-    if ([500,241,245,246,42424,42425,42426,42429].includes(req.command) &&
+    const declaredCommand = selectFirmwareAdapter(session.identity.autopilotCode)
+      .getCommandSpecs()
+      .find((spec) => spec.command === req.command);
+    if (declaredCommand) {
+      const params = req.params ?? [];
+      const valid =
+        params.length === declaredCommand.paramRanges.length &&
+        declaredCommand.paramRanges.every((range, index) => {
+          const value = params[index];
+          return (
+            typeof value === 'number' &&
+            Number.isFinite(value) &&
+            (range.fractional === true || Number.isInteger(value)) &&
+            value >= range.min &&
+            value <= range.max
+          );
+        });
+      if (!valid)
+        throw new GcsError(
+          'VALIDATION_ERROR',
+          `${declaredCommand.name} parameter block does not match the adapter-declared ranges`,
+        );
+      if (
+        declaredCommand.requiresTrustedConnection &&
+        (!session.identity.trusted || session.connectionStatus !== 'connected')
+      )
+        throw new GcsError('UNAUTHORIZED', `${declaredCommand.name} requires a trusted, connected vehicle`);
+    }
+    if (declaredBootloaderUpdate) {
+      const params = req.params ?? [];
+      const matchesReviewedParams =
+        params.length === bootloaderUpdate.params.length &&
+        bootloaderUpdate.params.every((value, index) => params[index] === value);
+      if (!session.identity.trusted || !matchesReviewedParams)
+        throw new GcsError('UNAUTHORIZED', 'Bootloader update requires a trusted controller and the adapter-declared parameter block');
+    }
+    if ((declaredBootloaderUpdate || [500,241,245,246,42424,42425,42426,42429].includes(req.command)) &&
         (session.connectionStatus !== 'connected' || session.state.armed !== false || Date.now() - session.lastHeartbeatAtMs > 5000)) {
       throw new GcsError('PRECONDITION_FAILED', 'Configuration requires a live disarmed vehicle');
     }

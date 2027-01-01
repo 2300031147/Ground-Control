@@ -9,6 +9,7 @@ import {
   type VehicleKey,
 } from '../../models/index.js';
 import type { MavlinkRouter } from '../../protocol/index.js';
+import { CONDITION_YAW_COMMAND_SPEC, selectFirmwareAdapter } from '../../firmware/index.js';
 import type { SecurityManager } from '../../security/index.js';
 import type { StorageRepositories } from '../../storage/index.js';
 import type { VehicleRegistry } from '../../vehicle/index.js';
@@ -41,6 +42,17 @@ const GotoSchema = z.object({
   latDeg: z.number().min(-90).max(90),
   lonDeg: z.number().min(-180).max(180),
   altM: z.number().min(-500).max(20000),
+});
+
+const SetSpeedSchema = z.object({
+  speedMs: z.number().min(0.1).max(100),
+});
+
+const HeadingSchema = z.object({
+  angleDeg: z.number().min(0).max(360),
+  speedDps: z.number().min(1).max(360),
+  direction: z.union([z.literal(1), z.literal(-1)]),
+  relative: z.boolean(),
 });
 
 /**
@@ -548,6 +560,79 @@ export class FlightControlService implements ManagedService {
       undefined,
       { useInt: true, frame: MAV_FRAME_GLOBAL_RELATIVE_ALT_INT },
     );
+  }
+
+  async setRoiLocation(
+    vehicleKey: VehicleKey,
+    latDeg: number,
+    lonDeg: number,
+    altM: number,
+    auth: AuthorizationContext,
+  ): Promise<FlightControlResult> {
+    const parsed = GotoSchema.safeParse({ latDeg, lonDeg, altM });
+    if (!parsed.success) {
+      throw new GcsError('VALIDATION_ERROR', `Invalid ROI coordinates: ${parsed.error.message}`);
+    }
+    // DO_SET_ROI_LOCATION as COMMAND_INT with MAV_FRAME_GLOBAL_RELATIVE_ALT_INT (6):
+    // param1 = 0 lets the firmware steer the vehicle yaw (ArduPilot Copter) or the
+    // default gimbal, x/y are lat/lon * 1e7 in param5/6, z is metres above home.
+    const MAV_FRAME_GLOBAL_RELATIVE_ALT_INT = 6;
+    return this.runFlightCommand(
+      vehicleKey,
+      'flight:roi',
+      195, // MAV_CMD_DO_SET_ROI_LOCATION
+      [0, 0, 0, 0, Math.round(latDeg * 1e7), Math.round(lonDeg * 1e7), altM],
+      auth,
+      false,
+      undefined,
+      undefined,
+      { useInt: true, frame: MAV_FRAME_GLOBAL_RELATIVE_ALT_INT },
+    );
+  }
+
+  async clearRoi(vehicleKey: VehicleKey, auth: AuthorizationContext): Promise<FlightControlResult> {
+    return this.runFlightCommand(
+      vehicleKey,
+      'flight:roi:clear',
+      197, // MAV_CMD_DO_SET_ROI_NONE
+      [0, 0, 0, 0, 0, 0, 0],
+      auth,
+    );
+  }
+
+  async changeSpeed(
+    vehicleKey: VehicleKey,
+    speedMs: number,
+    auth: AuthorizationContext,
+  ): Promise<FlightControlResult> {
+    const parsed = SetSpeedSchema.safeParse({ speedMs });
+    if (!parsed.success) {
+      throw new GcsError('VALIDATION_ERROR', `Invalid speed: ${parsed.error.message}`);
+    }
+    // MAV_CMD_DO_CHANGE_SPEED: param1 = 1 (ground speed; PX4 ignores the type),
+    // param2 = target m/s, param3 = -1 (leave throttle unchanged), param4-7 unused.
+    return this.runFlightCommand(vehicleKey, 'flight:speed', 178, [1, speedMs, -1, 0, 0, 0, 0], auth);
+  }
+
+  async setHeading(
+    vehicleKey: VehicleKey,
+    angleDeg: number,
+    speedDps: number,
+    direction: 1 | -1,
+    relative: boolean,
+    auth: AuthorizationContext,
+  ): Promise<FlightControlResult> {
+    const parsed = HeadingSchema.safeParse({ angleDeg, speedDps, direction, relative });
+    if (!parsed.success) {
+      throw new GcsError('VALIDATION_ERROR', `Invalid heading: ${parsed.error.message}`);
+    }
+    const spec = CONDITION_YAW_COMMAND_SPEC;
+    const adapter = selectFirmwareAdapter(this.vehicles.getSession(vehicleKey).identity.autopilotCode);
+    if (!adapter.getCommandSpecs().some((declared) => declared.command === spec.command)) {
+      throw new GcsError('UNSUPPORTED', `${spec.name} is not supported by this firmware adapter.`);
+    }
+    // MAV_CMD_CONDITION_YAW: param1 angle °, param2 rate °/s, param3 direction (-1 ccw, 1 cw), param4 relative (0 absolute, 1 relative).
+    return this.runFlightCommand(vehicleKey, 'flight:heading', spec.command, [angleDeg, speedDps, direction, relative ? 1 : 0, 0, 0, 0], auth);
   }
 
   /**
