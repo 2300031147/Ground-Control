@@ -1411,6 +1411,20 @@ export class LocalApiServer {
         proc.once('error',()=>res.destroy());
         proc.stdout.pipe(res);return;
       }
+      if(method==='POST'&&p==='/api/video/stream'){
+        const {uri}=source.parse(await this.readJsonBody(req));
+        const codec=await this.gcs.videoStreams.codecForRemux(uri);
+        this.applyCorsHeaders(res);
+        if(!codec){
+          this.sendJson(res,409,{error:'NOT_REMUXABLE',message:'Stream is not H.264; use the MJPEG preview pipeline.'});
+          return;
+        }
+        const proc=this.gcs.videoStreams.remuxPreview(uri);
+        res.writeHead(200,{'Content-Type':'video/mp4','Cache-Control':'no-store','X-Video-Codec':codec});
+        res.on('close',()=>proc.kill('SIGKILL'));
+        proc.once('error',()=>res.destroy());
+        proc.stdout.pipe(res);return;
+      }
       if ((this.recovery.exclusive || this.peripherals.busy) && method==='POST' &&
           (p==='/api/station-runtime'||p==='/api/links'||/^\/api\/links\/[^/]+\/connect$/.test(p)||p.startsWith('/api/usb'))) {
         throw new GcsError('CONFLICT','Finish or cancel firmware setup before changing links.');
@@ -1510,6 +1524,29 @@ export class LocalApiServer {
       if (method === 'POST' && p === '/api/rtcm/udp/stop') {
         this.udpRtcm.stop();
         this.sendJson(res, 200, this.udpRtcm.stats());
+        return;
+      }
+      if ((method === 'GET' || method === 'POST') && p === '/api/hil/xplane/stats') {
+        this.sendJson(res, 200, this.gcs.xplaneHil.stats());
+        return;
+      }
+      if (method === 'POST' && p === '/api/hil/xplane/start') {
+        const body = z.strictObject({
+          listenPort: z.number().int().min(1024).max(65535),
+          listenAddress: z.string().optional(),
+          linkId: z.string().min(1),
+          sysId: z.number().int().min(1).max(255),
+          compId: z.number().int().min(1).max(255).optional(),
+          maxDatagramsPerSecond: z.number().int().min(1).max(2000).optional(),
+          confirm: z.literal(true),
+        }).parse(await this.readJsonBody(req));
+        await this.gcs.xplaneHil.start(body);
+        this.sendJson(res, 200, this.gcs.xplaneHil.stats());
+        return;
+      }
+      if (method === 'POST' && p === '/api/hil/xplane/stop') {
+        this.gcs.xplaneHil.stop();
+        this.sendJson(res, 200, this.gcs.xplaneHil.stats());
         return;
       }
       if (method === 'GET' && p === '/api/nmea/udp/status') {

@@ -133,6 +133,42 @@ export class VideoStreamService implements ManagedService {
     proc.once('close',()=>{this.previews--});
     return proc;
   }
+
+  /**
+   * H.264 remux preview: copies the encoded stream into fragmented MP4 for
+   * browser MSE playback (full frame rate, no transcoding CPU). Falls back to
+   * the MJPEG preview pipeline when the input is not H.264.
+   */
+  remuxArgs(uri: string): string[] {
+    return [
+      '-nostdin', '-loglevel', 'error', ...this.protocolArgs(uri),
+      '-i', uri, '-an', '-c:v', 'copy',
+      '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+      '-f', 'mp4', 'pipe:1',
+    ];
+  }
+
+  remuxPreview(uri: string) {
+    if (this.previews >= 2) throw new GcsError('CONFLICT', 'Close an existing preview first');
+    const proc = spawn('ffmpeg', this.remuxArgs(uri), { stdio: ['ignore', 'pipe', 'ignore'] });
+    this.previews++;
+    proc.once('close', () => { this.previews--; });
+    return proc;
+  }
+
+  private probeCache = new Map<string, { codecName: string; atMs: number }>();
+
+  /** Resolves the input codec for the remux decision, with a short cache so reconnects stay fast. */
+  async codecForRemux(uri: string, nowMs = Date.now()): Promise<'h264' | null> {
+    const cached = this.probeCache.get(uri);
+    if (!cached || nowMs - cached.atMs > 60_000) {
+      const info = await this.probeStream(uri, 4000);
+      this.probeCache.set(uri, { codecName: info.codecName, atMs: nowMs });
+      return info.codecName === 'h264' ? 'h264' : null;
+    }
+    return cached.codecName === 'h264' ? 'h264' : null;
+  }
+
   private protocolArgs(uri:string){
     return /^(udp|rtsp):/.test(uri)?['-protocol_whitelist','udp,rtp,tcp,rtsp']:[];
   }

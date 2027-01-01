@@ -55,6 +55,16 @@ const HeadingSchema = z.object({
   relative: z.boolean(),
 });
 
+const GimbalSchema = z.object({
+  pitchDeg: z.number().min(-180).max(180),
+  rollDeg: z.number().min(-180).max(180),
+  yawDeg: z.number().min(-180).max(180),
+});
+
+const VtolSchema = z.object({
+  state: z.enum(['mc', 'fw']),
+});
+
 /**
  * Flight Control & Mission Execution Service.
  * Intentionally separated from MissionDataService (data management) and strictly gated
@@ -635,6 +645,95 @@ export class FlightControlService implements ManagedService {
     return this.runFlightCommand(vehicleKey, 'flight:heading', spec.command, [angleDeg, speedDps, direction, relative ? 1 : 0, 0, 0, 0], auth);
   }
 
+  async setHome(
+    vehicleKey: VehicleKey,
+    useCurrent: boolean,
+    latDeg: number | undefined,
+    lonDeg: number | undefined,
+    altM: number | undefined,
+    auth: AuthorizationContext,
+  ): Promise<FlightControlResult> {
+    if (!useCurrent && (!Number.isFinite(latDeg) || !Number.isFinite(lonDeg))) {
+      throw new GcsError('VALIDATION_ERROR', 'Home latitude and longitude are required when not using the current position');
+    }
+    if (!useCurrent && (Math.abs(latDeg as number) > 90 || Math.abs(lonDeg as number) > 180)) {
+      throw new GcsError('VALIDATION_ERROR', 'Invalid home coordinates');
+    }
+    const homeAltM = useCurrent ? 0 : (altM ?? 0);
+    if (!Number.isFinite(homeAltM) || homeAltM < -500 || homeAltM > 20000) {
+      throw new GcsError('VALIDATION_ERROR', 'Invalid home altitude');
+    }
+    // MAV_CMD_DO_SET_HOME: param1 = 1 use current position / 0 use param5-7 (lat °E7, lon °E7, alt in the frame).
+    const MAV_FRAME_GLOBAL_RELATIVE_ALT_INT = 6;
+    return this.runFlightCommand(
+      vehicleKey,
+      'flight:home',
+      179,
+      [
+        useCurrent ? 1 : 0,
+        0,
+        0,
+        0,
+        useCurrent ? 0 : Math.round((latDeg as number) * 1e7),
+        useCurrent ? 0 : Math.round((lonDeg as number) * 1e7),
+        homeAltM,
+      ],
+      auth,
+      false,
+      undefined,
+      undefined,
+      { useInt: true, frame: MAV_FRAME_GLOBAL_RELATIVE_ALT_INT },
+    );
+  }
+
+  async setFenceEnabled(
+    vehicleKey: VehicleKey,
+    enabled: boolean,
+    blockMandatory: boolean,
+    auth: AuthorizationContext,
+  ): Promise<FlightControlResult> {
+    if (typeof blockMandatory !== 'boolean') {
+      throw new GcsError('VALIDATION_ERROR', 'Invalid fence options');
+    }
+    // MAV_CMD_DO_FENCE_ENABLE: param1 = 0 disable / 1 enable, param2 = 1 requires mandatory fences
+    // to be loaded before arming (PX4 ignores param2).
+    return this.runFlightCommand(
+      vehicleKey,
+      enabled ? 'flight:fence:enable' : 'flight:fence:disable',
+      207,
+      [enabled ? 1 : 0, blockMandatory ? 1 : 0, 0, 0, 0, 0, 0],
+      auth,
+    );
+  }
+
+  async setGimbal(
+    vehicleKey: VehicleKey,
+    pitchDeg: number,
+    rollDeg: number,
+    yawDeg: number,
+    auth: AuthorizationContext,
+  ): Promise<FlightControlResult> {
+    const parsed = GimbalSchema.safeParse({ pitchDeg, rollDeg, yawDeg });
+    if (!parsed.success) {
+      throw new GcsError('VALIDATION_ERROR', `Invalid gimbal angles: ${parsed.error.message}`);
+    }
+    // MAV_CMD_DO_MOUNT_CONTROL: param1 pitch °, param2 roll °, param3 yaw °, param7 mount mode 2 (MAVLINK_TARGETING).
+    return this.runFlightCommand(vehicleKey, 'flight:gimbal', 205, [pitchDeg, rollDeg, yawDeg, 0, 0, 0, 2], auth);
+  }
+
+  async setVtolTransition(
+    vehicleKey: VehicleKey,
+    state: 'mc' | 'fw',
+    auth: AuthorizationContext,
+  ): Promise<FlightControlResult> {
+    const parsed = VtolSchema.safeParse({ state });
+    if (!parsed.success) {
+      throw new GcsError('VALIDATION_ERROR', 'VTOL state must be mc or fw');
+    }
+    // MAV_CMD_DO_VTOL_TRANSITION (3000): param1 MAV_VTOL_STATE, 3 = MC, 4 = FW; param2 0 = normal transition (never force/quadchute).
+    return this.runFlightCommand(vehicleKey, `flight:vtol:${state}`, 3000, [state === 'fw' ? 4 : 3, 0, 0, 0, 0, 0, 0], auth);
+  }
+
   /**
    * PX4 Follow Me target stream point (task 053): sends one FOLLOW_TARGET
    * message (fields per the repo's generated MAVLink definitions) carrying
@@ -659,8 +758,10 @@ export class FlightControlService implements ManagedService {
       throw new GcsError('VALIDATION_ERROR', 'Follow target requires a fresh operator fix timestamp (within 5 s)');
     this.assertFlightControlAllowed(vehicleKey, 'flight:follow-target', auth);
     const session = this.vehicles.getSession(vehicleKey);
-    if (session.identity.firmwareFamily !== 'px4')
-      throw new GcsError('PRECONDITION_FAILED', 'FOLLOW_TARGET streaming is only supported for PX4 vehicles');
+    // PX4 streams FOLLOW_TARGET in AUTO.FOLLOW_TARGET; ArduPilot's FOLLOW mode
+    // steers from FOLLOW_TARGET updates streamed by the GCS.
+    if (session.identity.firmwareFamily !== 'px4' && session.identity.firmwareFamily !== 'ardupilot')
+      throw new GcsError('PRECONDITION_FAILED', 'FOLLOW_TARGET streaming is only supported for ArduPilot or PX4 vehicles');
     await this.router.sendMessage(session.identity.linkId, 'FOLLOW_TARGET', {
       timestamp: Math.floor(timestampMs),
       custom_state: 0,

@@ -1,7 +1,28 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { auth, vehicle, download } from './Tools.tsx';
 
-export function Px4Console({ id, ready }: { id: string; ready: boolean }) {
+export type ConsoleFamily = 'px4' | 'ardupilot';
+
+const LABELS: Record<ConsoleFamily, { title: string; intro: string; waiting: string; receiving: string; file: string }> = {
+  px4: {
+    title: 'PX4 MAVLink shell (NSH)',
+    intro:
+      'NSH can change configuration, start motors or reboot the aircraft. Use only on a secured bench with propulsion disconnected. Commands bypass parameter review.',
+    waiting: 'Waiting for PX4 shell…',
+    receiving: 'Receiving PX4 output',
+    file: 'px4-shell.txt',
+  },
+  ardupilot: {
+    title: 'ArduPilot MAVLink shell',
+    intro:
+      'The ArduPilot console runs the firmware shell over SERIAL_CONTROL and can change configuration, start motors or reboot the aircraft. Use only on a secured bench with propulsion disconnected. Commands bypass parameter review.',
+    waiting: 'Waiting for ArduPilot shell…',
+    receiving: 'Receiving ArduPilot output',
+    file: 'ardupilot-shell.txt',
+  },
+};
+
+export function MavlinkConsole({ id, ready, family }: { id: string; ready: boolean; family: ConsoleFamily }) {
   const [active, toggle] = useState(false),
     [status, setStatus] = useState('Closed'),
     [text, print] = useState('');
@@ -10,6 +31,7 @@ export function Px4Console({ id, ready }: { id: string; ready: boolean }) {
     screen = useRef<HTMLPreElement | null>(null),
     history = useRef<string[]>([]),
     cursor = useRef(0);
+  const labels = LABELS[family];
   function keyboard(e: any) {
     if (!active || !ready || e.metaKey || e.altKey) return;
     const keys: Record<string, string> = {
@@ -64,7 +86,7 @@ export function Px4Console({ id, ready }: { id: string; ready: boolean }) {
           return;
         }
         if (reply.output) {
-          setStatus('Receiving PX4 output');
+          setStatus(labels.receiving);
           print((old) =>
             (old + reply.output)
               .replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '')
@@ -82,7 +104,7 @@ export function Px4Console({ id, ready }: { id: string; ready: boolean }) {
         }
       }
     }
-    setStatus('Waiting for PX4 shell…');
+    setStatus(labels.waiting);
     pump();
     return () => {
       cancelled = true;
@@ -105,11 +127,8 @@ export function Px4Console({ id, ready }: { id: string; ready: boolean }) {
   }
   return (
     <section className="lab-panel">
-      <h3>PX4 MAVLink shell</h3>
-      <p>
-        NSH can change configuration, start motors or reboot the aircraft. Use only on a secured bench with
-        propulsion disconnected. Commands bypass parameter review.
-      </p>
+      <h3>{labels.title}</h3>
+      <p>{labels.intro}</p>
       <button
         disabled={!active && !ready}
         onClick={() => {
@@ -120,7 +139,7 @@ export function Px4Console({ id, ready }: { id: string; ready: boolean }) {
           }
           if (
             confirm(
-              'Open unrestricted PX4 shell? Confirm propulsion is disconnected and this is a dedicated bench link.',
+              'Open unrestricted vehicle shell? Confirm propulsion is disconnected and this is a dedicated bench link.',
             )
           ) {
             print('');
@@ -138,7 +157,7 @@ export function Px4Console({ id, ready }: { id: string; ready: boolean }) {
       <pre
         tabIndex={active ? 0 : -1}
         onKeyDown={keyboard}
-        aria-label="PX4 terminal"
+        aria-label="MAVLink terminal"
         ref={screen}
         aria-live="off"
         style={{
@@ -154,8 +173,8 @@ export function Px4Console({ id, ready }: { id: string; ready: boolean }) {
       </pre>
       <fieldset disabled={!active || !ready}>
         <input
-          aria-label="NSH command"
-          placeholder="Enter NSH command"
+          aria-label="Shell command"
+          placeholder="Enter shell command"
           style={{ width: '60%' }}
           value={line}
           maxLength={2047}
@@ -194,7 +213,7 @@ export function Px4Console({ id, ready }: { id: string; ready: boolean }) {
         ))}
       </fieldset>
       <button onClick={() => print('')}>Clear</button>
-      <button onClick={() => download('px4-shell.txt', text)}>Save transcript</button>
+      <button onClick={() => download(labels.file, text)}>Save transcript</button>
     </section>
   );
 }

@@ -120,6 +120,10 @@ describe('Flight Control & Mission Execution Service (Safety-Gated)', () => {
     await expect(gcs.flightControl.setRoiLocation(apKey, 37.422, -122.084, 20, auth)).rejects.toThrow(/trusted/i);
     await expect(gcs.flightControl.changeSpeed(apKey, 5, auth)).rejects.toThrow(/trusted/i);
     await expect(gcs.flightControl.setHeading(apKey, 90, 45, 1, false, auth)).rejects.toThrow(/trusted/i);
+    await expect(gcs.flightControl.setHome(apKey, true, undefined, undefined, undefined, auth)).rejects.toThrow(/trusted/i);
+    await expect(gcs.flightControl.setFenceEnabled(apKey, true, false, auth)).rejects.toThrow(/trusted/i);
+    await expect(gcs.flightControl.setGimbal(apKey, 0, 0, 0, auth)).rejects.toThrow(/trusted/i);
+    await expect(gcs.flightControl.setVtolTransition(apKey, 'mc', auth)).rejects.toThrow(/trusted/i);
 
     gcs.vehicles.trustVehicle(apKey, true);
     gcs.vehicles.trustVehicle(pxKey, true);
@@ -153,6 +157,24 @@ describe('Flight Control & Mission Execution Service (Safety-Gated)', () => {
     expect(simAp.receivedCommands.at(-1)).toMatchObject({ command: 115, params: [90, 45, 1, 0, 0, 0, 0] });
     expect((await gcs.flightControl.setHeading(apKey, 45.5, 30, -1, true, auth)).accepted).toBe(true);
     expect(simAp.receivedCommands.at(-1)).toMatchObject({ command: 115, params: [45.5, 30, -1, 1, 0, 0, 0] });
+    expect((await gcs.flightControl.setHome(apKey, true, undefined, undefined, undefined, auth)).accepted).toBe(true);
+    expect(simAp.receivedCommands.at(-1)).toMatchObject({ command: 179, params: [1, 0, 0, 0, 0, 0, 0] });
+    await expect(gcs.flightControl.setHome(apKey, false, 91, 45, 0, auth)).rejects.toThrow(/Invalid home coordinates/);
+    await expect(gcs.flightControl.setHome(apKey, false, undefined, undefined, 0, auth)).rejects.toThrow(/required/);
+    expect((await gcs.flightControl.setHome(apKey, false, 90, 45, 100, auth)).accepted).toBe(true);
+    expect(simAp.receivedCommands.at(-1)).toMatchObject({ command: 179, params: [0, 0, 0, 0, 900000000, 450000000, 100] });
+    expect((await gcs.flightControl.setFenceEnabled(apKey, true, true, auth)).accepted).toBe(true);
+    expect(simAp.receivedCommands.at(-1)).toMatchObject({ command: 207, params: [1, 1, 0, 0, 0, 0, 0] });
+    expect((await gcs.flightControl.setFenceEnabled(apKey, false, false, auth)).accepted).toBe(true);
+    expect(simAp.receivedCommands.at(-1)).toMatchObject({ command: 207, params: [0, 0, 0, 0, 0, 0, 0] });
+    await expect(gcs.flightControl.setGimbal(apKey, 200, 0, 0, auth)).rejects.toThrow(/Invalid gimbal/);
+    expect((await gcs.flightControl.setGimbal(apKey, -45, 0, 90, auth)).accepted).toBe(true);
+    expect(simAp.receivedCommands.at(-1)).toMatchObject({ command: 205, params: [-45, 0, 90, 0, 0, 0, 2] });
+    await expect(gcs.flightControl.setVtolTransition(apKey, 'hover' as 'mc', auth)).rejects.toThrow(/VTOL state/);
+    expect((await gcs.flightControl.setVtolTransition(apKey, 'fw', auth)).accepted).toBe(true);
+    expect(simAp.receivedCommands.at(-1)).toMatchObject({ command: 3000, params: [4, 0, 0, 0, 0, 0, 0] });
+    expect((await gcs.flightControl.setVtolTransition(apKey, 'mc', auth)).accepted).toBe(true);
+    expect(simAp.receivedCommands.at(-1)).toMatchObject({ command: 3000, params: [3, 0, 0, 0, 0, 0, 0] });
     await gcs.flightControl.setCurrentMissionItem(apKey, 1, auth);
     for (let i = 0; i < 30 && simAp.currentMissionSeq !== 1; i++) {
       await new Promise((r) => setTimeout(r, 10));
@@ -181,11 +203,21 @@ describe('Flight Control & Mission Execution Service (Safety-Gated)', () => {
     expect((await gcs.flightControl.changeSpeed(pxKey, 6, auth)).accepted).toBe(true);
     expect(simPx.receivedCommands.at(-1)).toMatchObject({ command: 178, params: [1, 6, -1, 0, 0, 0, 0] });
     await expect(gcs.flightControl.setHeading(pxKey, 90, 45, 1, false, auth)).rejects.toThrow(/not supported/);
+    expect((await gcs.flightControl.setHome(pxKey, true, undefined, undefined, undefined, auth)).accepted).toBe(true);
+    expect(simPx.receivedCommands.at(-1)).toMatchObject({ command: 179, params: [1, 0, 0, 0, 0, 0, 0] });
+    expect((await gcs.flightControl.setFenceEnabled(pxKey, true, false, auth)).accepted).toBe(true);
+    expect(simPx.receivedCommands.at(-1)).toMatchObject({ command: 207, params: [1, 0, 0, 0, 0, 0, 0] });
+    expect((await gcs.flightControl.setGimbal(pxKey, -30, 0, 45, auth)).accepted).toBe(true);
+    expect(simPx.receivedCommands.at(-1)).toMatchObject({ command: 205, params: [-30, 0, 45, 0, 0, 0, 2] });
+    expect((await gcs.flightControl.setVtolTransition(pxKey, 'fw', auth)).accepted).toBe(true);
+    expect(simPx.receivedCommands.at(-1)).toMatchObject({ command: 3000, params: [4, 0, 0, 0, 0, 0, 0] });
   });
 
-  it('sends PX4 FOLLOW_TARGET only for fresh fixes and rejects stale fixes and ArduPilot', async () => {
+  it('streams FOLLOW_TARGET for PX4 and ArduPilot with fresh fixes only, rejecting stale and far fixes', async () => {
     const sim = createPx4Simulator({ sysId: 7 });
     const port = await sim.startTcpServer(0);
+    const simAp = createArduPilotSimulator({ sysId: 8 });
+    const apPort = await simAp.startTcpServer(0);
     const gcs = createGcsEngine({
       dbPath: ':memory:', logLevel: 'silent', security: { allowFlightControlCommands: true },
     });
@@ -193,12 +225,16 @@ describe('Flight Control & Mission Execution Service (Safety-Gated)', () => {
     cleanups.push(async () => {
       await gcs.engine.stop();
       await sim.stop();
+      await simAp.stop();
     });
     const key = 'pxf:7:1';
     const auth = { authorized: true, actor: 'test' };
     await gcs.connections.addLink({ id: 'pxf', type: 'tcp', mode: 'client', host: '127.0.0.1', port });
     await gcs.connections.connect('pxf');
+    await gcs.connections.addLink({ id: 'apf', type: 'tcp', mode: 'client', host: '127.0.0.1', port: apPort });
+    await gcs.connections.connect('apf');
     sim.emitHeartbeat();
+    simAp.emitHeartbeat();
     await wait(75);
 
     await expect(gcs.flightControl.followTarget(key, 47.1, 8.5, 500, Date.now(), auth)).resolves.toEqual({ sent: true });
@@ -208,5 +244,15 @@ describe('Flight Control & Mission Execution Service (Safety-Gated)', () => {
       .rejects.toThrow(/fresh operator fix/i);
     await expect(gcs.flightControl.followTarget(key, 999, 8.5, 500, Date.now(), auth))
       .rejects.toThrow(/Invalid follow-target/i);
+
+    const apKey = 'apf:8:1';
+    await expect(gcs.flightControl.followTarget(apKey, 47.1, 8.5, 500, Date.now(), auth)).resolves.toEqual({ sent: true });
+    await wait(25);
+    const ft = simAp.receivedMessages.filter((m) => m.msgName === 'FOLLOW_TARGET').at(-1);
+    expect(ft).toBeTruthy();
+    expect(ft!.fields.lat).toBe(471000000);
+    expect(ft!.fields.lon).toBe(85000000);
+    expect(ft!.fields.alt).toBe(500);
+    expect(ft!.fields.est_capabilities).toBe(1);
   });
 });

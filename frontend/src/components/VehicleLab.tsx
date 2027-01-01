@@ -1,6 +1,6 @@
 import type { Fields } from '../contracts.ts';
 import type { Vehicle, Snapshot } from '../contracts.ts';
-import { Px4Console } from './Px4Console.tsx';
+import { MavlinkConsole } from './MavlinkConsole.tsx';
 import React, { useState, useEffect } from 'react';
 import { Fields as FieldEditor, Section, auth, vehicle, useTask, download, fmt } from './Tools.tsx';
 import { current } from '../api/useFlightData.ts';
@@ -75,6 +75,35 @@ export function Maintenance({ controller, snap, ready, setup }: MaintenanceProps
         auth,
         action: parachuteAction,
         ...(parachuteAction === 'release' ? { confirm: 'RELEASE' } : {}),
+      });
+      return typeof r.note === 'string' ? r.note : r;
+    });
+  const [engineAllowDisarmed, setEngineAllowDisarmed] = useState(false);
+  const [engineColdStart, setEngineColdStart] = useState(false);
+  const engine = (start: boolean) =>
+    run(async () => {
+      if (!confirm(`${start ? 'Start' : 'Stop'} the engine on ${id}?`)) return;
+      const r = await vehicle(id, 'actuators/engine', {
+        auth,
+        start,
+        coldStart: engineColdStart,
+        allowWhileDisarmed: engineAllowDisarmed,
+      });
+      return typeof r.note === 'string' ? r.note : r;
+    });
+  const [mountMode, setMountMode] = useState(2);
+  const [mountRoll, setMountRoll] = useState(true);
+  const [mountPitch, setMountPitch] = useState(true);
+  const [mountYaw, setMountYaw] = useState(true);
+  const mount = () =>
+    run(async () => {
+      if (!confirm(`Apply mount mode ${mountMode} on ${id}?`)) return;
+      const r = await vehicle(id, 'actuators/mount', {
+        auth,
+        mode: mountMode,
+        stabilizeRoll: mountRoll,
+        stabilizePitch: mountPitch,
+        stabilizeYaw: mountYaw,
       });
       return typeof r.note === 'string' ? r.note : r;
     });
@@ -154,7 +183,9 @@ export function Maintenance({ controller, snap, ready, setup }: MaintenanceProps
           </button>
         </fieldset>
         <p>After reset or reboot, reconnect and sync. Recheck sensor calibration, modes, failsafes and outputs.</p>
-        {px4 && <Px4Console key={id} id={id} ready={ready && !busy} />}
+        {(px4 || controller.identity.firmwareFamily === 'ardupilot') && (
+          <MavlinkConsole key={id} id={id} ready={ready && !busy} family={px4 ? 'px4' : 'ardupilot'} />
+        )}
         <button
           onClick={() =>
             download(
@@ -276,6 +307,53 @@ export function Maintenance({ controller, snap, ready, setup }: MaintenanceProps
             />
           </label>
           <button disabled={busy || !outputsReady || !winchValid} onClick={() => winch()}>Send winch</button>
+        </div>
+      </Section>
+      <Section title="Engine (ArduPilot)">
+        <p>
+          ArduPilot combustion engine via MAV_CMD_DO_ENGINE_CONTROL (223): start or stop, optionally a cold start (choke).
+          Starting while disarmed needs the explicit allow switch and is a single-shot exception; normally arm first,
+          then start.
+        </p>
+        <div className="tool-row">
+          <label>
+            <input type="checkbox" checked={engineColdStart} onChange={(e) => setEngineColdStart(e.target.checked)} /> Cold start (choke)
+          </label>
+          <label>
+            <input type="checkbox" checked={engineAllowDisarmed} onChange={(e) => setEngineAllowDisarmed(e.target.checked)} /> Allow start while disarmed
+          </label>
+          <button disabled={busy || !outputsReady} onClick={() => engine(true)}>Start engine</button>
+          <button disabled={busy || !outputsReady} onClick={() => engine(false)}>Stop engine</button>
+        </div>
+      </Section>
+      <Section title="Gimbal configuration">
+        <p>
+          MAV_CMD_DO_MOUNT_CONFIGURE: pick the mount mode and which axes the gimbal controller should stabilize. Point the
+          camera with "Point gimbal" in Flight panel after configuring.
+        </p>
+        <div className="tool-row">
+          <label>
+            Mount mode{' '}
+            <select value={mountMode} onChange={(e) => setMountMode(Number(e.target.value))}>
+              <option value={0}>Retract</option>
+              <option value={1}>Neutral</option>
+              <option value={2}>MAVLink targeting</option>
+              <option value={3}>RC targeting</option>
+              <option value={4}>GPS point</option>
+              <option value={5}>Sysid target</option>
+              <option value={6}>Home location</option>
+            </select>
+          </label>
+          <label>
+            <input type="checkbox" checked={mountRoll} onChange={(e) => setMountRoll(e.target.checked)} /> Stabilize roll
+          </label>
+          <label>
+            <input type="checkbox" checked={mountPitch} onChange={(e) => setMountPitch(e.target.checked)} /> Stabilize pitch
+          </label>
+          <label>
+            <input type="checkbox" checked={mountYaw} onChange={(e) => setMountYaw(e.target.checked)} /> Stabilize yaw
+          </label>
+          <button disabled={busy || !outputsReady} onClick={() => mount()}>Apply mount configuration</button>
         </div>
       </Section>
       <Section title="Parachute (ArduPilot)">

@@ -2,7 +2,9 @@ import type { CalibrationType } from '../../models/index.js';
 import {
   CONDITION_YAW_COMMAND_SPEC,
   decodeSemver,
+  ENGINE_COMMAND_SPEC,
   GRIPPER_COMMAND_SPEC,
+  MOUNT_CONFIGURE_COMMAND_SPEC,
   PARACHUTE_COMMAND_SPEC,
   RELAY_COMMAND_SPEC,
   SERVO_COMMAND_SPEC,
@@ -254,6 +256,8 @@ export class ArduPilotAdapter implements FirmwareAdapter {
       WINCH_COMMAND_SPEC,
       PARACHUTE_COMMAND_SPEC,
       CONDITION_YAW_COMMAND_SPEC,
+      ENGINE_COMMAND_SPEC,
+      MOUNT_CONFIGURE_COMMAND_SPEC,
     ];
   }
 

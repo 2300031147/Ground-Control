@@ -157,6 +157,8 @@ export default function FlightPanel({ flightCommands, controller, snap, online, 
   const [headingSpeed, setHeadingSpeed] = useState('45');
   const [headingDir, setHeadingDir] = useState<'1' | '-1'>('1');
   const [headingRelative, setHeadingRelative] = useState(false);
+  const [gimbalPitch, setGimbalPitch] = useState('-90');
+  const [gimbalYaw, setGimbalYaw] = useState('0');
   const [modeRequest, setModeRequest] = useState<ModeRequestState | null>(null);
   const [target, setTarget] = useState({ latDeg: NaN, lonDeg: NaN, altM: NaN });
   const lastAppliedGotoAtRef = React.useRef<number | null>(null);
@@ -1090,6 +1092,64 @@ export default function FlightPanel({ flightCommands, controller, snap, online, 
               Number.isFinite(Number(headingSpeed)) && Number(headingSpeed) >= 1 && Number(headingSpeed) <= 360,
           )}
         </div>
+        <div className="tool-row">
+          {action('Home · vehicle position', 'flight/set-home', { useCurrent: true }, !!fix)}
+          {action(
+            'Home · map target',
+            'flight/set-home',
+            { useCurrent: false, latDeg: target.latDeg, lonDeg: target.lonDeg, altM: 0 },
+            !!fix &&
+              Number.isFinite(target.latDeg) &&
+              Number.isFinite(target.lonDeg) &&
+              Math.abs(target.latDeg) <= 90 &&
+              Math.abs(target.lonDeg) <= 180,
+          )}
+        </div>
+        <div className="tool-row">
+          {action('Enable fence', 'flight/fence', { enabled: true })}
+          {action('Disable fence', 'flight/fence', { enabled: false })}
+        </div>
+        <div className="tool-row">
+          <label>
+            Gimbal pitch (°){' '}
+            <input
+              aria-label="Gimbal pitch"
+              type="number"
+              min={-180}
+              max={180}
+              step={1}
+              value={gimbalPitch}
+              onChange={(e) => setGimbalPitch(e.target.value)}
+            />
+          </label>
+          <label>
+            Yaw (°){' '}
+            <input
+              aria-label="Gimbal yaw"
+              type="number"
+              min={-180}
+              max={180}
+              step={1}
+              value={gimbalYaw}
+              onChange={(e) => setGimbalYaw(e.target.value)}
+            />
+          </label>
+          {action(
+            'Point gimbal',
+            'flight/gimbal',
+            { pitchDeg: Number(gimbalPitch), rollDeg: 0, yawDeg: Number(gimbalYaw) },
+            Number.isFinite(Number(gimbalPitch)) &&
+              Number(gimbalPitch) >= -180 &&
+              Number(gimbalPitch) <= 180 &&
+              Number.isFinite(Number(gimbalYaw)) &&
+              Number(gimbalYaw) >= -180 &&
+              Number(gimbalYaw) <= 180,
+          )}
+        </div>
+        <div className="tool-row">
+          {action('VTOL → Multicopter', 'flight/vtol', { state: 'mc' }, armed === true)}
+          {action('VTOL → Fixed wing', 'flight/vtol', { state: 'fw' }, armed === true)}
+        </div>
       </details>
       <CameraPoiPanel
         id={id}
@@ -1204,8 +1264,8 @@ export default function FlightPanel({ flightCommands, controller, snap, online, 
                     ? ` (acc ${fmt(operatorFix.accuracyM, 1)} m, age ${evaluation.ageMs != null ? Math.round(evaluation.ageMs) + ' ms' : '—'})`
                     : ''}
                   {ardu
-                    ? ''
-                    : px4
+                  ? ' ArduPilot: Start requests FOLLOW mode, then streams FOLLOW_TARGET position-only updates at the aircraft current altitude; streaming stops automatically when the operator fix goes stale.'
+                  : px4
                       ? followModeAvail
                         ? ' PX4: Start requests AUTO.FOLLOW_TARGET mode, then streams FOLLOW_TARGET position-only updates at the aircraft current altitude; streaming stops automatically when the operator fix goes stale.'
                         : ' PX4 AUTO.FOLLOW_TARGET is not available for this vehicle profile.'
@@ -1220,10 +1280,13 @@ export default function FlightPanel({ flightCommands, controller, snap, online, 
                       disabled={!ready || busy || flightCommands !== true || !evaluation.canStart || armed !== true}
                       onClick={() =>
                         run(async () => {
-                          if (!confirm(`Start Follow · ${id}\nRequest FOLLOW mode on this vehicle?`)) return;
+                          if (!confirm(`Start Follow · ${id}\nRequest FOLLOW mode and stream operator position as FOLLOW_TARGET at the aircraft altitude?`)) return;
                           await verifyFreshController();
                           setFollowStopError('');
-                          return requestModeChange('FOLLOW');
+                          const msg = await requestModeChange('FOLLOW');
+                          setFollowStreaming(true);
+                          setFollowNote(msg + '; FOLLOW_TARGET streaming started.');
+                          return 'ArduPilot Follow requested; streaming started';
                         })
                       }
                     >

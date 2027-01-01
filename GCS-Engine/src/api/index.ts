@@ -1,6 +1,7 @@
 import path from 'node:path';
 import os from 'node:os';
 import { LiveInputs } from '../services/flight-control/inputs.js';
+import { XPlaneHilBridge } from '../services/hil/xplane.js';
 import { FirmwareInstallSessionService } from '../services/firmware-flash/install-sessions.js';
 import { FirmwareLibraryService } from '../services/firmware-library.js';
 import { MessageInspector } from '../services/telemetry/inspector.js';
@@ -271,6 +272,11 @@ export interface GcsBackendApi {
     injectRtcm(rtcmBytes: Uint8Array, options?: { linkId?: string; vehicleKey?: VehicleKey }): Promise<number>;
     setElevationProvider(provider: TerrainElevationProvider | null): void;
   };
+  readonly xplaneHil: {
+    start(config: { listenPort: number; listenAddress?: string; linkId: string; sysId: number; compId?: number; maxDatagramsPerSecond?: number }): Promise<void>;
+    stop(): void;
+    stats(): { datagrams: number; forwarded: number; skippedNoPosition: number; rateLimited: number; malformed: number; running: boolean; lastForwardMs: number | null; ageMs: number | null };
+  };
   readonly analytics: { summarizeVehicle(vehicleKey: VehicleKey): FlightAnalyticsSummary };
   readonly subscribeRawFrames: (listener: RawFrameListener) => () => void;
   readonly dialects: DialectRegistry;
@@ -402,6 +408,11 @@ export function createGcsEngine(
   const videoStreams = registry.register(new VideoStreamService(config.recordingsDir));
   const firmwareFlash = registry.register(new FirmwareFlashService(deps?.serialPortFactory));
   const rtkTerrain = registry.register(new RtkTerrainService(router, transport, vehicles));
+  const xplaneHil = new XPlaneHilBridge({
+    warn: (message) => console.warn(message),
+    send: (linkId, msgName, fields) => router.sendMessage(linkId, msgName, fields),
+  });
+  registry.register(xplaneHil);
   const inputs = registry.register(new LiveInputs(vehicles,router,security,(vehicleKey,data)=>rtkTerrain.injectRtcm(data,{vehicleKey})));
   const analytics = registry.register(new AnalyticsService(vehicles));
 
@@ -637,6 +648,11 @@ export function createGcsEngine(
     installSessions,
     firmwareLibrary,
     rtkTerrain,
+    xplaneHil: {
+      start: (config) => xplaneHil.begin(config),
+      stop: () => xplaneHil.stop(),
+      stats: () => xplaneHil.stats(),
+    },
     analytics,
     dialects,
     storage,

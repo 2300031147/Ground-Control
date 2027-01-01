@@ -175,6 +175,38 @@ export const CONDITION_YAW_COMMAND_SPEC: AdapterCommandSpec = {
   requiresTrustedConnection: true,
 };
 
+/** MAV_CMD_DO_ENGINE_CONTROL (223): param1 start/stop, param2 cold start, param3 action altitude, param4 = 1 allows a single start while disarmed. */
+export const ENGINE_COMMAND_SPEC: AdapterCommandSpec = {
+  command: 223,
+  name: 'DO_ENGINE_CONTROL',
+  paramRanges: [
+    { min: 0, max: 1 },
+    { min: 0, max: 1 },
+    { min: 0, max: 20000, fractional: true },
+    { min: 0, max: 1 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+  ],
+  requiresTrustedConnection: true,
+};
+
+/** MAV_CMD_DO_MOUNT_CONFIGURE (204): param1 MAV_MOUNT_MODE, param2-4 stabilize roll/pitch/yaw. */
+export const MOUNT_CONFIGURE_COMMAND_SPEC: AdapterCommandSpec = {
+  command: 204,
+  name: 'DO_MOUNT_CONFIGURE',
+  paramRanges: [
+    { min: 0, max: 7 },
+    { min: 0, max: 1 },
+    { min: 0, max: 1 },
+    { min: 0, max: 1 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+    { min: 0, max: 0 },
+  ],
+  requiresTrustedConnection: true,
+};
+
 export interface FirmwareAdapter {
   readonly family: FirmwareFamily;
   readonly displayName: string;

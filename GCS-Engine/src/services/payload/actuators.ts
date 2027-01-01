@@ -25,6 +25,10 @@ export const PARACHUTE_COMMAND = 208;
 export const PARACHUTE_ACTIONS = { disable: 0, enable: 1, release: 2 } as const;
 export type ParachuteAction = keyof typeof PARACHUTE_ACTIONS;
 
+/** MAV_CMD_DO_ENGINE_CONTROL (223) and MAV_CMD_DO_MOUNT_CONFIGURE (204). */
+export const ENGINE_COMMAND = 223;
+export const MOUNT_CONFIGURE_COMMAND = 204;
+
 export type OutputResult = { accepted: boolean; resultName: string; note: string };
 
 function outputParams(first: number, second: number): [number, number, number, number, number, number, number] {
@@ -165,5 +169,62 @@ export async function setParachuteAction(
     accepted: outcome.accepted,
     resultName: outcome.resultName,
     note: outcome.accepted ? `Parachute ${action} accepted.` : `Parachute ${action} failed (${outcome.resultName}).`,
+  };
+}
+
+export async function setEngineAction(
+  gcs: GcsBackendApi,
+  vehicleKey: VehicleKey,
+  start: boolean,
+  coldStart: boolean,
+  allowWhileDisarmed: boolean,
+  auth: AuthorizationContext,
+): Promise<OutputResult> {
+  requireSupported(gcs, vehicleKey, ENGINE_COMMAND, 'Engine control');
+  const outcome = await gcs.commands.sendCommand(
+    vehicleKey,
+    {
+      command: ENGINE_COMMAND,
+      // MAV_CMD_DO_ENGINE_CONTROL: param1 start/stop, param2 cold start (choke), param3 action altitude (0 = now),
+      // param4 = 1 allows a single start while disarmed even if ICE_OPTIONS bit 3 forbids it.
+      params: [start ? 1 : 0, coldStart ? 1 : 0, 0, allowWhileDisarmed ? 1 : 0, 0, 0, 0],
+      timeoutMs: 3000,
+    },
+    auth,
+  );
+  const verb = start ? 'start' : 'stop';
+  return {
+    accepted: outcome.accepted,
+    resultName: outcome.resultName,
+    note: outcome.accepted ? `Engine ${verb} accepted.` : `Engine ${verb} failed (${outcome.resultName}).`,
+  };
+}
+
+export async function setMountConfiguration(
+  gcs: GcsBackendApi,
+  vehicleKey: VehicleKey,
+  mode: number,
+  stabilizeRoll: boolean,
+  stabilizePitch: boolean,
+  stabilizeYaw: boolean,
+  auth: AuthorizationContext,
+): Promise<OutputResult> {
+  if (!Number.isInteger(mode) || mode < 0 || mode > 7) {
+    throw new GcsError('VALIDATION_ERROR', 'Mount mode must be an integer from 0 to 7.');
+  }
+  requireSupported(gcs, vehicleKey, MOUNT_CONFIGURE_COMMAND, 'Mount configure');
+  const outcome = await gcs.commands.sendCommand(
+    vehicleKey,
+    {
+      command: MOUNT_CONFIGURE_COMMAND,
+      params: [mode, stabilizeRoll ? 1 : 0, stabilizePitch ? 1 : 0, stabilizeYaw ? 1 : 0, 0, 0, 0],
+      timeoutMs: 3000,
+    },
+    auth,
+  );
+  return {
+    accepted: outcome.accepted,
+    resultName: outcome.resultName,
+    note: outcome.accepted ? `Mount mode ${mode} accepted.` : `Mount mode ${mode} failed (${outcome.resultName}).`,
   };
 }

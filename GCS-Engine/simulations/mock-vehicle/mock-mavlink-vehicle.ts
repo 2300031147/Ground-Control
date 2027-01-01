@@ -64,6 +64,7 @@ export class MockMavlinkVehicle {
   public logs: MockLogEntry[];
   public files: Record<string, Uint8Array>;
   public receivedCommands: Array<{ command: number; params: number[]; msgName: string }> = [];
+  public receivedMessages: Array<{ msgName: string; fields: Record<string, unknown> }> = [];
   public messageIntervals = new Map<number, number>();
   public dataStreams = new Map<number, number>();
 
@@ -355,17 +356,19 @@ export class MockMavlinkVehicle {
 
   shellFlags=0; private shellLine="";
   private handlePacket(pkt: ParsedMavlinkPacket): void {
+    this.receivedMessages.push({ msgName: pkt.msgName, fields: pkt.fields as Record<string, unknown> });
     switch (pkt.msgName) {
       case 'SERIAL_CONTROL': {
-        if(this.firmware!=='px4'||pkt.fields.device!==10)return;
+        if((this.firmware!=='px4'&&this.firmware!=='ardupilot')||pkt.fields.device!==10)return;
         this.shellFlags=Number(pkt.fields.flags);
         if(!this.shellFlags){this.shellLine='';return}
+        const prompt=this.firmware==='px4'?'nsh> ':'> ';
         let echo='';
         for(const byte of Buffer.from(pkt.fields.data as number[]).subarray(0,Number(pkt.fields.count))){
           const ch=String.fromCharCode(byte);
           if(ch==='\n'||byte===3){
             echo+=byte===3?'^C':'';
-            echo+='\r\n'+(this.shellLine&&byte!==3?'simulated '+this.shellLine+'\r\n':'')+'nsh> ';
+            echo+='\r\n'+(this.shellLine&&byte!==3?'simulated '+this.shellLine+'\r\n':'')+prompt;
             this.shellLine='';
           }else{this.shellLine+=ch;echo+=ch}
         }

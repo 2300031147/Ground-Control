@@ -15,7 +15,7 @@ import {
 import type { GcsBackendApi } from './index.js';
 import { eraseAutopilotLogs } from '../services/logs/erase.js';
 import { GRIPPER_MAX_INSTANCE, sendGripperAction } from '../services/payload/gripper.js';
-import { RELAY_MAX_INSTANCE, SERVO_MAX_CHANNEL, SERVO_MAX_PWM, SERVO_MIN_CHANNEL, SERVO_MIN_PWM, setParachuteAction, setRelayOutput, setServoOutput, setWinchOutput } from '../services/payload/actuators.js';
+import { RELAY_MAX_INSTANCE, SERVO_MAX_CHANNEL, SERVO_MAX_PWM, SERVO_MIN_CHANNEL, SERVO_MIN_PWM, setEngineAction, setMountConfiguration, setParachuteAction, setRelayOutput, setServoOutput, setWinchOutput } from '../services/payload/actuators.js';
 import { WINCH_MAX_LENGTH_M, WINCH_MAX_RATE_MS } from '../firmware/index.js';
 
 const auth = z.object({ authorized: z.literal(true), actor: z.string().trim().min(1).max(128) });
@@ -170,6 +170,25 @@ export async function vehicleTools(g: GcsBackendApi, k: VehicleKey, method: stri
       }).parse(await readBody());
       return setParachuteAction(g, k, action, confirm, authContext);
     }
+    case 'POST actuators/engine': {
+      const { auth: authContext, start, coldStart, allowWhileDisarmed } = z.strictObject({
+        auth,
+        start: z.boolean(),
+        coldStart: z.boolean().default(false),
+        allowWhileDisarmed: z.boolean().default(false),
+      }).parse(await readBody());
+      return setEngineAction(g, k, start, coldStart, allowWhileDisarmed, authContext);
+    }
+    case 'POST actuators/mount': {
+      const { auth: authContext, mode, stabilizeRoll, stabilizePitch, stabilizeYaw } = z.strictObject({
+        auth,
+        mode: z.number().int().min(0).max(7),
+        stabilizeRoll: z.boolean().default(false),
+        stabilizePitch: z.boolean().default(false),
+        stabilizeYaw: z.boolean().default(false),
+      }).parse(await readBody());
+      return setMountConfiguration(g, k, mode, stabilizeRoll, stabilizePitch, stabilizeYaw, authContext);
+    }
     case 'GET logs/samples':
     case 'GET logs/download':
     case 'GET logs/summary': {
@@ -307,6 +326,40 @@ export async function vehicleTools(g: GcsBackendApi, k: VehicleKey, method: stri
         relative: z.boolean(),
       }).parse(await readBody());
       return g.flightControl.setHeading(k, b.angleDeg, b.speedDps, b.direction, b.relative, b.auth);
+    }
+    case 'POST flight/set-home': {
+      const b = z.strictObject({
+        auth,
+        useCurrent: z.boolean(),
+        latDeg: z.number().optional(),
+        lonDeg: z.number().optional(),
+        altM: z.number().optional(),
+      }).parse(await readBody());
+      return g.flightControl.setHome(k, b.useCurrent, b.latDeg, b.lonDeg, b.altM, b.auth);
+    }
+    case 'POST flight/fence': {
+      const b = z.strictObject({
+        auth,
+        enabled: z.boolean(),
+        blockMandatory: z.boolean().default(false),
+      }).parse(await readBody());
+      return g.flightControl.setFenceEnabled(k, b.enabled, b.blockMandatory, b.auth);
+    }
+    case 'POST flight/gimbal': {
+      const b = z.strictObject({
+        auth,
+        pitchDeg: z.number(),
+        rollDeg: z.number(),
+        yawDeg: z.number(),
+      }).parse(await readBody());
+      return g.flightControl.setGimbal(k, b.pitchDeg, b.rollDeg, b.yawDeg, b.auth);
+    }
+    case 'POST flight/vtol': {
+      const b = z.strictObject({
+        auth,
+        state: z.enum(['mc', 'fw']),
+      }).parse(await readBody());
+      return g.flightControl.setVtolTransition(k, b.state, b.auth);
     }
     case 'POST flight/follow-target': {
       const b = z.strictObject({ auth, latDeg: z.number(), lonDeg: z.number(), altM: z.number(), timestampMs: z.number() }).parse(await readBody());

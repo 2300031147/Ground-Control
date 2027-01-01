@@ -84,7 +84,17 @@ for (const px of [true, false])
         expect(rows[0]?.target?.body_roll_rate).toBeCloseTo(0.12);
         expect(rows[1]?.target).toBeUndefined();
         if (!px) {
-          await expect(g.inputs.terminal(key, open)).rejects.toThrow();
+          // ArduPilot implements the same SERIAL_CONTROL device-10 shell; the
+          // simulated prompt differs but open/exchange/close behave the same.
+          const ardu = await g.inputs.terminal(key, open);
+          expect(ardu.token).toBeTruthy();
+          const arduSend = (input: string) =>
+            g.inputs.terminal(key, { auth, token: ardu.token, action: 'exchange', input });
+          await arduSend('help\n');
+          await wait();
+          expect((await arduSend('')).output).toContain('simulated help');
+          await g.inputs.terminal(key, { auth, token: ardu.token, action: 'close' });
+          await expect(g.inputs.terminal(key, { auth, token: ardu.token, action: 'exchange', input: '' })).rejects.toThrow();
           return;
         }
         const { token } = await g.inputs.terminal(key, open);

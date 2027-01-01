@@ -148,6 +148,7 @@ function UsbStatus({ links }: { links: any }) {
 import React, { useState } from 'react';
 import { X, Plus, Trash2, AlertTriangle, ChevronRight } from 'lucide-react';
 import { gcsApi } from '../api/gcsClient.ts';
+import { SITL_PRESETS, findSitlPreset, sitlLinkConfig } from '../planning/sitlPresets.ts';
 
 interface ConnectionDrawerProps {
   mode: any;
@@ -368,6 +369,33 @@ export default function ConnectionDrawer({
                   />
                 </div>
               </div>
+              <label style={{ display: 'grid', gap: 4, fontSize: 11, color: '#9CA3AF' }}>
+                Connect a simulated vehicle (SITL)
+                <select
+                  className="site-select"
+                  style={{ padding: '4px 8px', fontSize: 11 }}
+                  value=""
+                  onChange={(e) => {
+                    const preset = findSitlPreset(e.target.value);
+                    if (!preset) return;
+                    setNewLinkId(preset.link.id);
+                    setNewLinkType(preset.link.type);
+                    setNewPort(String(preset.link.port));
+                    onAddLink(sitlLinkConfig(preset));
+                  }}
+                >
+                  <option value="">Start a simulator preset…</option>
+                  {SITL_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label} · {p.link.type.toUpperCase()} {p.link.mode === 'server' ? `:${p.link.port}` : `→ ${p.link.host ?? '127.0.0.1'}:${p.link.port}`}
+                    </option>
+                  ))}
+                </select>
+                <span>
+                  Run the simulator first (e.g. <code>{findSitlPreset('sitl-ardupilot-copter')?.command}</code>), then
+                  pick its preset here; the link is added and connects automatically.
+                </span>
+              </label>
               {newLinkType === 'serial' && (
                 <label>
                   Serial device · manual baud rate above

@@ -5,11 +5,13 @@ import { Support } from './Support.tsx';
 import { transferLogs } from '../api/logTransfer.ts';
 import {
   analyzeVibration,
+  buildSpectrogram,
   FFT_WINDOWS,
   type FftWindowKind,
   logTimestampToMs,
   safeDtStatsFromTimestamps,
   sampleRateHzFromTimestamps,
+  toDecibels,
 } from '../planning/fftAnalysis.ts';
 import { buildKmz, extractTrajectoryPoints } from '../planning/kmzExport.ts';
 import { saveBytes } from '../api/browserFiles.ts';
@@ -688,6 +690,8 @@ function UnifiedLogs({ id }: { id: string }) {
               ? [{ tMs, value, index }]
               : [];
           });
+  const [showSpectrogram, setShowSpectrogram] = useState(false);
+  const specHolder: { samples: number[]; tMs: number[]; rate: number } = { samples: [], tMs: [], rate: 0 };
   const fft = (() => {
     if (!timeField || !selectedField) return null;
     const byName = new Map<string, ReturnType<typeof seriesFor>>();
@@ -717,11 +721,22 @@ function UnifiedLogs({ id }: { id: string }) {
       );
       if (analysis.suitable && (!best?.suitable || (analysis.peaks[0]?.amplitude ?? 0) > (best.peaks[0]?.amplitude ?? 0))) {
         best = analysis;
+        specHolder.samples = series.map((p) => p.value);
+        specHolder.tMs = tMs;
+        specHolder.rate = sampleRateHz;
       } else if (!best) {
         best = analysis;
       }
     }
     return best;
+  })();
+  const spectrogram = (() => {
+    if (!showSpectrogram || !fft?.suitable || !(fft.sampleRateHz > 0)) return null;
+    try {
+      return buildSpectrogram(specHolder.samples, specHolder.tMs, { sampleRateHz: specHolder.rate, window: fftWindow });
+    } catch {
+      return null;
+    }
   })();
   // 104: read-only mission/parameter extraction over the parsed samples.
   const recordedMessages: RecordedMessage[] = useMemo(
@@ -1240,6 +1255,47 @@ function UnifiedLogs({ id }: { id: string }) {
                   />
                   <line x1="0" y1="80" x2="320" y2="80" stroke="currentColor" strokeOpacity="0.35" strokeWidth="0.8" />
                 </svg>
+              )}
+              {fft.suitable && (
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={showSpectrogram} onChange={(e) => setShowSpectrogram(e.target.checked)} />
+                  <span>Show spectrogram (STFT heatmap)</span>
+                </label>
+              )}
+              {spectrogram && (
+                <div>
+                  <svg
+                    role="img"
+                    aria-label={`Spectrogram for ${selectedField ?? 'signal'} (${fftWindow} window, time vs frequency, dB color)`}
+                    viewBox={`0 0 ${Math.max(spectrogram.frames.length, 1)} ${spectrogram.freqsHz.length}`}
+                    className="h-32 w-full max-w-xl"
+                    preserveAspectRatio="none"
+                    shapeRendering="crispEdges"
+                  >
+                    {spectrogram.frames.map((frame, x) =>
+                      toDecibels(frame.magnitudes).map((db, y) => {
+                        const t = Math.max(0, Math.min(1, (db + 100) / 100));
+                        return (
+                          <rect
+                            key={`${x}-${y}`}
+                            x={x}
+                            y={spectrogram.freqsHz.length - 1 - y}
+                            width={1}
+                            height={1}
+                            fill={`rgb(${Math.round(255 * t)},${Math.round(160 * (1 - t))},40)`}
+                          />
+                        );
+                      }),
+                    )}
+                  </svg>
+                  <p>
+                    Spectrogram: {spectrogram.frames.length} frames · {spectrogram.windowSize}-sample {fftWindow} window ·{' '}
+                    {(spectrogram.binHz).toFixed(1)} Hz/bin · 0–{Math.round(spectrogram.freqsHz[spectrogram.freqsHz.length - 1] ?? 0)} Hz
+                  </p>
+                </div>
+              )}
+              {showSpectrogram && fft.suitable && !spectrogram && (
+                <p role="status">Not enough contiguous samples in this series for a spectrogram.</p>
               )}
             </div>
           )}

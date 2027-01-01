@@ -40,6 +40,7 @@ import { useBackend } from './api/useBackend.ts';
 import { gcsApi } from './api/gcsClient.ts';
 const Planner = React.lazy(() => import('./components/Planner.tsx'));
 const CalibrationDashboard = React.lazy(() => import('./components/CalibrationDashboard.tsx'));
+const AntennaTracker = React.lazy(() => import('./components/AntennaTracker.tsx'));
 
 // Initial map viewport only. Aircraft positions require a live GPS fix.
 const activeSite = { lat: 21.1702, lon: 72.8311 };
@@ -726,6 +727,12 @@ export default function App() {
             liveTelemetry={liveTelemetry}
             onShowToast={showToast}
             onBackToMission={() => setActiveTab('mission')}
+          />
+        </React.Suspense>
+      ) : activeTab === 'tracker' ? (
+        <React.Suspense fallback={<div role="status">Loading tracker…</div>}>
+          <AntennaTracker
+            vehicles={backendStatus === 'connected' ? liveVehicles : []}
           />
         </React.Suspense>
       ) : (

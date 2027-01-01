@@ -79,8 +79,8 @@ export class LiveInputs {
     const s=this.check(k,b.auth,'console:open'),link=s.identity.linkId;
     const guard=()=>{
       this.security.assertBenchIdle(k);
-      if(this.vehicles.getSession(k)!==s||s.identity.firmwareFamily!=='px4'||s.state.armed!==false||!s.identity.trusted||s.connectionStatus!=='connected'||Date.now()-s.lastHeartbeatAtMs>3000||this.vehicles.listVehicles().filter(v=>v.identity.linkId===link).length!==1)
-        throw new GcsError('PRECONDITION_FAILED','Requires one fresh trusted disarmed PX4 on a dedicated link');
+      if(this.vehicles.getSession(k)!==s||(s.identity.firmwareFamily!=='px4'&&s.identity.firmwareFamily!=='ardupilot')||s.state.armed!==false||!s.identity.trusted||s.connectionStatus!=='connected'||Date.now()-s.lastHeartbeatAtMs>3000||this.vehicles.listVehicles().filter(v=>v.identity.linkId===link).length!==1)
+        throw new GcsError('PRECONDITION_FAILED','Requires one fresh trusted disarmed ArduPilot or PX4 vehicle on a dedicated link');
     };
     guard();
     if(!b.confirmed||current||this.consoles.has(link))throw new GcsError('PRECONDITION_FAILED','Confirm bench access and close other consoles');

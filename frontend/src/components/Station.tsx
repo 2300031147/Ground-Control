@@ -900,6 +900,38 @@ async function selectedStationPosition(): Promise<Fields | null> {
   return { latitude, longitude, altitudeGeoM, fixMs: Number(fix.receivedAtMs) || Date.now(), source: String(data.source) };
 }
 
+function XplaneHil({ id }: { id?: string }) {
+  const [hilForm, setHilForm] = useState({ listenPort: '49005', linkId: id ?? '', sysId: '1' });
+  const { run, feedback } = useTask();
+  return (
+    <Section title="X-Plane HIL bridge (hardware-in-the-loop)">
+      <p>
+        Mission-Planner-style HIL: the backend listens for X-Plane UDP DATA datagrams, converts each frame
+        to HIL_STATE + HIL_GPS and forwards them to the given link so a real autopilot flies the sim state.
+        Configure X-Plane to export DATA to this station's IP, port 49005.
+      </p>
+      <FieldEditor values={hilForm} change={setHilForm} />
+      <button
+        onClick={() =>
+          run(async () => {
+            const linkId = String(hilForm.linkId ?? '').trim();
+            if (!linkId) throw Error('Enter the telemetry link id to forward HIL frames on.');
+            const port = Number(hilForm.listenPort);
+            if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error('Listen port must be 1024–65535.');
+            if (!confirm('Start X-Plane HIL bridge on UDP port ' + port + ', forwarding HIL_STATE/HIL_GPS on link ' + linkId + '?')) return;
+            return station('hil/xplane/start', { listenPort: port, linkId, sysId: Number(hilForm.sysId) || 1, confirm: true });
+          })
+        }
+      >
+        Start HIL bridge
+      </button>
+      <button onClick={() => run(() => station('hil/xplane/stop', {}))}>Stop HIL bridge</button>
+      <button onClick={() => run(() => station('hil/xplane/stats', {}))}>Refresh HIL stats</button>
+      {feedback}
+    </Section>
+  );
+}
+
 function UdpServices({ id }: { id: string }) {
   const rtcm = useRead('rtcm/udp/stats', 3000),
     nmea = useRead('nmea/udp/status', 3000),
@@ -1237,6 +1269,7 @@ export default function Station({
             {tab === 'links' && <ForwardingPanel />}
             {id && tab === 'rtk' && <Ntrip id={id} settings={settings} />}
             {id && tab === 'rtk' && <UdpServices id={id} />}
+            {tab === 'rtk' && <XplaneHil id={id ?? undefined} />}
           </>
         );
       }}

@@ -3,6 +3,7 @@ import type { Fields } from '../contracts.ts';
 import React, { useEffect, useRef, useState } from 'react';
 import { auth, Fields as FieldEditor, Section, station, vehicle, useTask, base64 } from './Tools.tsx';
 import { getGcsConfig } from '../api/gcsClient.ts';
+import { describeMseError, liveEdgeSeek, pickH264Mime, shouldAttemptRemux } from '../planning/h264mse.ts';
 import {
   normalizeRemoteIdRegion,
   remoteIdService,
@@ -98,6 +99,7 @@ export function VideoFrames({ uri, lowLatency = false }: { uri: any; lowLatency?
     [zoom, setZoom] = useState(1);
   const [src, show] = useState(''),
     [error, report] = useState('');
+  const [mseUrl, setMseUrl] = useState<string | null>(null);
   const [pipelineName, setPipelineName] = useState<string | null>(null);
   const [profile, setProfile] = useState<BufferingProfile | null>(null);
   const [dropped, setDropped] = useState(0);
@@ -121,13 +123,96 @@ export function VideoFrames({ uri, lowLatency = false }: { uri: any; lowLatency?
       { baseUrl, token } = getGcsConfig();
     show('');
     report('');
+    setMseUrl(null);
     setPipelineName(null);
     setProfile(null);
     dropRef.current = false;
     loadedRef.current = true;
     setDropped(0);
     let currentUrl: string | undefined;
+    let mseObjectUrl: string | undefined;
+    async function playMse(h264Mime: string): Promise<void> {
+      const r = await fetch(baseUrl + '/api/video/stream', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uri }),
+        signal: ac.signal,
+      });
+      if (!shouldAttemptRemux({ status: r.status, codecHeader: r.headers.get('x-video-codec'), h264Mime }))
+        throw new FallbackToMjpeg();
+      if (!r.body) throw Error('Video response has no body');
+      const mediaSource = new MediaSource();
+      mseObjectUrl = URL.createObjectURL(mediaSource);
+      setMseUrl(mseObjectUrl);
+      const opened = new Promise<void>((resolve, reject) => {
+        mediaSource.addEventListener('sourceopen', () => resolve(), { once: true });
+        mediaSource.addEventListener('error', () => reject(new Error('MediaSource error')), { once: true });
+      });
+      await opened;
+      let sb: SourceBuffer;
+      try {
+        sb = mediaSource.addSourceBuffer(h264Mime);
+      } catch (e) {
+        throw new Error('addSourceBuffer failed: ' + (e instanceof Error ? e.message : String(e)));
+      }
+      sb.mode = 'segments';
+      let queue: Promise<void> = Promise.resolve();
+      const append = (chunk: Uint8Array) => {
+        queue = queue.then(
+          () =>
+            new Promise<void>((resolve, reject) => {
+              if (mediaSource.readyState !== 'open') return resolve();
+              sb.addEventListener(
+                'updateend',
+                () => resolve(),
+                { once: true },
+              );
+              try {
+                sb.appendBuffer(chunk as unknown as BufferSource);
+              } catch (e) {
+                reject(e instanceof Error ? e : new Error(String(e)));
+              }
+            }),
+        );
+      };
+      const reader = r.body.getReader();
+      let lastSeekAtMs = 0;
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) throw Error('Video ended');
+        append(value);
+        // Low latency: if decoding fell behind the live edge beyond the
+        // budget, jump to the newest buffered data (counted as dropped).
+        const video2 = document.querySelector<HTMLVideoElement>('video[data-stream-preview]');
+        if (dropRef.current && video2 && sb.buffered.length && Date.now() - lastSeekAtMs > 1000) {
+          const target = liveEdgeSeek(sb.buffered.end(sb.buffered.length - 1), video2.currentTime);
+          if (target !== null) {
+            video2.currentTime = target;
+            lastSeekAtMs = Date.now();
+            setDropped((n) => n + 1);
+          }
+        }
+      }
+    }
+    class FallbackToMjpeg extends Error {}
     async function play() {
+      const mime = pickH264Mime((m) => typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported(m));
+      if (mime) {
+        try {
+          await playMse(mime);
+          return;
+        } catch (e) {
+          if (e instanceof FallbackToMjpeg) {
+            // not H.264 (or endpoint refused) — try MJPEG below
+          } else if (!ac.signal.aborted) {
+            report(describeMseError(e));
+            ac.abort();
+            return;
+          } else {
+            return;
+          }
+        }
+      }
       const r = await fetch(baseUrl + '/api/video/preview', {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
@@ -200,14 +285,24 @@ export function VideoFrames({ uri, lowLatency = false }: { uri: any; lowLatency?
     return () => {
       ac.abort();
       if (currentUrl) URL.revokeObjectURL(currentUrl);
+      if (mseObjectUrl) URL.revokeObjectURL(mseObjectUrl);
     };
   }, [uri, attempt]);
   return (
     <div style={{ height: '100%', position: 'relative', overflow: 'hidden', background: '#10141b' }}>
       {error ? (
         <span role="alert">{error}</span>
-      ) : !src ? (
+      ) : !src && !mseUrl ? (
         'Waiting for camera…'
+      ) : mseUrl ? (
+        <video
+          data-stream-preview
+          muted
+          autoPlay
+          playsInline
+          style={{ width: '100%', height: '100%', objectFit: 'contain', transform: 'scale(' + zoom + ')' }}
+          src={mseUrl}
+        />
       ) : (
         <img
           alt="Camera preview"

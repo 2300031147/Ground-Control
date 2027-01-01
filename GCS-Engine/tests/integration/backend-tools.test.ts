@@ -189,6 +189,20 @@ describe('authenticated vehicle tools', () => {
     expect(sim.receivedCommands.at(-1)).toMatchObject({command:208,params:[2,0,0,0,0,0,0]});
   });
 
+  it('starts and stops an ArduPilot engine and configures the mount', async () => {
+    expect((await call('actuators/engine',{auth,start:true})).status).toBe(403);
+    g.vehicles.trustVehicle(key,true);
+    expect((await call('actuators/engine',{auth,start:true,coldStart:true,allowWhileDisarmed:true})).status).toBe(200);
+    expect(sim.receivedCommands.at(-1)).toMatchObject({command:223,params:[1,1,0,1,0,0,0]});
+    expect((await call('actuators/engine',{auth,start:false})).status).toBe(200);
+    expect(sim.receivedCommands.at(-1)).toMatchObject({command:223,params:[0,0,0,0,0,0,0]});
+    expect((await call('actuators/mount',{auth,mode:9})).status).toBe(400);
+    expect((await call('actuators/mount',{auth,mode:2,stabilizePitch:true,stabilizeYaw:true})).status).toBe(200);
+    expect(sim.receivedCommands.at(-1)).toMatchObject({command:204,params:[2,0,1,1,0,0,0]});
+    expect((await call('actuators/mount',{auth,mode:3,stabilizeRoll:true})).status).toBe(200);
+    expect(sim.receivedCommands.at(-1)).toMatchObject({command:204,params:[3,1,0,0,0,0,0]});
+  });
+
   it('handles onboard video controls with authorization', async () => {
     expect((await call('camera/video/start',{})).status).toBe(400);
     expect((await call('camera/lens',{setting:'zoom',percent:101,auth})).status).toBe(400);

@@ -253,3 +253,60 @@ export function analyzeVibration(samples: readonly number[], opts: VibrationOpti
     spectrum: { freqsHz, magnitudes },
   };
 }
+
+export interface SpectrogramFrame {
+  /** Center timestamp of the analysis window, milliseconds. */
+  tMs: number;
+  /** Linear magnitudes for bins 0..N/2 of this frame. */
+  magnitudes: number[];
+}
+
+export interface SpectrogramResult {
+  freqsHz: number[];
+  binHz: number;
+  windowSize: number;
+  hopSamples: number;
+  frames: SpectrogramFrame[];
+}
+
+/**
+ * STFT spectrogram: fixed power-of-two window with 50% overlap, per-frame mean
+ * removal and the same taper family as the single-shot spectrum. Throws when
+ * fewer than two windows fit, rather than returning a fabricated image.
+ */
+export function buildSpectrogram(
+  samples: readonly number[],
+  tMs: readonly number[],
+  opts: { sampleRateHz: number; windowSize?: number; window?: FftWindowKind; maxFreqHz?: number },
+): SpectrogramResult {
+  const fs = opts.sampleRateHz;
+  if (!Number.isFinite(fs) || fs <= 0) throw new Error('Invalid sample rate for spectrogram');
+  if (samples.length !== tMs.length) throw new Error('Samples and timestamps must have equal length');
+  const requested = opts.windowSize ?? 256;
+  const windowSize = Math.max(64, Math.min(1024, nextPowerOfTwo(requested)));
+  if (samples.length < windowSize) throw new Error(`Need at least ${windowSize} samples for a spectrogram`);
+  const hop = windowSize / 2;
+  const win = windowValues(opts.window ?? 'hann', windowSize);
+  const binHz = fs / windowSize;
+  const maxFreq = opts.maxFreqHz ?? fs / 2;
+  const maxBin = Math.min(windowSize / 2, Math.max(1, Math.floor(maxFreq / binHz)));
+  const freqsHz = Array.from({ length: maxBin + 1 }, (_, k) => k * binHz);
+  const frames: SpectrogramFrame[] = [];
+  for (let start = 0; start + windowSize <= samples.length; start += hop) {
+    const slice = samples.slice(start, start + windowSize);
+    if (slice.some((v) => !Number.isFinite(v))) continue;
+    const mean = slice.reduce((s, v) => s + v, 0) / windowSize;
+    const re = new Array<number>(windowSize).fill(0);
+    for (let i = 0; i < windowSize; i++) re[i] = (slice[i]! - mean) * win[i]!;
+    const { magnitude } = fft(re);
+    frames.push({ tMs: tMs[start + hop]!, magnitudes: magnitude.slice(0, maxBin + 1) });
+  }
+  if (frames.length < 2) throw new Error('Not enough samples for a second spectrogram frame');
+  return { freqsHz, binHz, windowSize, hopSamples: hop, frames };
+}
+
+/** Decibel conversion with a floor to keep silent bins finite. */
+export function toDecibels(magnitudes: readonly number[], floorDb = -100): number[] {
+  return magnitudes.map((m) => Math.max(floorDb, 20 * Math.log10(Math.max(m, 1e-10))));
+}
+

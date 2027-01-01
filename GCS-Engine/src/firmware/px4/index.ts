@@ -3,6 +3,7 @@ import type { CalibrationType } from '../../models/index.js';
 import {
   decodeSemver,
   GRIPPER_COMMAND_SPEC,
+  MOUNT_CONFIGURE_COMMAND_SPEC,
   type AdapterCommandSpec,
   type BootloaderRebootSpec,
   type BootloaderUpdateSpec,
@@ -237,7 +238,7 @@ export class PX4Adapter implements FirmwareAdapter {
   }
 
   getCommandSpecs(): AdapterCommandSpec[] {
-    return [GRIPPER_COMMAND_SPEC];
+    return [GRIPPER_COMMAND_SPEC, MOUNT_CONFIGURE_COMMAND_SPEC];
   }
 
   supportsMessageIntervalCommand(): boolean {

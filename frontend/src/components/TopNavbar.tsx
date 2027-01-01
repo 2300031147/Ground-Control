@@ -9,6 +9,7 @@ import {
   HelpCircle,
   SlidersHorizontal,
   PlayCircle,
+  RadioTower,
   Bell,
   Sun,
   Moon,
@@ -51,6 +52,7 @@ const NAV_ITEMS = [
   { id: 'recordings', label: 'Recordings & Logs', icon: Save },
   { id: 'help', label: 'Diagnostics & Guide', icon: HelpCircle },
   { id: 'replay', label: 'Replay flight data', icon: PlayCircle },
+  { id: 'tracker', label: 'Antenna Tracker', icon: RadioTower },
   { id: 'station', label: 'Application Settings', icon: Settings },
 ];
 
