@@ -23,8 +23,8 @@ npmRebuild: false
 linux:
   target: AppImage
   category: Utility
-  artifactName: Aerovhyn-GCS-${version}-linux-x64.AppImage
+  artifactName: Aerovhyn-GCS-linux-x64.AppImage
 win:
   target: portable
-  artifactName: Aerovhyn-GCS-${version}-windows-x64.exe
+  artifactName: Aerovhyn-GCS-windows-x64.exe
 afterPack: ./afterPack.cjs

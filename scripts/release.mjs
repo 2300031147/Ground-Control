@@ -25,7 +25,7 @@ const sha = (file) => createHash('sha256').update(readFileSync(file)).digest('he
 const version = JSON.parse(read('desktop/package.json')).version;
 const prefix = 'Aerovhyn-GCS-';
 const builds = ['linux-x64.AppImage', 'source.zip', 'windows-x64.exe'].map((suffix) => ({
-  file: prefix + version + '-' + suffix,
+  file: suffix === 'source.zip' ? prefix + version + '-' + suffix : prefix + suffix,
   alias: suffix === 'source.zip' ? '../../Aerovhyn-GCS.zip' : prefix + suffix,
 }));
 const projectFiles = {
@@ -155,6 +155,7 @@ export function publish(bytes) {
   replace(join(artifacts, builds[1].file), (temp) => writeFileSync(temp, bytes));
   const hashes = manifest(false);
   for (const { alias, file } of builds) {
+    if (alias === file) continue;
     replace(join(artifacts, alias), (temp) => {
       copyFileSync(join(artifacts, file), temp);
       if (file.endsWith('.AppImage')) chmodSync(temp, 0o755);
