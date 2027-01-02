@@ -1,0 +1,2 @@
+desktop/artifacts/Aerovhyn-GCS-0.1.18-windows-x64.exe filter=lfs diff=lfs merge=lfs -text
+desktop/artifacts/Aerovhyn-GCS-0.1.18-linux-x64.AppImage filter=lfs diff=lfs merge=lfs -text
